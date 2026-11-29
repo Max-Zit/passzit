@@ -218,48 +218,102 @@ func (s *Server) updateSource() string {
 	return update.DefaultSource
 }
 
+// updateCheckEvery is how often the server looks for a new release.
+const updateCheckEvery = 6 * time.Hour
+
+// settingUpdateCheck keeps the last check (time, the release found, the
+// error) across restarts, so a restart neither forgets a newer release nor
+// reads the release source again before six hours have passed.
+const settingUpdateCheck = "server_update_check"
+
+type savedUpdateCheck struct {
+	Checked time.Time        `json:"checked"`
+	Latest  *update.Manifest `json:"latest,omitempty"`
+	Err     string           `json:"err,omitempty"`
+}
+
 // CheckUpdate looks for a newer signed release.
 func (s *Server) CheckUpdate(ctx context.Context) {
 	var u UpdateSettings
 	_ = s.store.GetSetting(ctx, settingUpdates, &u)
 	m, err := update.Latest(ctx, &http.Client{Timeout: 30 * time.Second}, s.updateSource(), u.Channel)
 	s.upd.mu.Lock()
-	defer s.upd.mu.Unlock()
 	s.upd.checked = s.now()
 	if err != nil {
 		s.upd.err = err.Error()
-		return
+	} else {
+		s.upd.err, s.upd.latest = "", m
 	}
-	s.upd.err, s.upd.latest = "", m
+	saved := savedUpdateCheck{Checked: s.upd.checked, Latest: s.upd.latest, Err: s.upd.err}
+	s.upd.mu.Unlock()
+	if err := s.store.SetSetting(ctx, settingUpdateCheck, saved); err != nil {
+		s.log.Warn("saving the update check", "err", err)
+	}
 }
 
-// RunUpdates checks for new versions every six hours and installs them in
-// the chosen hour when automatic updates are on.
+// startUpdates restores the last check and checks now only when it is six
+// hours old (or there was none); it returns the wait until the next check.
+func (s *Server) startUpdates(ctx context.Context) time.Duration {
+	var saved savedUpdateCheck
+	if err := s.store.GetSetting(ctx, settingUpdateCheck, &saved); err == nil && !saved.Checked.IsZero() {
+		s.upd.mu.Lock()
+		s.upd.checked, s.upd.latest, s.upd.err = saved.Checked, saved.Latest, saved.Err
+		s.upd.mu.Unlock()
+	}
+	due, wait := nextUpdateCheck(saved.Checked, s.now())
+	if due {
+		s.CheckUpdate(ctx)
+	}
+	return wait
+}
+
+// nextUpdateCheck says whether a check is due now and how long to wait for
+// the next one, given the last check (zero: none).
+func nextUpdateCheck(last, now time.Time) (bool, time.Duration) {
+	if last.IsZero() {
+		return true, updateCheckEvery
+	}
+	since := now.Sub(last)
+	if since >= updateCheckEvery || since < 0 { // six hours old, or the clock went back
+		return true, updateCheckEvery
+	}
+	return false, updateCheckEvery - since
+}
+
+// RunUpdates checks for new versions every six hours (after a restart, six
+// hours after the last check) and installs them in the chosen hour when
+// automatic updates are on.
 func (s *Server) RunUpdates(ctx context.Context) {
-	t := time.NewTicker(6 * time.Hour)
+	t := time.NewTimer(s.startUpdates(ctx))
 	defer t.Stop()
 	hourly := time.NewTicker(time.Hour)
 	defer hourly.Stop()
-	s.CheckUpdate(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			s.CheckUpdate(ctx)
+			t.Reset(updateCheckEvery)
 		case <-hourly.C:
-			var u UpdateSettings
-			_ = s.store.GetSetting(ctx, settingUpdates, &u)
-			s.upd.mu.Lock()
-			latest := s.upd.latest
-			s.upd.mu.Unlock()
-			if !u.Auto || latest == nil || s.now().Hour() != u.Hour || !update.Newer(latest.Version, s.Version) || !s.helperOK() || helper.Pending(s.DataDir) {
-				continue
-			}
-			if err := helper.Submit(s.DataDir, helper.Request{Action: helper.ActionUpdate, Version: latest.Version, RequestedBy: "automatic"}); err == nil {
-				_ = s.store.Audit(ctx, "-", "local", "server.update", "settings", "automatic installation of PassZit "+latest.Version+" started")
-			}
+			s.autoInstall(ctx)
 		}
+	}
+}
+
+// autoInstall hands a newer release to the helper when automatic updates
+// are on and the chosen hour has come (called every hour).
+func (s *Server) autoInstall(ctx context.Context) {
+	var u UpdateSettings
+	_ = s.store.GetSetting(ctx, settingUpdates, &u)
+	s.upd.mu.Lock()
+	latest := s.upd.latest
+	s.upd.mu.Unlock()
+	if !u.Auto || latest == nil || s.now().Hour() != u.Hour || !update.Newer(latest.Version, s.Version) || !s.helperOK() || helper.Pending(s.DataDir) {
+		return
+	}
+	if err := helper.Submit(s.DataDir, helper.Request{Action: helper.ActionUpdate, Version: latest.Version, RequestedBy: "automatic"}); err == nil {
+		_ = s.store.Audit(ctx, "-", "local", "server.update", "settings", "automatic installation of PassZit "+latest.Version+" started")
 	}
 }
 

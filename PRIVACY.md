@@ -27,8 +27,10 @@ PassZit has no central service. The extension talks only to **the PassZit server
 
 Your server keeps the encrypted vault, your account (e-mail address, an Argon2id hash of a separate authentication key, two-factor settings), sessions and an audit log. The operator of that server — you or your organisation — decides how long it is kept and who can access it.
 
+To offer new versions, the server reads the signed list of the newest PassZit release from GitHub (or a mirror you set) at most every six hours, also across restarts. It sends nothing about itself — no ID, no data, no usage figures; GitHub only counts the downloads of the release files, as it does for anyone.
+
 ## Contact
 
 Questions: office@maxzit.com. Security issues: see [SECURITY.md](SECURITY.md).
 
-Last updated: 2026-11-03.
+Last updated: 2026-11-29.
