@@ -9,7 +9,7 @@
 # certificates and time zones - no shell or system tools - and runs as the
 # unprivileged user 10001. The base images are pinned by digest; Dependabot
 # proposes new digests.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS package
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS package
 ARG VERSION
 COPY passzit-server_${VERSION}_amd64.deb /tmp/server.deb
 RUN dpkg-deb -x /tmp/server.deb /pkg \
