@@ -15,7 +15,7 @@ COPY passzit-server_${VERSION}_amd64.deb /tmp/server.deb
 RUN dpkg-deb -x /tmp/server.deb /pkg \
  && install -d -m 0700 -o 10001 -g 10001 /pkg/var/lib/passzit
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG VERSION
 LABEL org.opencontainers.image.title="PassZit" \
       org.opencontainers.image.description="PassZit server: self-hosted, end-to-end encrypted password manager for people and teams" \
