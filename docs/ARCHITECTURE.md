@@ -254,3 +254,4 @@ and Firefox; Semgrep, Trivy, Gitleaks and OWASP ZAP from the lab scanner
 (CT 270); a "server never sees plaintext" end-to-end test; console checked at
 desktop and 375 px, light and dark. Details: [SECURITY.md](../SECURITY.md).
 Lab IDs on Proxmox: 9900–9999.
+
