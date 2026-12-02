@@ -114,6 +114,16 @@ func TestUpdateNotice(t *testing.T) {
 	if strings.Contains(page, `href="/settings/version">Install<`) || !strings.Contains(page, "Install it with install.sh or the package of the release.") || !strings.Contains(page, ">Show how<") {
 		t.Fatal("without the helper the notice still offers Install")
 	}
+	// in the container image: no Install button, pull the new image instead
+	e.srv.Container = true
+	_, page = admin.get("/vault")
+	if strings.Contains(page, `href="/settings/version">Install<`) || !strings.Contains(page, "Pull the new image.") || !strings.Contains(page, ">Show the commands<") || strings.Contains(page, "install.sh") {
+		t.Fatal("in a container the notice does not point to pulling the new image")
+	}
+	if _, page = admin.get("/settings/version"); !strings.Contains(page, "docker compose pull") || !strings.Contains(page, "ghcr.io/max-zit/passzit") || strings.Contains(page, `action="/settings/version/install"`) {
+		t.Fatal("the Updates page of a container does not show the commands")
+	}
+	e.srv.Container = false
 	// the console's language
 	if !strings.Contains(translate("sr", "PassZit %s is available (installed: %s).", "0.9.9", "0.9.7"), "Dostupan je PassZit 0.9.9") {
 		t.Fatal("no Serbian text")

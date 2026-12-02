@@ -330,6 +330,7 @@ type versionData struct {
 	Last       *helper.Result
 	Source     string
 	Unofficial bool
+	Container  bool
 	Zones      []string
 	Zone       string
 	Net        serverNetwork
@@ -341,6 +342,7 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 		d.Zones, d.Zone, d.Net = timeZones(), helper.SystemTimeZone(""), readServerNetwork()
 	}
 	d.Unofficial = d.Source != update.DefaultSource
+	d.Container = s.Container
 	_ = s.store.GetSetting(r.Context(), settingUpdates, &d.S)
 	for h := 0; h < 24; h++ {
 		d.Hours = append(d.Hours, h)

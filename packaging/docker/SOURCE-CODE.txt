@@ -1,0 +1,18 @@
+PassZit container image: source code
+====================================
+
+PassZit is free software under the GNU Affero General Public License v3.
+Its complete source code, for every release, is at
+
+    https://github.com/Max-Zit/passzit   (tag v<version>)
+
+The licenses of the libraries built into PassZit are in
+THIRD_PARTY_LICENSES.md (in this folder and in the repository).
+
+The base of the image is Google's distroless image static-debian13 (named
+by digest in packaging/docker/Dockerfile of the release). It carries a few
+unmodified Debian packages (for example base-files, netbase, tzdata and
+ca-certificates); their licenses are in /usr/share/doc/<package>/copyright
+of the image. The source code of these Debian packages is at
+https://snapshot.debian.org and https://github.com/GoogleContainerTools/distroless
+describes how the base image is built.

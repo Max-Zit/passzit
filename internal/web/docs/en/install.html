@@ -20,6 +20,12 @@
 sudo nano /etc/passzit/server.env      # PASSZIT_DB=postgres://…
 sudo systemctl start passzit-server</pre>
 
+<h2 id="docker">Docker</h2>
+<p>The container image <code>ghcr.io/max-zit/passzit</code> is built from the signed server package of every release (tags: the version, <code>latest</code>). It runs as an unprivileged user and has no shell. <code>packaging/docker/docker-compose.yml</code> in the repository starts it with PostgreSQL: put it and <code>.env</code> (from <code>.env.example</code>, with <code>DB_PASSWORD</code>) into a folder, then:</p>
+<pre>docker compose up -d
+docker compose exec passzit passzit-server -setup-token</pre>
+<p>Open <code>https://HOST:8443</code>, enter the token and create the first administrator. The <code>data</code> volume holds the secret key and the certificates; keep it with the database volume and switch on <b>Settings → Console backup</b>. The console is not updated from <b>Settings → Updates and server</b> here: when a new version is out, it shows the commands — <code>docker compose pull</code> and <code>docker compose up -d</code> — and the new version updates the database when it starts. For Let's Encrypt over HTTP, also publish port 80 (the line is in the compose file).</p>
+
 <h2 id="appliance">Appliance</h2>
 <p>The appliance images (OVA for VMware, QCOW2 for Proxmox/KVM, VHDX for Hyper-V, ISO for any machine) contain Debian, PostgreSQL and PassZit, ready to start. Sign in on the VM's console as <code>pzadmin</code> (first password <code>passzit</code>, changed at the first sign-in): a menu sets the network, the server name and the time zone, shows the setup token and restores backups. Only ports 22 (SSH) and 8443 are open.</p>
 

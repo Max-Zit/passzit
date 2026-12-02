@@ -31,12 +31,26 @@
 | **Appliance ISO** | a new VM or a physical server |
 | **Install script** | an existing Debian 12+, Ubuntu 22.04+, AlmaLinux / Rocky Linux 9+ server |
 | **Packages** (deb, rpm; amd64, arm64) | your own PostgreSQL and configuration |
+| **Container image** (`ghcr.io/max-zit/passzit`, Docker Compose with PostgreSQL) | Docker hosts and NAS systems |
 
 ```sh
 curl -fsSL https://github.com/Max-Zit/passzit/releases/latest/download/install.sh | sudo sh
 ```
 
 The script checks the release signature, installs PostgreSQL, starts the service and prints the address and the setup token. Open `https://SERVER:8443`, enter the token and create the first administrator. Images and packages: [latest release](https://github.com/Max-Zit/passzit/releases/latest). Requirements: 2 vCPU, 2 GB RAM, 16 GB disk.
+
+### Docker
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Max-Zit/passzit/main/packaging/docker/docker-compose.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/Max-Zit/passzit/main/packaging/docker/.env.example
+# set DB_PASSWORD in .env, then:
+docker compose up -d
+docker compose exec passzit passzit-server -setup-token
+```
+
+Open `https://HOST:8443`, enter the token and create the first administrator. The image is built from the signed server package of each release, runs as an unprivileged user without a shell and keeps its data (secret key, certificates) in the `data` volume next to the database. Update with `docker compose pull && docker compose up -d`; the console shows when a new version is out. Back up with *Settings → Console backup*.
+
 
 ## Features
 

@@ -78,10 +78,23 @@ func run() error {
 	runHelper := flag.Bool("helper", false, "root helper: handle a request of the console (updates, time zone, network) and exit; started by passzit-helper.service")
 	restoreFile := flag.String("restore", "", "restore this backup file (database and data files) and exit; stop the server first")
 	restorePass := flag.String("restore-passphrase-file", "", "file with the passphrase of the backup (or set PASSZIT_BACKUP_PASSPHRASE)")
+	healthcheck := flag.Bool("healthcheck", false, "check that the console of this data directory answers and exit (the container's HEALTHCHECK)")
+	setupToken := flag.Bool("setup-token", false, "print the setup token of a new server and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("passzit-server", version)
+		return nil
+	}
+	if *healthcheck {
+		return checkHealth(*dataDir)
+	}
+	if *setupToken {
+		b, err := os.ReadFile(filepath.Join(*dataDir, "setup-token.txt")) // #nosec G304 -- the server's own file
+		if err != nil {
+			return errors.New("no setup token: the server has users already, or it has not started yet")
+		}
+		fmt.Println(strings.TrimSpace(string(b)))
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -173,6 +186,7 @@ func run() error {
 	srv.Version = version
 	srv.DataDir = *dataDir
 	srv.DownloadsDir = *downloads
+	srv.Container = inContainer()
 	if *devNo2FA {
 		srv.DevNo2FA = true
 		log.Warn("TEST MODE: two-factor sign-in is switched off (--dev-no-2fa); never use this on a production server")

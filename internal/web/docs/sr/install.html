@@ -20,6 +20,12 @@
 sudo nano /etc/passzit/server.env      # PASSZIT_DB=postgres://…
 sudo systemctl start passzit-server</pre>
 
+<h2 id="docker">Docker</h2>
+<p>Image kontejnera <code>ghcr.io/max-zit/passzit</code> pravi se iz potpisanog serverskog paketa svakog izdanja (tagovi: verzija, <code>latest</code>). Radi kao korisnik bez privilegija i nema shell. <code>packaging/docker/docker-compose.yml</code> iz repozitorijuma ga pokreće sa PostgreSQL-om: stavite njega i <code>.env</code> (iz <code>.env.example</code>, sa <code>DB_PASSWORD</code>) u jedan folder, pa:</p>
+<pre>docker compose up -d
+docker compose exec passzit passzit-server -setup-token</pre>
+<p>Otvorite <code>https://HOST:8443</code>, unesite token i napravite prvog administratora. Volumen <code>data</code> čuva tajni ključ i sertifikate; čuvajte ga zajedno sa volumenom baze i uključite <b>Podešavanja → Rezervna kopija konzole</b>. Ovde se konzola ne ažurira iz <b>Podešavanja → Ažuriranja i server</b>: kada izađe nova verzija, prikazuje komande — <code>docker compose pull</code> i <code>docker compose up -d</code> — a nova verzija pri pokretanju ažurira bazu. Za Let's Encrypt preko HTTP-a objavite i port 80 (red je u compose fajlu).</p>
+
 <h2 id="appliance">Appliance</h2>
 <p>Appliance image-i (OVA za VMware, QCOW2 za Proxmox/KVM, VHDX za Hyper-V, ISO za bilo koju mašinu) sadrže Debian, PostgreSQL i PassZit, spremne za pokretanje. Prijavite se na konzoli VM-a kao <code>pzadmin</code> (prva lozinka <code>passzit</code>, menja se pri prvoj prijavi): meni podešava mrežu, ime servera i vremensku zonu, prikazuje token za podešavanje i vraća rezervne kopije. Otvoreni su samo portovi 22 (SSH) i 8443.</p>
 

@@ -60,8 +60,11 @@ type Server struct {
 	DownloadsDir string
 	// HelperAvailable replaces the check for the root helper (tests).
 	HelperAvailable func() bool
-	upd             updateState
-	backups         backupRunner
+	// Container: the server runs in the container image (PASSZIT_CONTAINER);
+	// it is updated by pulling a new image, not from the console.
+	Container bool
+	upd       updateState
+	backups   backupRunner
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
 }

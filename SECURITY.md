@@ -16,7 +16,7 @@ We confirm reports within a few working days, fix confirmed problems in a new re
 ## How releases are protected
 
 - Every release has a manifest signed with the PassZit release key (ed25519); the console's update and `install.sh` verify the signature and checksums before installing.
-- Release packages are built from tagged commits of this repository; the appliance images carry a written source offer (`SOURCE-CODE.txt`). The browser extension has its own version (`extension/VERSION`); the store packages are built from the tag of that extension version (for example `v0.9.4`), which can be older than the current server release when the extension did not change (the source archive is attached to the Firefox submission).
+- Release packages are built from tagged commits of this repository; the appliance images and the container image carry a written source offer (`SOURCE-CODE.txt`). The browser extension has its own version (`extension/VERSION`); the store packages are built from the tag of that extension version (for example `v0.9.4`), which can be older than the current server release when the extension did not change (the source archive is attached to the Firefox submission).
 
 ## How PassZit is tested
 
@@ -33,6 +33,7 @@ PassZit is end-to-end encrypted: the server only stores sealed data. The tests c
 - source code: Semgrep, Trivy and Gitleaks;
 - the running console: an authenticated OWASP ZAP scan of a freshly installed appliance, a crawl of every page as administrator and as user in English and Serbian, and probes that every administrator route refuses users and every route refuses requests without a session;
 - the appliance image: Trivy over its operating-system packages, a Lynis hardening audit, testssl.sh on the console port (8443) and Nuclei; OpenVAS / Greenbone for larger releases;
+- the container image `ghcr.io/max-zit/passzit`: Trivy over the built image before it is published;
 - code reviews of the server's rights, the web vault's crypto and the browser extension, and the appliance images imported on Proxmox, VMware ESXi and Hyper-V.
 
 Findings are fixed before the release; accepted risks are documented in the release notes and in the guide (Security → Honest limits).

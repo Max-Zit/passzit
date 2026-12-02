@@ -1,0 +1,51 @@
+# PassZit server with its PostgreSQL database.
+#
+#   1. Put this file and .env (from .env.example) into a folder.
+#   2. docker compose up -d
+#   3. Open https://<this host>:8443, enter the setup token and create the
+#      first administrator:
+#      docker compose exec passzit passzit-server -setup-token
+#      (or: docker compose logs passzit)
+#
+# Update: docker compose pull && docker compose up -d
+# Back up: Settings -> Console backup in the console (database and keys).
+# Guide: https://github.com/Max-Zit/passzit (in the console: User guide -> Installing the server)
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: passzit
+      POSTGRES_DB: passzit
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U passzit -d passzit"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  passzit:
+    image: ghcr.io/max-zit/passzit:${PASSZIT_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PASSZIT_DB: postgres://passzit:${DB_PASSWORD}@db:5432/passzit?sslmode=disable
+      TZ: ${TZ:-UTC}
+    ports:
+      - "8443:8443"   # web vault, console and browser extensions
+      # For a trusted certificate (Let's Encrypt over HTTP) set up under
+      # Settings -> Certificate:
+      # - "80:80"
+    sysctls:
+      # Lets the server (not root in the container) use port 80 for Let's Encrypt.
+      net.ipv4.ip_unprivileged_port_start: "0"
+    volumes:
+      - data:/var/lib/passzit   # secret key, certificates, logs: back it up with the database
+
+volumes:
+  db:
+  data:

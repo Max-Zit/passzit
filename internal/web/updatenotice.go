@@ -30,7 +30,9 @@ type updateNotice struct {
 	// NoHelper: this installation cannot install from the console (no
 	// root helper); the text points to install.sh or the package instead.
 	NoHelper bool
-	NotesURL string
+	// Container: updated by pulling a new image (no Install button).
+	Container bool
+	NotesURL  string
 }
 
 // showUpdateNotice decides whether a release is shown to a user who hid
@@ -85,7 +87,7 @@ func (s *Server) updateNoticeFor(ctx context.Context, u *store.User, path string
 	if !showUpdateNotice(v, hv, until, s.now()) {
 		return nil
 	}
-	return &updateNotice{Version: v, Installed: s.Version, NoHelper: !s.helperOK(), NotesURL: s.releaseNotesURL(v)}
+	return &updateNotice{Version: v, Installed: s.Version, NoHelper: !s.helperOK() && !s.Container, Container: s.Container, NotesURL: s.releaseNotesURL(v)}
 }
 
 // handleUpdateNoticeHide serves POST /settings/version/hide-notice and

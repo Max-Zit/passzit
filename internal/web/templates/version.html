@@ -10,6 +10,7 @@
     <div><dt>{{.T "Running"}}</dt><dd><b>{{.Data.Version}}</b></dd></div>
     <div><dt>{{.T "Newest release"}}</dt><dd>{{with .Data.Latest}}<b>{{.Version}}</b> <span class="muted">({{.Released.Format "2006-01-02"}})</span>{{else}}{{$.T "not checked yet"}}{{end}}</dd></div>
     {{if not .Data.Checked.IsZero}}<div><dt>{{.T "Checked"}}</dt><dd>{{$.Time .Data.Checked}}</dd></div>{{end}}
+    {{if .Data.Container}}<div><dt>{{.T "Installation"}}</dt><dd>{{.T "Container image"}} <code>ghcr.io/max-zit/passzit</code></dd></div>{{end}}
     {{if .Data.Unofficial}}<div><dt>{{.T "Source"}}</dt><dd><code>{{.Data.Source}}</code></dd></div>{{end}}
   </dl>
   {{with .Data.CheckErr}}<div class="flash err mt" role="alert">{{template "icon" "alert"}}<span>{{$.T "The last check failed:"}} {{.}}</span></div>{{end}}
@@ -23,6 +24,8 @@
   {{with .Notes}}<pre class="notes">{{.}}</pre>{{end}}
   {{if $.Data.Pending}}<p class="flash info">{{$.T "The installation is running; the console restarts when it is done."}}</p>
   {{else if $.Data.HelperOK}}<form method="post" action="/settings/version/install" data-confirm="{{$.T "Install PassZit %s now? The web vault is away for a minute or two; browser extensions reconnect by themselves." .Version}}"><input type="hidden" name="version" value="{{.Version}}"><button class="primary">{{template "icon" "download"}}{{$.T "Install %s" .Version}}</button></form>
+  {{else if $.Data.Container}}<p>{{$.T "This server runs in a container: update it by pulling the new image, in the folder of docker-compose.yml:"}}</p><pre class="notes">docker compose pull
+docker compose up -d</pre><p class="small muted">{{$.T "The database and the data volume stay; the new version updates the database when it starts. Keep console backups switched on (Settings → Console backup)."}}</p>
   {{else}}<p class="small muted">{{$.T "This installation has no PassZit helper (it comes with the Linux packages). Install the new version with install.sh or the package of the release."}}</p>{{end}}
 </section>
 {{end}}{{else if .Data.Latest}}<div class="flash ok" role="status">{{template "icon" "check"}}<span>{{.T "PassZit is up to date."}}</span></div>{{end}}
