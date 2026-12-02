@@ -32,6 +32,7 @@
 | **Install script** | an existing Debian 12+, Ubuntu 22.04+, AlmaLinux / Rocky Linux 9+ server |
 | **Packages** (deb, rpm; amd64, arm64) | your own PostgreSQL and configuration |
 | **Container image** (`ghcr.io/max-zit/passzit`, Docker Compose with PostgreSQL) | Docker hosts and NAS systems |
+| **TrueNAS SCALE app** (community catalog) | TrueNAS SCALE systems |
 
 ```sh
 curl -fsSL https://github.com/Max-Zit/passzit/releases/latest/download/install.sh | sudo sh
@@ -50,6 +51,10 @@ docker compose exec passzit passzit-server -setup-token
 ```
 
 Open `https://HOST:8443`, enter the token and create the first administrator. The image is built from the signed server package of each release, runs as an unprivileged user without a shell and keeps its data (secret key, certificates) in the `data` volume next to the database. Update with `docker compose pull && docker compose up -d`; the console shows when a new version is out. Back up with *Settings → Console backup*.
+
+### TrueNAS SCALE
+
+PassZit is in the TrueNAS community app catalog: *Apps → Discover Apps*, search for **PassZit** and install it. Set a database password; the app brings its own PostgreSQL 18 and keeps the data and the database in the app's storage. The console listens on port **30645** (changeable under *Network* of the app). Get the setup token in the shell of the `passzit` container (*Apps → PassZit → Shell*): `passzit-server -setup-token`, then open `https://<TrueNAS address>:30645`. Updates come through TrueNAS (*Apps → Update*); the `docker compose` commands the console shows apply only to Docker.
 
 
 ## Features

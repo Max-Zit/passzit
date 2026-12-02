@@ -26,6 +26,10 @@ sudo systemctl start passzit-server</pre>
 docker compose exec passzit passzit-server -setup-token</pre>
 <p>Otvorite <code>https://HOST:8443</code>, unesite token i napravite prvog administratora. Volumen <code>data</code> čuva tajni ključ i sertifikate; čuvajte ga zajedno sa volumenom baze i uključite <b>Podešavanja → Rezervna kopija konzole</b>. Ovde se konzola ne ažurira iz <b>Podešavanja → Ažuriranja i server</b>: kada izađe nova verzija, prikazuje komande — <code>docker compose pull</code> i <code>docker compose up -d</code> — a nova verzija pri pokretanju ažurira bazu. Za Let's Encrypt preko HTTP-a objavite i port 80 (red je u compose fajlu).</p>
 
+<h2 id="truenas">TrueNAS SCALE</h2>
+<p>PassZit je u TrueNAS katalogu aplikacija zajednice (community). U TrueNAS-u otvorite <b>Apps → Discover Apps</b>, potražite <b>PassZit</b> i instalirajte ga. Postavite <b>lozinku baze</b>; aplikacija ima svoj PostgreSQL 18 i čuva podatke (tajni ključ, sertifikate) i bazu u svom skladištu. Konzola sluša na portu <b>30645</b>; objavljen je na hostu i može se promeniti u delu <i>Network</i> aplikacije.</p>
+<p>Token za podešavanje dobijate u shell-u kontejnera <code>passzit</code> (<b>Apps → PassZit → Shell</b>): <code>passzit-server -setup-token</code>. Zatim otvorite <code>https://&lt;adresa TrueNAS-a&gt;:30645</code> (dugme <b>Web UI</b> aplikacije), unesite token i napravite prvog administratora. Ažuriranja stižu kroz TrueNAS (<b>Apps → Update</b>): konzola prikazuje obaveštenje, ali komande <code>docker compose</code> koje navodi važe samo za Docker. Uključite i <b>Podešavanja → Rezervna kopija konzole</b>.</p>
+
 <h2 id="appliance">Appliance</h2>
 <p>Appliance image-i (OVA za VMware, QCOW2 za Proxmox/KVM, VHDX za Hyper-V, ISO za bilo koju mašinu) sadrže Debian, PostgreSQL i PassZit, spremne za pokretanje. Prijavite se na konzoli VM-a kao <code>pzadmin</code> (prva lozinka <code>passzit</code>, menja se pri prvoj prijavi): meni podešava mrežu, ime servera i vremensku zonu, prikazuje token za podešavanje i vraća rezervne kopije. Otvoreni su samo portovi 22 (SSH) i 8443.</p>
 
