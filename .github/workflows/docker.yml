@@ -19,6 +19,12 @@ on:
         required: true
         default: none
 
+# "published" and "released" fire together for an official release: run them
+# one after the other (the second only retags or pushes the same image).
+concurrency:
+  group: image-${{ github.event.release.tag_name || inputs.version }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
