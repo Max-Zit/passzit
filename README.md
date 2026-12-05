@@ -54,7 +54,7 @@ Open `https://HOST:8443`, enter the token and create the first administrator. Th
 
 ### TrueNAS SCALE
 
-PassZit is in the TrueNAS community app catalog: *Apps → Discover Apps*, search for **PassZit** and install it. Set a database password; the app brings its own PostgreSQL 18 and keeps the data and the database in the app's storage. The console listens on port **30645** (changeable under *Network* of the app). Get the setup token in the shell of the `passzit` container (*Apps → PassZit → Shell*): `passzit-server -setup-token`, then open `https://<TrueNAS address>:30645`. Updates come through TrueNAS (*Apps → Update*); the `docker compose` commands the console shows apply only to Docker.
+PassZit is in the TrueNAS community app catalog: *Apps → Discover Apps*, search for **PassZit** and install it. Set a database password; the app brings its own PostgreSQL 18 and keeps the data and the database in the app's storage. The console listens on port **30647** (changeable under *Network* of the app). Get the setup token in the shell of the `passzit` container (*Apps → PassZit → Shell*): `passzit-server -setup-token`, then open `https://<TrueNAS address>:30647`. Updates come through TrueNAS (*Apps → Update*); the `docker compose` commands the console shows apply only to Docker.
 
 
 ## Features
