@@ -187,6 +187,7 @@ func run() error {
 	srv.DataDir = *dataDir
 	srv.DownloadsDir = *downloads
 	srv.Container = inContainer()
+	srv.TrueNAS = onTrueNAS()
 	if *devNo2FA {
 		srv.DevNo2FA = true
 		log.Warn("TEST MODE: two-factor sign-in is switched off (--dev-no-2fa); never use this on a production server")
@@ -306,9 +307,9 @@ func startEmbeddedDB(dir string) (*embeddedpostgres.EmbeddedPostgres, string, er
 	return pg, fmt.Sprintf("postgres://postgres:postgres@127.0.0.1:%d/passzit?sslmode=disable", port), nil
 }
 
-// restoreBackup puts a backup back (server stopped): the database in one
-// transaction, then the data files. The server migrates to its own version
-// when it starts.
+// restoreBackup puts a backup back (server stopped): the whole file is
+// read and checked first, then the database in one transaction, then the
+// data files. The server migrates to its own version when it starts.
 func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string) error {
 	pass := os.Getenv("PASSZIT_BACKUP_PASSPHRASE")
 	if passFile != "" {

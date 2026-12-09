@@ -129,6 +129,13 @@ func TestCertsServeAndRedirect(t *testing.T) {
 	if got == c.self || got.Leaf.DNSNames[0] != "vault.example.com" {
 		t.Fatal("trusted certificate not served")
 	}
+	if got, _ := c.GetCertificate(&tls.ClientHelloInfo{ServerName: "vault.example.com"}); got == c.self {
+		t.Fatal("trusted certificate not served for its name")
+	}
+	// the health checks ask for localhost and pin the self-signed one
+	if got, _ := c.GetCertificate(&tls.ClientHelloInfo{ServerName: "localhost"}); got != c.self {
+		t.Fatal("localhost does not get the self-signed certificate")
+	}
 	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	mu.Lock()
 	addr := port80

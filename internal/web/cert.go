@@ -41,6 +41,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/acme"
+
+	"github.com/max-zit/passzit/internal/helper"
 )
 
 const (
@@ -208,11 +210,14 @@ func NewCerts(dataDir string, self tls.Certificate, log *slog.Logger) *Certs {
 func (c *Certs) certFile() string { return filepath.Join(c.dir, "trusted.crt") }
 func (c *Certs) keyFile() string  { return filepath.Join(c.dir, "trusted.key") }
 
-// GetCertificate serves the trusted certificate when there is one.
-func (c *Certs) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+// GetCertificate serves the trusted certificate when there is one. The name
+// "localhost" always gets the self-signed one: the health checks of the
+// update helper and the container pin it (tls/console.crt), and a trusted
+// certificate never names localhost anyway.
+func (c *Certs) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cert != nil {
+	if c.cert != nil && (hello == nil || !strings.EqualFold(hello.ServerName, helper.ProbeName)) {
 		return c.cert, nil
 	}
 	return c.self, nil

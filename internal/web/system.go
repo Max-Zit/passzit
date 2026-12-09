@@ -208,7 +208,31 @@ type updateState struct {
 	mu      sync.Mutex
 	checked time.Time
 	latest  *update.Manifest
+	// channel latest was found in: after a switch to another channel a
+	// release of the old one is no longer offered.
+	channel string
 	err     string
+}
+
+// channelOf is the channel of the settings (stable unless testing).
+func channelOf(u UpdateSettings) string {
+	if u.Channel == update.ChannelTesting {
+		return update.ChannelTesting
+	}
+	return update.ChannelStable
+}
+
+// latestRelease is the release of the last check when it was found in the
+// channel now set, else nil.
+func (s *Server) latestRelease(ctx context.Context) *update.Manifest {
+	var u UpdateSettings
+	_ = s.store.GetSetting(ctx, settingUpdates, &u)
+	s.upd.mu.Lock()
+	defer s.upd.mu.Unlock()
+	if s.upd.latest == nil || channelOf(UpdateSettings{Channel: s.upd.channel}) != channelOf(u) {
+		return nil
+	}
+	return s.upd.latest
 }
 
 func (s *Server) updateSource() string {
@@ -229,22 +253,32 @@ const settingUpdateCheck = "server_update_check"
 type savedUpdateCheck struct {
 	Checked time.Time        `json:"checked"`
 	Latest  *update.Manifest `json:"latest,omitempty"`
-	Err     string           `json:"err,omitempty"`
+	// Channel of Latest ("" before 0.9.11: stable).
+	Channel string `json:"channel,omitempty"`
+	Err     string `json:"err,omitempty"`
 }
 
 // CheckUpdate looks for a newer signed release.
 func (s *Server) CheckUpdate(ctx context.Context) {
 	var u UpdateSettings
 	_ = s.store.GetSetting(ctx, settingUpdates, &u)
-	m, err := update.Latest(ctx, &http.Client{Timeout: 30 * time.Second}, s.updateSource(), u.Channel)
+	ch := channelOf(u)
+	m, err := update.Latest(ctx, &http.Client{Timeout: 30 * time.Second}, s.updateSource(), ch)
 	s.upd.mu.Lock()
 	s.upd.checked = s.now()
 	if err != nil {
 		s.upd.err = err.Error()
+		// A failed check keeps the release found before, but only one of
+		// the channel now set (a candidate must not stay after a switch
+		// to stable).
+		if channelOf(UpdateSettings{Channel: s.upd.channel}) != ch {
+			s.upd.latest = nil
+		}
 	} else {
 		s.upd.err, s.upd.latest = "", m
 	}
-	saved := savedUpdateCheck{Checked: s.upd.checked, Latest: s.upd.latest, Err: s.upd.err}
+	s.upd.channel = ch
+	saved := savedUpdateCheck{Checked: s.upd.checked, Latest: s.upd.latest, Channel: ch, Err: s.upd.err}
 	s.upd.mu.Unlock()
 	if err := s.store.SetSetting(ctx, settingUpdateCheck, saved); err != nil {
 		s.log.Warn("saving the update check", "err", err)
@@ -256,8 +290,11 @@ func (s *Server) CheckUpdate(ctx context.Context) {
 func (s *Server) startUpdates(ctx context.Context) time.Duration {
 	var saved savedUpdateCheck
 	if err := s.store.GetSetting(ctx, settingUpdateCheck, &saved); err == nil && !saved.Checked.IsZero() {
+		if saved.Channel == "" {
+			saved.Channel = update.ChannelStable
+		}
 		s.upd.mu.Lock()
-		s.upd.checked, s.upd.latest, s.upd.err = saved.Checked, saved.Latest, saved.Err
+		s.upd.checked, s.upd.latest, s.upd.channel, s.upd.err = saved.Checked, saved.Latest, saved.Channel, saved.Err
 		s.upd.mu.Unlock()
 	}
 	due, wait := nextUpdateCheck(saved.Checked, s.now())
@@ -306,15 +343,48 @@ func (s *Server) RunUpdates(ctx context.Context) {
 func (s *Server) autoInstall(ctx context.Context) {
 	var u UpdateSettings
 	_ = s.store.GetSetting(ctx, settingUpdates, &u)
-	s.upd.mu.Lock()
-	latest := s.upd.latest
-	s.upd.mu.Unlock()
+	latest := s.latestRelease(ctx)
 	if !u.Auto || latest == nil || s.now().Hour() != u.Hour || !update.Newer(latest.Version, s.Version) || !s.helperOK() || helper.Pending(s.DataDir) {
 		return
 	}
-	if err := helper.Submit(s.DataDir, helper.Request{Action: helper.ActionUpdate, Version: latest.Version, RequestedBy: "automatic"}); err == nil {
+	// A version whose installation failed (and was rolled back) is not
+	// tried again every day: each try restarts the console and puts the
+	// database back. An administrator installs it by hand, or a newer
+	// version comes.
+	if s.failedUpdate(ctx) == latest.Version {
+		return
+	}
+	if err := helper.Submit(s.DataDir, helper.Request{Action: helper.ActionUpdate, Version: latest.Version, Channel: channelOf(u), RequestedBy: "automatic"}); err == nil {
 		_ = s.store.Audit(ctx, "-", "local", "server.update", "settings", "automatic installation of PassZit "+latest.Version+" started")
 	}
+}
+
+// settingUpdateFailed is the version whose last installation failed.
+const settingUpdateFailed = "server_update_failed"
+
+// failedUpdate is the version whose last installation failed or was rolled
+// back ("" when none). The helper's result file is replaced by its next
+// request of any kind, so the version is also kept in the database.
+func (s *Server) failedUpdate(ctx context.Context) string {
+	var v string
+	_ = s.store.GetSetting(ctx, settingUpdateFailed, &v)
+	res := s.lastHelperResult()
+	if res == nil || res.Action != helper.ActionUpdate || res.Version == "" {
+		return v
+	}
+	now := v
+	switch res.Status {
+	case "failed", "rolled-back":
+		now = res.Version
+	case "done":
+		now = ""
+	}
+	if now != v {
+		if err := s.store.SetSetting(ctx, settingUpdateFailed, now); err != nil {
+			s.log.Warn("saving the failed update", "err", err)
+		}
+	}
+	return now
 }
 
 type versionData struct {
@@ -331,6 +401,10 @@ type versionData struct {
 	Source     string
 	Unofficial bool
 	Container  bool
+	TrueNAS    bool
+	// AutoPaused is a version automatic installation skips: its last
+	// installation failed.
+	AutoPaused string
 	Zones      []string
 	Zone       string
 	Net        serverNetwork
@@ -342,15 +416,19 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 		d.Zones, d.Zone, d.Net = timeZones(), helper.SystemTimeZone(""), readServerNetwork()
 	}
 	d.Unofficial = d.Source != update.DefaultSource
-	d.Container = s.Container
+	d.Container, d.TrueNAS = s.Container, s.TrueNAS
 	_ = s.store.GetSetting(r.Context(), settingUpdates, &d.S)
 	for h := 0; h < 24; h++ {
 		d.Hours = append(d.Hours, h)
 	}
+	d.Latest = s.latestRelease(r.Context())
 	s.upd.mu.Lock()
-	d.Latest, d.Checked, d.CheckErr = s.upd.latest, s.upd.checked, s.upd.err
+	d.Checked, d.CheckErr = s.upd.checked, s.upd.err
 	s.upd.mu.Unlock()
 	d.Newer = d.Latest != nil && update.Newer(d.Latest.Version, s.Version)
+	if d.Newer && d.HelperOK && d.S.Auto && s.failedUpdate(r.Context()) == d.Latest.Version {
+		d.AutoPaused = d.Latest.Version
+	}
 	if s.DataDir != "" {
 		d.Pending = helper.Pending(s.DataDir)
 	}
@@ -373,15 +451,15 @@ func (s *Server) handleVersionCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVersionInstall(w http.ResponseWriter, r *http.Request) {
-	s.upd.mu.Lock()
-	latest := s.upd.latest
-	s.upd.mu.Unlock()
+	latest := s.latestRelease(r.Context())
+	var u UpdateSettings
+	_ = s.store.GetSetting(r.Context(), settingUpdates, &u)
 	v := r.FormValue("version")
 	if latest == nil || latest.Version != v || !update.Newer(v, s.Version) {
 		s.redirectErr(w, r, "/settings/version", "There is no newer version to install.")
 		return
 	}
-	if err := s.submit(r, helper.Request{Action: helper.ActionUpdate, Version: v}); err != nil {
+	if err := s.submit(r, helper.Request{Action: helper.ActionUpdate, Version: v, Channel: channelOf(u)}); err != nil {
 		s.redirectErr(w, r, "/settings/version", err.Error())
 		return
 	}

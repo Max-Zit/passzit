@@ -56,9 +56,15 @@ func (h *Helper) timeZone(ctx context.Context, req Request, res Result) Result {
 
 // ---- network (the PassZit appliance only)
 
-// ApplianceMarker exists on the PassZit appliance (written at its first
-// start). Elsewhere the server's network belongs to its administrator.
-const ApplianceMarker = "/var/lib/passzit/.appliance"
+// ApplianceMarker exists on the PassZit appliance (written by its installer,
+// or by the package on appliances installed before 0.9.11). It is root's
+// file: the data directory belongs to the console user, so a marker there
+// could make the helper rewrite the network of any server. Elsewhere the
+// server's network belongs to its administrator.
+const ApplianceMarker = "/etc/passzit/appliance"
+
+// rootUID is the owner the marker must have (tests use their own user).
+var rootUID uint32
 
 // NetworkFile is the systemd-networkd file the appliance uses.
 const NetworkFile = "/etc/systemd/network/50-passzit.network"
@@ -103,8 +109,12 @@ func (c *NetworkConfig) Validate() error {
 
 // IsAppliance reports whether this is the PassZit appliance.
 func IsAppliance(root string) bool {
-	_, err := os.Stat(filepath.Join(root, ApplianceMarker))
-	return err == nil
+	fi, err := os.Lstat(filepath.Join(root, ApplianceMarker))
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	uid, ok := ownerUID(fi)
+	return !ok || uid == rootUID
 }
 
 // networkFile renders the systemd-networkd file.

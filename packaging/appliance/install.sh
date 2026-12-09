@@ -3,9 +3,10 @@
 set -e
 cd /root/passzit-install
 # The appliance marker first: the package then installs the setup menu and
-# the start-up script of the appliance.
-mkdir -p /var/lib/passzit
-touch /var/lib/passzit/.appliance
+# the start-up script of the appliance. It is root's file in /etc/passzit,
+# not in the data directory the console user can write to.
+mkdir -p /etc/passzit
+touch /etc/passzit/appliance
 dpkg -i passzit-server_*.deb
 install -m 0755 passzit-firstboot /usr/local/sbin/passzit-firstboot
 install -m 0644 passzit-firstboot.service /etc/systemd/system/passzit-firstboot.service
