@@ -107,6 +107,16 @@ func Files(src Sources, o Options) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.Test {
+		// A test build must never reach the PassZit helper installed on the
+		// computer running the tests: it would open real PuTTY/RDP windows
+		// with the test passwords. Its native host name is never installed.
+		bg := string(files["background.js"])
+		if !strings.Contains(bg, testHelperFrom) {
+			return nil, fmt.Errorf("background.js: %s not found (keep test builds away from the installed helper)", testHelperFrom)
+		}
+		files["background.js"] = []byte(strings.Replace(bg, testHelperFrom, TestHelper, 1))
+	}
 	if o.Test && src.Test != nil {
 		ents, _ := fs.ReadDir(src.Test, ".")
 		for _, e := range ents {
@@ -348,3 +358,11 @@ func Zip(dir, name string) error {
 	}
 	return os.WriteFile(name, b, 0o644) // #nosec G306 G703 -- a release file
 }
+
+// testHelperFrom is the helper of real builds in background.js; test
+// builds get TestHelper instead (see Files).
+const testHelperFrom = `const HELPER = "com.maxzit.passzit";`
+
+// TestHelper is the native host line of test builds: no such host is ever
+// registered, so the extension under test cannot start programs.
+const TestHelper = `const HELPER = "com.maxzit.passzit.test-never-installed";`
