@@ -531,6 +531,54 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 	return rev, tx.Commit(ctx)
 }
 
+// Limits of a rotation request: never below the former fixed limit, never
+// above what one request may hold in memory.
+const (
+	minRotationRequest = 64 << 20
+	maxRotationRequest = 512 << 20
+)
+
+// rotationLimit is the size a rotation request of a vault may have: every
+// item sealed again (about as large as now, at most MaxItemData) and the
+// key of every member, with room for JSON.
+func rotationLimit(items int, dataBytes int64, members int) int64 {
+	n := int64(items)
+	worst := n * (MaxItemData + 256)
+	expected := dataBytes + dataBytes/4 + n*1024
+	limit := int64(1<<20) + int64(members)*1024 + min(worst, expected)
+	return max(minRotationRequest, min(limit, maxRotationRequest))
+}
+
+// RotationLimit returns the largest rotation request of a vault the user
+// manages.
+func (s *Store) RotationLimit(ctx context.Context, userID int64, vaultID string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if !ValidID(vaultID) {
+		return 0, ErrNotFound
+	}
+	r, err := memberRights(ctx, tx, vaultID, userID, s.now())
+	if errors.Is(err, ErrForbidden) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if r != "manage" {
+		return 0, ErrForbidden
+	}
+	var items, members int
+	var data int64
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM items WHERE vault_id=$1), (SELECT COALESCE(sum(length(data)), 0) FROM items WHERE vault_id=$1),
+		(SELECT count(*) FROM vault_members WHERE vault_id=$1)`, vaultID).Scan(&items, &data, &members); err != nil {
+		return 0, err
+	}
+	return rotationLimit(items, data, members), nil
+}
+
 // Pending is access a group grants that no manager has sealed yet.
 type Pending struct {
 	VaultID   string `json:"vault_id"`
@@ -778,38 +826,51 @@ func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
 // SetGroupMembers replaces the members of a group; users who left lose the
 // access the group gave them.
 func (s *Store) SetGroupMembers(ctx context.Context, id int64, users []int64) error {
+	_, _, err := s.ChangeGroupMembers(ctx, id, users)
+	return err
+}
+
+// ChangeGroupMembers is SetGroupMembers that also returns who was added and
+// who was removed (for the audit log).
+func (s *Store) ChangeGroupMembers(ctx context.Context, id int64, users []int64) (added, removed []int64, err error) {
 	if users == nil {
 		users = []int64{}
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
 	var ok bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id=$1)`, id).Scan(&ok); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if !ok {
-		return ErrNotFound
+		return nil, nil, ErrNotFound
 	}
 	rows, err := tx.Query(ctx, `DELETE FROM group_members WHERE group_id=$1 AND NOT (user_id = ANY($2)) RETURNING user_id`, id, users)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	left, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	removed, err = pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if len(left) > 0 {
-		if _, err := dropGroupAccess(ctx, tx, id, left, "", true); err != nil {
-			return err
+	if len(removed) > 0 {
+		if _, err := dropGroupAccess(ctx, tx, id, removed, "", true); err != nil {
+			return nil, nil, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO group_members(group_id, user_id) SELECT $1, u FROM unnest($2::bigint[]) u WHERE EXISTS(SELECT 1 FROM users WHERE id=u) ON CONFLICT DO NOTHING`, id, users); err != nil {
-		return err
+	rows, err = tx.Query(ctx, `INSERT INTO group_members(group_id, user_id) SELECT $1, u FROM unnest($2::bigint[]) u WHERE EXISTS(SELECT 1 FROM users WHERE id=u) ON CONFLICT DO NOTHING RETURNING user_id`, id, users)
+	if err != nil {
+		return nil, nil, err
 	}
-	return tx.Commit(ctx)
+	if added, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+		return nil, nil, err
+	}
+	sort.Slice(added, func(i, j int) bool { return added[i] < added[j] })
+	sort.Slice(removed, func(i, j int) bool { return removed[i] < removed[j] })
+	return added, removed, tx.Commit(ctx)
 }
 
 // VaultGroup is a group's grant on a vault.
@@ -852,9 +913,13 @@ func (s *Store) PutVaultGroup(ctx context.Context, actor int64, vaultID string, 
 		return err
 	}
 	// with temporary rights, the rights of the own group would become the
-	// rights that come back at their end
+	// rights that come back at their end; with temporary or time-limited
+	// rights of their own, a member of the group would get the group's
+	// rights back through it once their access ended (or after leaving)
 	var own bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM vault_members WHERE vault_id=$1 AND user_id=$2 AND group_id=$3 AND rights_until IS NOT NULL)`, vaultID, actor, groupID).Scan(&own); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM vault_members m WHERE m.vault_id=$1 AND m.user_id=$2
+		AND (m.group_id=$3 AND m.rights_until IS NOT NULL
+			OR (m.rights_until IS NOT NULL OR m.expires_at IS NOT NULL) AND EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=$3 AND gm.user_id=m.user_id)))`, vaultID, actor, groupID).Scan(&own); err != nil {
 		return err
 	}
 	if own {
@@ -920,7 +985,7 @@ func (s *Store) RemoveVaultGroup(ctx context.Context, actor int64, vaultID strin
 
 // MoveItem moves an item to another vault, sealed again with that vault's
 // key; its files go with it. The user needs edit rights in both vaults.
-func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data string, base int64) (int64, error) {
+func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data string, base int64, keyVersion *int) (int64, error) {
 	if !ValidID(id) || !ValidID(toVault) {
 		return 0, ErrNotFound
 	}
@@ -947,6 +1012,10 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 		if !canEdit(r) {
 			return 0, ErrForbidden
 		}
+	}
+	// sealed with the target vault's key: the one it has now
+	if err := checkKeyVersion(ctx, tx, toVault, keyVersion); err != nil {
+		return 0, err
 	}
 	// Members of the old vault learn that the item is gone from it. The
 	// removal comes before the moved item (a smaller revision), so members

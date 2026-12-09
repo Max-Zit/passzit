@@ -18,7 +18,8 @@ passzit get totp GitHub             # trenutni jednokratni kod
 passzit get notes "Ruter kancelarija"
 passzit get item 3f2a9c1e           # cela stavka kao JSON (id ili njegovih prvih 8 znakova)
 passzit generate --length 24</pre>
-<p>Naziv koji odgovara više stavki se odbija uz spisak njihovih id-jeva; tada koristite id. Komandna linija čita vaš lični trezor i deljene trezore čiji ste član; ne menja stavke.</p>
+<p>Naziv koji odgovara više stavki se odbija uz spisak njihovih id-jeva; tada koristite id. Komandna linija čita vaš lični trezor i deljene trezore čiji ste član; ne menja stavke (osim <code>rotate</code>).</p>
+<p>Vaša prava važe kao u veb trezoru: samo sa <i>Povezivanje i popunjavanje</i> rade <code>get password</code>, <code>username</code>, <code>totp</code> i <code>url</code>, dok se <code>get notes</code> i <code>get item</code> odbijaju. Polja stavki se ispisuju bez kontrolnih znakova, pa neko ko sme da menja stavke deljenog trezora ne može da šalje komande vašem terminalu; lozinka ili korisničko ime sa kontrolnim znakovima se uopšte ne ispisuje — kopirajte ga u veb trezoru.</p>
 
 <h2 id="status">Stanje i odjava</h2>
 <pre>passzit status
@@ -29,5 +30,5 @@ passzit logout</pre>
 <pre>passzit rotate --due --dry-run      # šta je dospelo
 passzit rotate --due                # promeni sve dospelo
 passzit rotate "Ruter filijala"     # promeni jednu odmah</pre>
-<p>Za svaku stavku komanda pravi novu nasumičnu lozinku, prijavljuje se na uređaj preko SSH-a trenutnom lozinkom i tamo je menja, proverava novu ponovnom prijavom, i tek tada je čuva u trezoru; stara lozinka ide u istoriju lozinki stavke. Ako čuvanje ne uspe, ispisuje novu lozinku da se nikad ne izgubi. Prvi SSH ključ svakog uređaja se pamti (<code>known_hosts.json</code> pored <code>cli.json</code>); drugačiji ključ kasnije zaustavlja promenu.</p>
+<p>Za svaku stavku komanda pravi novu nasumičnu lozinku, prijavljuje se na uređaj preko SSH-a trenutnom lozinkom i tamo je menja, proverava novu ponovnom prijavom, i tek tada je čuva u trezoru; stara lozinka ide u istoriju lozinki stavke. Ako čuvanje ne uspe, ispisuje novu lozinku da se nikad ne izgubi. Menjaju se samo stavke trezora u kojima imate <i>Dodavanje i izmena</i>: ostale se navode kao <code>skipped:</code> i njihov uređaj se ne dira, jer nova lozinka ne bi mogla da se sačuva. Prvi SSH ključ svakog uređaja se pamti (<code>known_hosts.json</code> pored <code>cli.json</code>); drugačiji ključ kasnije zaustavlja promenu.</p>
 <p>Pokrećite je svakog dana na računaru administratora ili serveru za upravljanje, na primer iz cron-a (<code>0 3 * * * PASSZIT_SESSION=… passzit rotate --due</code>) ili Windows Task Scheduler-a. PassZit server nikada ne vidi lozinke: sve se dešava tamo gde se komanda pokreće. Raspored koji sadrži <code>PASSZIT_SESSION</code> može da otvori trezor, zato koristite poseban nalog samo sa trezorima tih uređaja, na zaštićenom računaru.</p>

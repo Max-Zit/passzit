@@ -15,7 +15,7 @@
 <ul>
   <li><b>Disable</b> a user to stop all sign-ins at once (open sessions end). Enabling again restores everything.</li>
   <li><b>Reset two-factor sign-in</b> for a user who lost the phone and the recovery codes.</li>
-  <li><b>Delete the account</b> removes the user with the personal vault for good — type the address to confirm.</li>
+  <li><b>Delete the account</b> removes the user with the personal vault for good — type the address to confirm. Files the user attached to items of shared vaults stay for the other members (they then count toward nobody's storage).</li>
 </ul>
 <p>Administrators cannot see or reset master passwords. A user who forgot it and has no recovery key can only start over with an empty vault: delete the account and invite again. The user list shows who has made a recovery key.</p>
 
@@ -76,6 +76,6 @@
 <p>Browser extensions cannot use single sign-on; they sign in with the master password and the authenticator code (and are checked against the directory).</p>
 
 <h2 id="four-eyes">Four-eyes principle</h2>
-<p>With <i>Settings → Vault policy → Four-eyes principle</i>, sensitive actions of an administrator wait under <b>Approvals</b> until a <b>second administrator</b> approves them: deleting a user, resetting a second factor, making or inviting an administrator, and changing the vault policy, sign-in and security, network and company sign-in settings. Requests end after 24 hours; nobody approves their own. The stored request is sealed with the server key (it can contain secrets) and runs as the approving administrator; both are in the audit log. It takes effect with at least two active administrators — turning it off needs an approval too.</p>
+<p>With <i>Settings → Vault policy → Four-eyes principle</i>, sensitive actions of an administrator wait under <b>Approvals</b> until a <b>second administrator</b> approves them: deleting a user, resetting a second factor, making or inviting an administrator, adding people to a group (they get the keys of the group's shared vaults, so an administrator cannot give himself access to them), and changing the vault policy, sign-in and security, network and company sign-in settings. Requests end after 24 hours; nobody approves their own. The stored request is sealed with the server key (it can contain secrets) and runs as the approving administrator; both are in the audit log. It takes effect with at least two active administrators — turning it off needs an approval too.</p>
 
 <p>Taking the administrator role from an administrator or disabling one waits for approval too, so the rule cannot be switched off by reducing the administrators to one. Nobody approves their own request.</p>

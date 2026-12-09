@@ -75,8 +75,27 @@ func groupErr(err error) string {
 func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64) // 0 for a new group
 	back := "/groups"
+	_ = r.ParseForm()
+	var members []int64
 	if id > 0 {
 		back = fmt.Sprintf("/groups/%d", id)
+		g, err := s.store.Group(r.Context(), id)
+		if err != nil {
+			s.notFound(w, r)
+			return
+		}
+		for _, v := range r.Form["member"] {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+				members = append(members, n)
+			}
+		}
+		// A new member gets the vault keys of the group's vaults from the
+		// managers' browsers: with four-eyes on, a second administrator
+		// approves it (an administrator cannot give himself such access).
+		if names := s.newGroupMembers(r, g, members); names != "" &&
+			s.holdForApproval(w, r, "group.members", fmt.Sprintf("add %s to the group %q", names, g.Name), back) {
+			return
+		}
 	}
 	gid, err := s.store.SaveGroup(r.Context(), id, r.FormValue("name"), strings.TrimSpace(r.FormValue("description")))
 	if err != nil {
@@ -88,13 +107,8 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id > 0 {
-		var members []int64
-		for _, v := range r.Form["member"] {
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				members = append(members, n)
-			}
-		}
-		if err := s.store.SetGroupMembers(r.Context(), id, members); err != nil {
+		added, removed, err := s.store.ChangeGroupMembers(r.Context(), id, members)
+		if err != nil {
 			if msg := s.orphanMsg(r, err); msg != "" {
 				s.redirectErr(w, r, back, msg)
 				return
@@ -102,7 +116,9 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
-		s.audit(r, "group.update", fmt.Sprintf("group:%d", id), "group %q saved with %d member(s)", r.FormValue("name"), len(members))
+		emails := s.userEmails(r)
+		s.audit(r, "group.update", fmt.Sprintf("group:%d", id), "group %q saved with %d member(s); added: %s; removed: %s",
+			r.FormValue("name"), len(members), userList(emails, added), userList(emails, removed))
 		s.redirect(w, r, back, "Saved. Vault managers give new members access when they open their vault.")
 		return
 	}
@@ -127,6 +143,57 @@ func (s *Server) handleGroupDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "group.delete", fmt.Sprintf("group:%d", id), "group %q deleted (members lost the access it gave)", g.Name)
 	s.redirect(w, r, "/groups", "Deleted.")
+}
+
+// newGroupMembers names the users the form would add to a group ("" when
+// it adds nobody).
+func (s *Server) newGroupMembers(r *http.Request, g *store.Group, members []int64) string {
+	cur := map[int64]bool{}
+	for _, id := range g.Members {
+		cur[id] = true
+	}
+	var add []int64
+	for _, id := range members {
+		if !cur[id] {
+			cur[id] = true
+			add = append(add, id)
+		}
+	}
+	if len(add) == 0 {
+		return ""
+	}
+	return userList(s.userEmails(r), add)
+}
+
+// userEmails maps user ids to e-mail addresses (empty when the list fails:
+// the ids are still named).
+func (s *Server) userEmails(r *http.Request) map[int64]string {
+	out := map[int64]string{}
+	users, err := s.store.Users(r.Context())
+	if err != nil {
+		return out
+	}
+	for _, u := range users {
+		out[u.ID] = u.Email
+	}
+	return out
+}
+
+// userList names users as "e-mail (id N)" for the audit log; "none" for
+// no one.
+func userList(emails map[int64]string, ids []int64) string {
+	if len(ids) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if e := emails[id]; e != "" {
+			parts = append(parts, fmt.Sprintf("%s (id %d)", e, id))
+		} else {
+			parts = append(parts, fmt.Sprintf("id %d", id))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 // orphanMsg explains a group change that was refused because shared vaults

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/max-zit/passzit/internal/store"
 )
@@ -151,11 +152,23 @@ func (s *Server) apiRemoveMember(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiRotateVault(w http.ResponseWriter, r *http.Request) {
-	var q store.Rotation
-	if !readJSON(w, r, 64<<20, &q) {
+	id := r.PathValue("id")
+	// The request holds every item of the vault sealed again: its limit
+	// follows the vault's size (only for its managers).
+	limit, err := s.store.RotationLimit(r.Context(), userFrom(r).ID, id)
+	if err != nil {
+		s.sharingErr(w, r, err)
 		return
 	}
-	id := r.PathValue("id")
+	// a large vault takes longer than the server's usual read time
+	rc := http.NewResponseController(w)
+	d := time.Minute + time.Duration(limit>>20)*time.Second // about 1 MB/s
+	_ = rc.SetReadDeadline(time.Now().Add(d))
+	_ = rc.SetWriteDeadline(time.Now().Add(d + time.Minute))
+	var q store.Rotation
+	if !readJSON(w, r, limit, &q) {
+		return
+	}
 	rev, err := s.store.RotateVault(r.Context(), userFrom(r).ID, id, q)
 	if err != nil {
 		s.sharingErr(w, r, err)
@@ -247,6 +260,8 @@ type moveReq struct {
 	VaultID  string `json:"vault_id"`
 	Data     string `json:"data"`
 	Revision int64  `json:"revision"`
+	// KeyVersion is the key of the target vault the data is sealed with
+	KeyVersion *int `json:"key_version,omitempty"`
 }
 
 func (s *Server) apiMoveItem(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +269,7 @@ func (s *Server) apiMoveItem(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, store.MaxItemData+1024, &q) {
 		return
 	}
-	rev, err := s.store.MoveItem(r.Context(), userFrom(r).ID, r.PathValue("id"), q.VaultID, q.Data, q.Revision)
+	rev, err := s.store.MoveItem(r.Context(), userFrom(r).ID, r.PathValue("id"), q.VaultID, q.Data, q.Revision, q.KeyVersion)
 	if err != nil {
 		s.vaultErr(w, r, err)
 		return

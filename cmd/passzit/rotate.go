@@ -47,6 +47,8 @@ type rawItem struct {
 	ID, VaultID string
 	Revision    int64
 	Key         []byte
+	Rights      string // the user's rights in the vault
+	KeyVersion  int    // the vault key Key is
 	Data        map[string]any
 }
 
@@ -104,6 +106,8 @@ func loadRaw(c *config, k *keys) ([]rawItem, error) {
 			ID         string `json:"id"`
 			Kind       string `json:"kind"`
 			WrappedKey string `json:"wrapped_key"`
+			Rights     string `json:"rights"`
+			KeyVersion int    `json:"key_version"`
 		} `json:"vaults"`
 		Items []struct {
 			ID        string     `json:"id"`
@@ -117,7 +121,13 @@ func loadRaw(c *config, k *keys) ([]rawItem, error) {
 		return nil, err
 	}
 	vk := map[string][]byte{}
+	type vaultInfo struct {
+		rights  string
+		version int
+	}
+	info := map[string]vaultInfo{}
 	for _, v := range d.Vaults {
+		info[v.ID] = vaultInfo{v.Rights, v.KeyVersion}
 		var key []byte
 		var err error
 		if v.Kind == "personal" {
@@ -143,7 +153,8 @@ func loadRaw(c *config, k *keys) ([]rawItem, error) {
 		if json.Unmarshal(plain, &m) != nil {
 			continue
 		}
-		out = append(out, rawItem{ID: it.ID, VaultID: it.VaultID, Revision: it.Revision, Key: key, Data: m})
+		v := info[it.VaultID]
+		out = append(out, rawItem{ID: it.ID, VaultID: it.VaultID, Revision: it.Revision, Key: key, Rights: v.rights, KeyVersion: v.version, Data: m})
 	}
 	return out, nil
 }
@@ -208,13 +219,20 @@ func cmdRotate(args []string) error {
 		if cands[0].rotation() == nil {
 			return errors.New("this item has no \"Change the password on the device\" setting (web vault, Remote connection)")
 		}
+		if !canChange(cands[0].Rights) {
+			return errors.New(noRightsText)
+		}
 		todo = cands
+	}
+	todo, skipped := changeable(todo)
+	for _, it := range skipped {
+		fmt.Fprintf(os.Stderr, "skipped: %s — %s\n", safe(it.str("name"), false), noRightsText)
 	}
 	failed := 0
 	for _, it := range todo {
-		name := it.str("name")
+		name := safe(it.str("name"), false)
 		if *dry {
-			fmt.Printf("would change: %s (%s %s)\n", name, it.rotation().Method, it.str("connect", "host"))
+			fmt.Printf("would change: %s (%s %s)\n", name, safe(it.rotation().Method, false), safe(it.str("connect", "host"), false))
 			continue
 		}
 		if err := rotateOne(c, it, *length); err != nil {
@@ -227,13 +245,33 @@ func cmdRotate(args []string) error {
 	if failed > 0 {
 		return fmt.Errorf("%d of %d passwords were not changed", failed, len(todo))
 	}
-	if len(todo) == 0 {
+	if len(todo) == 0 && len(skipped) == 0 {
 		fmt.Fprintln(os.Stderr, "Nothing is due.")
 	}
 	return nil
 }
 
+// noRightsText explains a skipped item: the device is not touched, since the
+// new password could not be saved (others would be locked out of it).
+const noRightsText = "you may not change items of its vault (your rights do not include \"Add and change\"), so the device is not touched"
+
+// changeable splits items into those the user may save after changing the
+// device and those that must not be touched.
+func changeable(items []rawItem) (ok, skipped []rawItem) {
+	for _, it := range items {
+		if canChange(it.Rights) {
+			ok = append(ok, it)
+		} else {
+			skipped = append(skipped, it)
+		}
+	}
+	return ok, skipped
+}
+
 func rotateOne(c *config, it rawItem, length int) error {
+	if !canChange(it.Rights) {
+		return errors.New(noRightsText)
+	}
 	rt := it.rotation()
 	host, user, old := it.str("connect", "host"), it.str("login", "username"), it.str("login", "password")
 	if host == "" || user == "" || old == "" {
@@ -277,7 +315,7 @@ func rotateOne(c *config, it rawItem, length int) error {
 	plain, _ := json.Marshal(d)
 	sealed, err := vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
 	if err == nil {
-		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, map[string]any{"vault_id": it.VaultID, "data": sealed, "revision": it.Revision}, nil)
+		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, map[string]any{"vault_id": it.VaultID, "data": sealed, "revision": it.Revision, "key_version": it.KeyVersion}, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("the device has the NEW password %q, but saving it failed (%v): write it down and save it in the web vault", nw, err)
@@ -375,9 +413,7 @@ func changeOnDevice(method, addr, user, old, nw string) error {
 			err = errors.New(strings.TrimSpace(out.String()))
 		}
 	case "windows":
-		ps := "$ErrorActionPreference='Stop'; ([adsi]'WinNT://./" + strings.ReplaceAll(user, "'", "''") + ",user').ChangePassword('" +
-			strings.ReplaceAll(old, "'", "''") + "','" + strings.ReplaceAll(nw, "'", "''") + "')"
-		err = s.Run("powershell -NoProfile -NonInteractive -EncodedCommand " + utf16Base64(ps))
+		err = s.Run("powershell -NoProfile -NonInteractive -EncodedCommand " + utf16Base64(windowsChange(user, old, nw)))
 	case "linux":
 		err = passwdOverPTY(s, out, old, nw)
 	default:
@@ -391,6 +427,17 @@ func changeOnDevice(method, addr, user, old, nw string) error {
 		return fmt.Errorf("the device refused the change: %v %s", err, msg)
 	}
 	return nil
+}
+
+// windowsChange is the PowerShell script of the windows method. The values
+// come from the item (in a shared vault, anyone with "Add and change"
+// rights writes them), and PowerShell takes more characters than ' as
+// quotes (‘ ’ ‚ ‛): they go in as base64 (only A–Z a–z 0–9 + / =) and are
+// decoded in the script, so no value can end a string.
+func windowsChange(user, old, nw string) string {
+	b := func(v string) string { return "'" + base64.StdEncoding.EncodeToString([]byte(v)) + "'" }
+	return "$ErrorActionPreference='Stop'; $d={param($v) [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v))}; " +
+		"([adsi]('WinNT://./' + (& $d " + b(user) + ") + ',user')).ChangePassword((& $d " + b(old) + "), (& $d " + b(nw) + "))"
 }
 
 func utf16Base64(s string) string {
