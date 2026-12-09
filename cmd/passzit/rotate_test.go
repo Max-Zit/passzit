@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -144,9 +145,16 @@ func (d *fakeDevice) run(ch ssh.Channel, cmd string) uint32 {
 			u[i] = binary.LittleEndian.Uint16(raw[2*i:])
 		}
 		ps := string(utf16.Decode(u))
-		i := strings.Index(ps, "ChangePassword('")
-		args := strings.Split(strings.TrimSuffix(ps[i+16:], "')"), "','")
-		if len(args) != 2 || !d.set(args[0], args[1]) {
+		// the values are the base64 strings in quotes after "& $d"
+		var args []string
+		for _, m := range regexp.MustCompile(`& \$d '([A-Za-z0-9+/=]*)'`).FindAllStringSubmatch(ps, -1) {
+			v, err := base64.StdEncoding.DecodeString(m[1])
+			if err != nil {
+				return 1
+			}
+			args = append(args, string(v))
+		}
+		if len(args) != 3 || args[0] != d.user || !d.set(args[1], args[2]) {
 			_, _ = ch.Write([]byte("The specified network password is not correct."))
 			return 1
 		}

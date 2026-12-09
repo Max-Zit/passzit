@@ -234,6 +234,9 @@ type putItemReq struct {
 	VaultID  string `json:"vault_id"`
 	Data     string `json:"data"`
 	Revision int64  `json:"revision"` // the revision the change is based on; 0 for a new item
+	// KeyVersion is the vault key the data is sealed with (older clients
+	// send none)
+	KeyVersion *int `json:"key_version,omitempty"`
 }
 
 type revResp struct {
@@ -245,6 +248,8 @@ func (s *Server) vaultErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, store.ErrStale):
 		apiError(w, http.StatusConflict, "stale", s.msg(r, "This was changed on another device in the meantime. Reload and try again."))
+	case errors.Is(err, store.ErrStaleKey):
+		apiError(w, http.StatusConflict, "stale_key", s.msg(r, "The vault got a new key in the meantime. Reload and try again."))
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "You may not change this vault."))
 	case errors.Is(err, store.ErrNotFound):
@@ -259,7 +264,7 @@ func (s *Server) apiPutItem(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, store.MaxItemData+1024, &q) {
 		return
 	}
-	rev, err := s.store.PutItem(r.Context(), userFrom(r).ID, r.PathValue("id"), q.VaultID, q.Data, q.Revision)
+	rev, err := s.store.PutItem(r.Context(), userFrom(r).ID, r.PathValue("id"), q.VaultID, q.Data, q.Revision, q.KeyVersion)
 	if err != nil {
 		s.vaultErr(w, r, err)
 		return

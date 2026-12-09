@@ -402,7 +402,7 @@ async function saveItem(item, data) {
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
   const id = item.id || pz.uuid();
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(vaultID, id));
-  const res = await api("PUT", "/api/items/" + id, { vault_id: vaultID, data: sealed, revision: item.revision || 0 });
+  const res = await api("PUT", "/api/items/" + id, { vault_id: vaultID, data: sealed, revision: item.revision || 0, key_version: v.keyVersion });
   const now = new Date().toISOString();
   const saved = { id, vault_id: vaultID, revision: res.revision, created_at: item.created_at || now, updated_at: now, deleted_at: null, data };
   S.items.set(id, saved);
@@ -416,7 +416,7 @@ async function moveItem(item, toVault, data) {
   const v = S.vaults.get(toVault);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(toVault, item.id));
-  const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision });
+  const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision, key_version: v.keyVersion });
   const saved = Object.assign({}, item, { vault_id: toVault, revision: res.revision, updated_at: new Date().toISOString(), data });
   S.items.set(item.id, saved);
   S.revision = Math.max(S.revision, res.revision);
@@ -1408,7 +1408,7 @@ function renderEditor() {
     } catch (x) {
       err.textContent = x.message;
       err.hidden = false;
-      if (x instanceof ApiError && x.code === "stale") {
+      if (x instanceof ApiError && (x.code === "stale" || x.code === "stale_key")) {
         err.append(" ", button(t("Reload"), { class: "secondary sm", icon: "refresh", onclick: async () => { await sync(S.revision); S.editing = null; render(); } }));
       }
     } finally {
@@ -1680,7 +1680,7 @@ async function runImport(items, skipDupes, into, progress) {
     return id;
   };
   const common = into === "new" ? await folderID(t("Import %s", today())) : "";
-  const key = S.vaults.get(vaultID).key;
+  const { key, keyVersion } = S.vaults.get(vaultID);
   let done = 0;
   for (let i = 0; i < todo.length; i += 200) {
     const batch = [];
@@ -1688,7 +1688,7 @@ async function runImport(items, skipDupes, into, progress) {
       const data = Object.assign({}, d, { folder: await folderID(d.folder, common) });
       delete data.folderName;
       const id = pz.uuid();
-      batch.push({ id, vault_id: vaultID, data: await pz.sealJSON(key, data, pz.AAD.item(vaultID, id)) });
+      batch.push({ id, vault_id: vaultID, data: await pz.sealJSON(key, data, pz.AAD.item(vaultID, id)), key_version: keyVersion });
     }
     await api("POST", "/api/items", { items: batch });
     done += batch.length;

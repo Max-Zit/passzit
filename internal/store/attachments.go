@@ -26,6 +26,8 @@ func (s *Store) itemAccess(ctx context.Context, userID int64, itemID string) (bo
 }
 
 // storageUsedSQL is what a user stores: files of items and secret links.
+// Files of a deleted user stay on shared items without an owner (migration
+// 011) and count toward nobody.
 const storageUsedSQL = `SELECT COALESCE((SELECT sum(size) FROM attachments WHERE owner_id=$1), 0) + COALESCE((SELECT sum(length(data)) FROM sends WHERE owner_id=$1), 0)`
 
 // lockStorage serialises the changes of one user's storage (the check of

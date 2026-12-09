@@ -115,20 +115,53 @@ export async function createVault() {
 // ---- access that groups give, sealed by the managers' browsers
 
 let pendingAt = 0;
+let pendingBusy = false;
 export const warnings = new Map(); // user id → email, for changed keys
+const declined = new Map(); // user id → fingerprint the manager did not confirm (until a reload or "Give access")
+
+// confirmNew asks the manager to confirm keys never confirmed before (one
+// question for all of them); the server names the people, so nothing is
+// sealed to a key the manager has not seen. Returns the confirmed user ids.
+async function confirmNew(list, question) {
+  if (!list.length) return new Set();
+  const names = list.map((x) => x.email + " (" + x.fp + ")").join(", ");
+  return (await confirmBox(question(names), t("Continue"), true)) ? new Set(list.map((x) => x.user_id)) : null;
+}
 
 export async function completePending(force) {
   const managed = [...C.S.vaults.values()].some((v) => v.kind === "shared" && v.rights === "manage" && v.key);
-  if (!managed || !known || (!force && Date.now() - pendingAt < 60000)) return 0; // no list: nothing is sealed
+  if (!managed || !known || pendingBusy || (!force && Date.now() - pendingAt < 60000)) return 0; // no list: nothing is sealed
   pendingAt = Date.now();
+  pendingBusy = true;
+  try { return await sealPending(force); } finally { pendingBusy = false; }
+}
+
+async function sealPending(force) {
+  if (force) declined.clear();
   let done = 0;
   let list = [];
   try { list = await api("GET", "/api/vaults/pending"); } catch (e) { return 0; }
+  const todo = [];
+  const fresh = new Map(); // user id → { user_id, email, fp }
   for (const p of list) {
     const v = C.S.vaults.get(p.vault_id);
     if (!v || !v.key || v.needsRotation) continue; // a new key first
     const k = await keyCheck(p.user_id, p.public_key, p.email);
     if (k.status === "changed") { warnings.set(p.user_id, p.email); continue; }
+    if (k.status === "new") {
+      if (declined.get(p.user_id) === k.fp) continue;
+      fresh.set(p.user_id, { user_id: p.user_id, email: p.email, fp: k.fp });
+    }
+    todo.push([p, k]);
+  }
+  // A key never confirmed: the manager compares the fingerprint first
+  // (the server could name anyone, also someone an administrator added).
+  const ok = await confirmNew([...fresh.values()],
+    (names) => t("These people get access to shared vaults you manage through their groups: %s. Each person sees the fingerprint of their key under My account; compare them before you continue. Give them access?", names));
+  if (!ok) for (const x of fresh.values()) declined.set(x.user_id, x.fp);
+  for (const [p, k] of todo) {
+    if (k.status === "new" && !(ok && ok.has(p.user_id))) continue;
+    const v = C.S.vaults.get(p.vault_id);
     try {
       await api("PUT", "/api/vaults/" + p.vault_id + "/members", { user_id: p.user_id, wrapped_key: await sealFor(p.public_key, v.key, p.vault_id), rights: p.rights, group_id: p.group_id });
       await remember(p.user_id, p.email, k.fp);
@@ -151,11 +184,22 @@ export async function rotate(vaultID) {
   const { members } = await api("GET", "/api/vaults/" + vaultID + "/members");
   const key = pz.random(32);
   const sealed = {};
+  const checked = [];
   for (const m of members) {
     const k = await keyCheck(m.user_id, m.public_key, m.email);
     if (k.status === "changed" && !(await confirmBox(t("The key of %s has changed since you confirmed it. Seal the vault to the new key anyway?", m.email), t("Continue"), true))) {
       throw new Error(t("Stopped."));
     }
+    checked.push([m, k]);
+  }
+  // members whose key this manager never confirmed (added by another
+  // manager, or named only by the server): confirmed before anything is sealed
+  const mine = pz.b64u(C.S.keys.publicKey);
+  const fresh = checked.filter(([m, k]) => k.status === "new" && m.public_key !== mine).map(([m, k]) => ({ user_id: m.user_id, email: m.email, fp: k.fp }));
+  if (!(await confirmNew(fresh, (names) => t("You have not confirmed the keys of these members yet: %s. Each person sees the fingerprint of their key under My account; compare them before you continue. Seal the new vault key to them?", names)))) {
+    throw new Error(t("Stopped."));
+  }
+  for (const [m, k] of checked) {
     sealed[m.user_id] = await sealFor(m.public_key, key, vaultID);
     await remember(m.user_id, m.email, k.fp);
   }

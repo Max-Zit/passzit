@@ -476,6 +476,7 @@ type item struct {
 	VaultID   string
 	DeletedAt *time.Time
 	Data      itemData
+	Rights    string // the user's rights in the item's vault
 }
 
 type itemData struct {
@@ -501,6 +502,7 @@ func loadItems(c *config, k *keys) ([]item, error) {
 			ID         string `json:"id"`
 			Kind       string `json:"kind"`
 			WrappedKey string `json:"wrapped_key"`
+			Rights     string `json:"rights"`
 		} `json:"vaults"`
 		Items []struct {
 			ID        string     `json:"id"`
@@ -513,7 +515,9 @@ func loadItems(c *config, k *keys) ([]item, error) {
 		return nil, err
 	}
 	vk := map[string][]byte{}
+	rights := map[string]string{}
 	for _, v := range d.Vaults {
+		rights[v.ID] = v.Rights
 		var key []byte
 		var err error
 		if v.Kind == "personal" {
@@ -539,7 +543,7 @@ func loadItems(c *config, k *keys) ([]item, error) {
 		if json.Unmarshal(plain, &data) != nil || data.Type == "folder" {
 			continue
 		}
-		out = append(out, item{ID: it.ID, VaultID: it.VaultID, Data: data})
+		out = append(out, item{ID: it.ID, VaultID: it.VaultID, Data: data, Rights: rights[it.VaultID]})
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Data.Name) < strings.ToLower(out[j].Data.Name) })
 	return out, nil
@@ -583,7 +587,7 @@ func cmdList(args []string) error {
 	q := strings.Join(args, " ")
 	for _, it := range items {
 		if q == "" || it.matches(q) {
-			fmt.Printf("%s  %-30s  %-28s  %s\n", it.ID[:8], it.Data.Name, it.user(), it.where())
+			fmt.Printf("%s  %-30s  %-28s  %s\n", safe(it.ID[:8], false), safe(it.Data.Name, false), safe(it.user(), false), safe(it.where(), false))
 		}
 	}
 	return nil
@@ -615,7 +619,7 @@ func find(items []item, q string) (item, error) {
 	}
 	var names []string
 	for _, it := range cand {
-		names = append(names, it.ID[:8]+" "+it.Data.Name)
+		names = append(names, safe(it.ID[:8]+" "+it.Data.Name, false))
 	}
 	return item{}, fmt.Errorf("%d items match %q; use the id:\n  %s", len(cand), q, strings.Join(names, "\n  "))
 }
@@ -642,16 +646,29 @@ func cmdGet(args []string) error {
 		return err
 	}
 	l := it.Data.Login
+	// "use" rights: fill and copy (password, user name, code, address), as
+	// in the web vault; notes and the whole item are not shown
+	hidden := errors.New("you may use this item, not read it: your rights in its vault are \"Connect and fill\"")
 	switch what {
 	case "password":
 		if l == nil || l.Password == "" {
 			return errors.New("this item has no password")
 		}
+		if hasControl(l.Password) {
+			return errors.New("the password holds control characters and is not printed; copy it in the web vault")
+		}
 		fmt.Println(l.Password)
-		report(c, it.ID, "show")
+		if mayRead(it.Rights) {
+			report(c, it.ID, "show")
+		} else {
+			report(c, it.ID, "copy")
+		}
 	case "username":
 		if l == nil {
 			return errors.New("this item has no user name")
+		}
+		if hasControl(l.Username) {
+			return errors.New("the user name holds control characters and is not printed; copy it in the web vault")
 		}
 		fmt.Println(l.Username)
 	case "totp":
@@ -665,10 +682,16 @@ func cmdGet(args []string) error {
 		fmt.Println(code)
 		report(c, it.ID, "copy")
 	case "notes":
-		fmt.Println(it.Data.Notes)
+		if !mayRead(it.Rights) {
+			return hidden
+		}
+		fmt.Println(safe(it.Data.Notes, true))
 	case "url":
-		fmt.Println(it.where())
+		fmt.Println(safe(it.where(), false))
 	case "item":
+		if !mayRead(it.Rights) {
+			return hidden
+		}
 		// the whole item, with everything the vault keeps (history, settings)
 		raw, err := loadRaw(c, k)
 		if err != nil {
@@ -677,7 +700,7 @@ func cmdGet(args []string) error {
 		for _, r := range raw {
 			if r.ID == it.ID {
 				b, _ := json.MarshalIndent(r.Data, "", "  ")
-				fmt.Println(string(b))
+				fmt.Println(safe(string(b), true))
 			}
 		}
 	default:

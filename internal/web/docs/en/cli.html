@@ -18,7 +18,8 @@ passzit get totp GitHub             # the current one-time code
 passzit get notes "Router office"
 passzit get item 3f2a9c1e           # the whole item as JSON (id or its first 8 characters)
 passzit generate --length 24</pre>
-<p>A name that fits several items is refused with the list of their ids; use the id then. The command line reads your personal vault and the shared vaults you are a member of; it does not change items.</p>
+<p>A name that fits several items is refused with the list of their ids; use the id then. The command line reads your personal vault and the shared vaults you are a member of; it does not change items (except <code>rotate</code>).</p>
+<p>Your rights count as in the web vault: with <i>Connect and fill</i> only, <code>get password</code>, <code>username</code>, <code>totp</code> and <code>url</code> work, while <code>get notes</code> and <code>get item</code> are refused. Item fields are printed without control characters, so someone who may change items of a shared vault cannot send commands to your terminal; a password or user name that holds control characters is not printed at all — copy it in the web vault.</p>
 
 <h2 id="status">Status and signing out</h2>
 <pre>passzit status
@@ -29,5 +30,5 @@ passzit logout</pre>
 <pre>passzit rotate --due --dry-run      # what is due
 passzit rotate --due                # change all that are due
 passzit rotate "Branch router"      # change one now</pre>
-<p>For each item the command makes a new random password, signs in to the device over SSH with the current one and changes it there, checks the new one with a fresh sign-in, and only then saves it in the vault; the old password goes into the item's password history. If saving fails, it prints the new password so it is never lost. The first SSH key of each device is remembered (<code>known_hosts.json</code> next to <code>cli.json</code>); a different key later stops the change.</p>
+<p>For each item the command makes a new random password, signs in to the device over SSH with the current one and changes it there, checks the new one with a fresh sign-in, and only then saves it in the vault; the old password goes into the item's password history. If saving fails, it prints the new password so it is never lost. Only items of vaults where you have <i>Add and change</i> are changed: the others are listed as <code>skipped:</code> and their device is not touched, since the new password could not be saved. The first SSH key of each device is remembered (<code>known_hosts.json</code> next to <code>cli.json</code>); a different key later stops the change.</p>
 <p>Run it daily on an administrator's computer or a management server, for example with cron (<code>0 3 * * * PASSZIT_SESSION=… passzit rotate --due</code>) or the Windows Task Scheduler. The PassZit server never sees the passwords: everything happens where the command runs. A schedule that holds <code>PASSZIT_SESSION</code> can open the vault, so use a dedicated account with only the vaults of these devices, on a protected machine.</p>

@@ -20,6 +20,10 @@ const (
 // ErrStale is returned when a change is based on an older revision.
 var ErrStale = errors.New("changed in the meantime")
 
+// ErrStaleKey is returned when an item was sealed with an older key of its
+// vault (a manager replaced the key in the meantime).
+var ErrStaleKey = errors.New("the vault has a new key")
+
 // ErrForbidden is returned for vaults the user is not a member of (or may
 // not change).
 var ErrForbidden = errors.New("not allowed")
@@ -226,9 +230,25 @@ func effectiveRights(rights string, base *string, until, expires *time.Time, now
 
 func canEdit(rights string) bool { return rights == "edit" || rights == "manage" }
 
+// checkKeyVersion refuses data sealed with an older key of the vault (the
+// client names the key version it used). The vault row is locked against a
+// concurrent key change, which counts and re-seals the items. Clients that
+// send no version (older browser extensions) are not checked.
+func checkKeyVersion(ctx context.Context, tx pgx.Tx, vaultID string, keyVersion *int) error {
+	var cur int
+	if err := tx.QueryRow(ctx, `SELECT key_version FROM vaults WHERE id=$1 FOR SHARE`, vaultID).Scan(&cur); err != nil {
+		return notFound(err)
+	}
+	if keyVersion != nil && *keyVersion != cur {
+		return ErrStaleKey
+	}
+	return nil
+}
+
 // PutItem creates (base 0) or replaces (base = the revision the client
-// changed) an item and returns its new revision.
-func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data string, base int64) (int64, error) {
+// changed) an item and returns its new revision. keyVersion is the vault
+// key the data is sealed with (nil: not checked).
+func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data string, base int64, keyVersion *int) (int64, error) {
 	if !ValidID(id) || !ValidID(vaultID) {
 		return 0, errors.New("invalid id")
 	}
@@ -246,6 +266,9 @@ func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data str
 	}
 	if !canEdit(r) {
 		return 0, ErrForbidden
+	}
+	if err := checkKeyVersion(ctx, tx, vaultID, keyVersion); err != nil {
+		return 0, err
 	}
 	now := s.now()
 	var rev int64
@@ -435,6 +458,8 @@ type NewItem struct {
 	ID      string `json:"id"`
 	VaultID string `json:"vault_id"`
 	Data    string `json:"data"`
+	// KeyVersion is the vault key the item is sealed with (optional).
+	KeyVersion *int `json:"key_version,omitempty"`
 }
 
 // MaxBatch is the most items one batch may create.
@@ -461,6 +486,11 @@ func (s *Store) PutItems(ctx context.Context, userID int64, items []NewItem) (in
 		if !SealedOK(it.Data, MaxItemData) {
 			return 0, errors.New("invalid or too large item")
 		}
+		if checked[it.VaultID] && it.KeyVersion != nil {
+			if err := checkKeyVersion(ctx, tx, it.VaultID, it.KeyVersion); err != nil {
+				return 0, err
+			}
+		}
 		if !checked[it.VaultID] {
 			r, err := memberRights(ctx, tx, it.VaultID, userID, now)
 			if err != nil {
@@ -468,6 +498,9 @@ func (s *Store) PutItems(ctx context.Context, userID int64, items []NewItem) (in
 			}
 			if !canEdit(r) {
 				return 0, ErrForbidden
+			}
+			if err := checkKeyVersion(ctx, tx, it.VaultID, it.KeyVersion); err != nil {
+				return 0, err
 			}
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM items WHERE vault_id=$1`, it.VaultID).Scan(&n); err != nil {
