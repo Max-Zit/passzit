@@ -42,7 +42,7 @@ cp THIRD_PARTY_LICENSES.md "dist/THIRD_PARTY_LICENSES-$V.md"
 # that same WatchZit release (WatchZit's release key below, from
 # internal/update of the WatchZit repository), or the build stops: the
 # PassZit packages signed here carry them.
-WATCHZIT_RELEASE_KEY="m6v0l8smmYzzu/067UcjEIa7OwhXq/npz9VngRrs/K0="
+WATCHZIT_RELEASE_KEY="m6v0l8smmYzzu/067UcjEIa7OwhXq/npz9VngRrs/K0=" # gitleaks:allow (public key)
 LAUNCHER=${MAXZIT_LAUNCHER:-}
 if [ -z "$LAUNCHER" ]; then
   WZ=dist/watchzit-release

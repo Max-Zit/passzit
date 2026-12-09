@@ -1,3 +1,5 @@
 # False positives (checked by hand).
 # Dutch text "Ed25519-sleutel genereren" (generate an Ed25519 key), not a key.
 9b72e50bcd63e8a879306136237588cb68d835c0:internal/web/i18n/nl.json:generic-api-key:146
+# Public Ed25519 key of the WatchZit releases (verifies the bundled MaxZit Launcher), not a secret.
+0815e64a3efe7ae797a1976193ee8ac7aca6b322:tools/release/build.sh:generic-api-key:45
