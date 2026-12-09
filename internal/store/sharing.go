@@ -845,12 +845,14 @@ func (s *Store) ChangeGroupMembers(ctx context.Context, id int64, users []int64)
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
-	var ok bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM groups WHERE id=$1)`, id).Scan(&ok); err != nil {
+	// FOR SHARE keeps the group until the commit: a delete running at the
+	// same time waits, instead of failing the member insert below.
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM groups WHERE id=$1 FOR SHARE`, id).Scan(&one); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrNotFound
+		}
 		return nil, nil, err
-	}
-	if !ok {
-		return nil, nil, ErrNotFound
 	}
 	rows, err := tx.Query(ctx, `DELETE FROM group_members WHERE group_id=$1 AND NOT (user_id = ANY($2)) RETURNING user_id`, id, users)
 	if err != nil {

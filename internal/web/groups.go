@@ -109,6 +109,10 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 	if id > 0 {
 		added, removed, err := s.store.ChangeGroupMembers(r.Context(), id, members)
 		if err != nil {
+			if errors.Is(err, store.ErrNotFound) { // deleted meanwhile
+				s.notFound(w, r)
+				return
+			}
 			if msg := s.orphanMsg(r, err); msg != "" {
 				s.redirectErr(w, r, back, msg)
 				return
