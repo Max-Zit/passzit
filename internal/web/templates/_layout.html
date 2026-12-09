@@ -34,7 +34,7 @@
     <a href="/settings/policy" class="{{if eq .Nav "settings"}}on{{end}}">{{template "icon" "settings"}}{{.T "Settings"}}</a>
     {{end}}
   </nav>
-  <div class="side-foot"><a class="support-link" href="https://portal.maxzit.com/tickets/new?product=passzit&amp;version=server%20{{.Version}}" target="_blank" rel="noopener" title="{{.T "Paid support by MaxZit: open a ticket in the customer portal"}}">{{template "icon" "support"}} {{.T "Contact support"}}</a><a class="bug-link" href="https://github.com/Max-Zit/passzit/issues/new?template=bug_report.yml&amp;version=server%20{{.Version}}" target="_blank" rel="noopener">{{template "icon" "bug"}} {{.T "Report a bug"}}</a>PassZit {{.Version}}<br>{{.T "AGPLv3 · self-hosted"}}<br><span title="{{.T "Times in the console are in this time zone"}}">{{template "icon" "clock"}} {{.Zone}}</span></div>
+  <div class="side-foot"><a class="support-link" href="https://portal.maxzit.com/tickets/new?product=passzit&amp;version=server%20{{.Version}}" target="_blank" rel="noopener" title="{{.T "Paid support by MaxZit: open a ticket in the customer portal"}}">{{template "icon" "support"}} {{.T "Contact support"}}</a><a class="bug-link" href="https://github.com/Max-Zit/passzit/issues/new?template=bug_report.yml&amp;version=server%20{{.Version}}" target="_blank" rel="noopener">{{template "icon" "bug"}} {{.T "Report a bug"}}</a>PassZit {{.Version}}<br><a class="src-link" href="{{sourceURL .Version}}" target="_blank" rel="noopener" title="{{.T "Source code (GNU AGPLv3)"}}">{{.T "AGPLv3 · self-hosted"}}</a><br><span title="{{.T "Times in the console are in this time zone"}}">{{template "icon" "clock"}} {{.Zone}}</span></div>
 </aside>
 <div class="scrim" data-close="#side"></div>
 <div class="shell">

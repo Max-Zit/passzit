@@ -216,6 +216,15 @@ var funcs = template.FuncMap{
 	},
 	"join": strings.Join,
 	"div":  func(a, b int) int { return a / b },
+	// sourceURL is the source code of this version (AGPL-3.0 §13): the tag
+	// of a release, the repository for development builds.
+	"sourceURL": func(version string) string {
+		const repo = "https://github.com/Max-Zit/passzit"
+		if version == "" || version == "dev" || strings.Contains(version, "-") {
+			return repo
+		}
+		return repo + "/tree/v" + version
+	},
 }
 
 // loadTemplates parses each page together with the layout.

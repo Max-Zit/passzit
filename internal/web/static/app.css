@@ -517,3 +517,4 @@ dialog.docdlg { width: min(980px, calc(100vw - 32px)); }
 .docpage th, .docpage td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
 .docpage th { background: var(--panel-2); }
 .docpage hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+.side-foot .src-link { color: inherit; }

@@ -103,8 +103,7 @@ func writeNotices(file, goroot string) error {
 	for _, k := range keys {
 		f := strings.Fields(k)
 		dir := licenses.ModuleDir(cache, f[0], f[1])
-		text, err := licenses.Text(dir)
-		kind := licenses.Detect(text)
+		kind, text, err := licenses.Of(dir)
 		if err != nil || kind == "" {
 			return fmt.Errorf("%s %s: license not recognized (%v); check it by hand", f[0], f[1], err)
 		}

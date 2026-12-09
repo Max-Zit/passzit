@@ -91,4 +91,4 @@ PassZit is made by [MaxZit](https://maxzit.com), like [BackupZit](https://github
 
 ## License
 
-GNU Affero General Public License v3.0 — see [LICENSE](LICENSE). Third-party components: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Paid support will be offered by MaxZit.
+GNU Affero General Public License v3.0 only (AGPL-3.0-only) — see [LICENSE](LICENSE). Third-party components: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Paid support will be offered by MaxZit.
