@@ -9,13 +9,13 @@
 # certificates and time zones - no shell or system tools - and runs as the
 # unprivileged user 10001. The base images are pinned by digest; Dependabot
 # proposes new digests.
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS package
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS package
 ARG VERSION
 COPY passzit-server_${VERSION}_amd64.deb /tmp/server.deb
 RUN dpkg-deb -x /tmp/server.deb /pkg \
  && install -d -m 0700 -o 10001 -g 10001 /pkg/var/lib/passzit
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 ARG VERSION
 LABEL org.opencontainers.image.title="PassZit" \
       org.opencontainers.image.description="PassZit server: self-hosted, end-to-end encrypted password manager for people and teams" \
