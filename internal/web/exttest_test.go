@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/max-zit/passzit/internal/extpack"
+	"github.com/max-zit/passzit/internal/vaultcrypto"
 )
 
 const testLoginPage = `<!doctype html><meta charset="utf-8"><title>Test site</title>
@@ -150,7 +151,21 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 	c.must("PUT", "/api/items/"+id5, putItemReq{VaultID: vid, Data: c.sealItem(vid, id5, map[string]any{"type": "identity", "name": "Home address",
 		"identity": map[string]any{"first": "Alice", "last": "Example", "email": "alice@example.com", "phone": "+381 11 123456",
 			"address1": "Main Street 1", "postal": "11000", "city": "Belgrade", "country": "Serbia"}})}, nil)
-	f.query = url.Values{"server": {f.ts.URL}, "email": {"alice@example.com"}, "pw": {"Alice-Master-Password-9"}, "site": {site}, "other": {other}, "extra": {"2"}}
+	// a shared vault with logins someone else could have put there: the
+	// extension must not attach a new passkey to one, nor change its
+	// password without the user picking it
+	tv := newUUID()
+	tkey := vaultcrypto.Random(32)
+	tname, _ := vaultcrypto.Seal(tkey, []byte("Team"), vaultcrypto.AADVaultName(tv))
+	tself, _ := vaultcrypto.SealTo(c.keys.public, tkey, vaultcrypto.AADVaultKey(tv))
+	c.must("POST", "/api/vaults", createVaultReq{ID: tv, Data: tname, WrappedKey: tself}, nil)
+	c.sync(0)
+	t1, t2 := newUUID(), newUUID()
+	c.must("PUT", "/api/items/"+t1, putItemReq{VaultID: tv, Data: c.sealItem(tv, t1, map[string]any{"type": "login", "name": "Team probe login",
+		"login": map[string]any{"username": "alice@probe", "password": "", "urls": []string{strings.Replace(f.ts.URL, "127.0.0.1", "localhost", 1) + "/passkey-probe"}}})}, nil)
+	c.must("PUT", "/api/items/"+t2, putItemReq{VaultID: tv, Data: c.sealItem(tv, t2, map[string]any{"type": "login", "name": "Team signup",
+		"login": map[string]any{"username": "bob@example.com", "password": "Team-Bob-1", "urls": []string{f.ts.URL + "/testsite/signup"}}})}, nil)
+	f.query = url.Values{"server": {f.ts.URL}, "email": {"alice@example.com"}, "pw": {"Alice-Master-Password-9"}, "site": {site}, "other": {other}, "extra": {"4"}, "siteextra": {"1"}}
 	// a device token for "Connect with the web vault", made by the web session
 	var link extLoginResp
 	c.must("POST", "/api/ext/link", map[string]string{"device": "Linked test"}, &link)
@@ -171,8 +186,8 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 			c.must("PUT", "/api/items/"+id, putItemReq{VaultID: vid, Data: c.sealItem(vid, id, d)}, nil)
 			f.demo = append(f.demo, id)
 		}
-		f.query.Set("extra", strconv.Itoa(2+len(demo)))
-		f.query.Set("siteextra", "1") // Company intranet is a login of the test site
+		f.query.Set("extra", strconv.Itoa(4+len(demo)))
+		f.query.Set("siteextra", "2") // Company intranet and Team signup are logins of the test site
 	}
 	return f
 }

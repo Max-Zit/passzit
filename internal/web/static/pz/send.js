@@ -1,6 +1,6 @@
 // The page a recipient of a secret link opens. The key comes from the
 // link's #fragment and stays in this page.
-import { api, t, loadTexts, showError, copy } from "./common.js";
+import { api, t, loadTexts, showError, copy, safeFileType } from "./common.js";
 import { authFor, openSend } from "./sendlink.js";
 
 await loadTexts();
@@ -44,8 +44,11 @@ f.addEventListener("submit", async (ev) => {
     if (payload.file) {
       const a = document.getElementById("send-file");
       const bytes = Uint8Array.from(atob(payload.file.data.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-      a.href = URL.createObjectURL(new Blob([bytes], { type: payload.file.type || "application/octet-stream" }));
+      const url = URL.createObjectURL(new Blob([bytes], { type: safeFileType(payload.file.type) }));
+      a.href = url;
       a.download = payload.file.name;
+      // one download: the decrypted file does not stay reachable in this page
+      a.addEventListener("click", () => setTimeout(() => { URL.revokeObjectURL(url); a.removeAttribute("href"); a.hidden = true; }, 10000), { once: true });
       a.querySelector("span").textContent = t("Download %s", payload.file.name);
       a.hidden = false;
     }

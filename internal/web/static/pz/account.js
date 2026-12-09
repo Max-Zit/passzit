@@ -8,6 +8,8 @@ await loadTexts();
 const errBox = document.getElementById("pz-error");
 const okBox = document.getElementById("pz-ok");
 
+const kdfText = (k) => k.alg === "argon2id" ? "Argon2id " + Math.round(k.m / 1024) + " MiB × " + k.t : "PBKDF2 " + k.t;
+
 function ok(msg) { showError(errBox, ""); okBox.textContent = msg; okBox.hidden = false; okBox.scrollIntoView({ block: "nearest" }); }
 
 function wire(id, handler) {
@@ -43,7 +45,12 @@ wire("f-password", async (f) => {
   } catch (e) {
     throw new Error(t("The current master password is wrong."));
   }
-  const keys = await pz.rewrap(pw, opened.keys.accountKey, acct.policy_kdf || acct.kdf);
+  // the policy's key derivation, but never weaker than now without a yes
+  let kdf = acct.policy_kdf || acct.kdf;
+  if (pz.kdfBelow(kdf, acct.kdf) && !(await confirmBox(t("The server's policy asks for weaker key derivation (%s) than your account uses now (%s): a stolen copy of the vault would be easier to attack. Only accept this if your administrator lowered it on purpose. Use the weaker settings?", kdfText(kdf), kdfText(acct.kdf)), t("Use the weaker settings"), true))) {
+    kdf = acct.kdf;
+  }
+  const keys = await pz.rewrap(pw, opened.keys.accountKey, kdf);
   await api("POST", "/api/account/password", Object.assign({ current_auth: opened.auth }, keys));
   await saveKeys(opened.keys);
   f.reset();

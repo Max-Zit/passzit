@@ -461,6 +461,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/emergency", s.apiEmergency)
 	api("POST /api/emergency", s.apiAddEmergency)
 	api("POST /api/emergency/{id}/{action}", s.apiEmergencyAction)
+	api("PUT /api/emergency/{id}/key", s.apiResealEmergency)
 	api("DELETE /api/emergency/{id}", s.apiDeleteEmergency)
 	api("GET /api/emergency/{id}/vault", s.apiEmergencyVault)
 	api("POST /api/items/{id}/access", s.apiItemAccess)

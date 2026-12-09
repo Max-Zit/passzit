@@ -166,13 +166,23 @@ func (s *Server) apiEmergency(w http.ResponseWriter, r *http.Request) {
 	if grants == nil {
 		grants = []store.Emergency{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"contacts": contacts, "grants": grants})
+	// the own personal vault key (wrapped by the account key): the browser
+	// seals it to a new contact, or again for an old grant
+	vid, wrapped, err := s.store.PersonalVaultKey(r.Context(), u.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.serverError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"contacts": contacts, "grants": grants, "vault": map[string]string{"id": vid, "wrapped_key": wrapped}})
 }
 
 type addEmergencyReq struct {
 	GranteeID int64  `json:"grantee_id"`
 	SealedKey string `json:"sealed_key"`
 	WaitDays  int    `json:"wait_days"`
+	// KeyKind: "vault" (the personal vault key); empty from a client before
+	// 0.9.11, which sealed the account key
+	KeyKind string `json:"key_kind,omitempty"`
 }
 
 func (s *Server) apiAddEmergency(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +190,10 @@ func (s *Server) apiAddEmergency(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 4<<10, &q) {
 		return
 	}
-	if err := s.store.AddEmergency(r.Context(), userFrom(r).ID, q.GranteeID, q.SealedKey, q.WaitDays); err != nil {
+	if q.KeyKind == "" {
+		q.KeyKind = store.EmergencyKeyAccount
+	}
+	if err := s.store.AddEmergency(r.Context(), userFrom(r).ID, q.GranteeID, q.SealedKey, q.KeyKind, q.WaitDays); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			apiError(w, http.StatusConflict, "exists", s.msg(r, "This person is your emergency contact already."))
 			return
@@ -213,6 +226,26 @@ func (s *Server) apiEmergencyAction(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "emergency."+r.PathValue("action"), fmt.Sprintf("emergency:%d", id), "%s", what)
 	s.notifyEmergency(r, u, id, r.PathValue("action"))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type resealEmergencyReq struct {
+	SealedKey string `json:"sealed_key"`
+}
+
+// apiResealEmergency: the grantor's browser seals the personal vault key
+// for a grant that still holds the account key (made before 0.9.11).
+func (s *Server) apiResealEmergency(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var q resealEmergencyReq
+	if !readJSON(w, r, 4<<10, &q) {
+		return
+	}
+	if err := s.store.ResealEmergency(r.Context(), userFrom(r).ID, id, q.SealedKey); err != nil {
+		s.vaultErr(w, r, err)
+		return
+	}
+	s.audit(r, "emergency.reseal", fmt.Sprintf("emergency:%d", id), "emergency access now holds only the personal vault key")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

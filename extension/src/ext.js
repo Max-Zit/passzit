@@ -7,8 +7,11 @@ export const api = globalThis.browser && globalThis.browser.runtime ? globalThis
 // only reaches encrypted data; the master password is never stored)
 
 export async function settings() {
-  const s = await api.storage.local.get({ server: "", email: "", token: "", device: "", offerSave: false, siteBadge: false, consoles: [], passkeys: false });
+  // openAllowed: "origin tool host" of the console devices the user lets
+  // "Open with" open without asking each time
+  const s = await api.storage.local.get({ server: "", email: "", token: "", device: "", offerSave: false, siteBadge: false, consoles: [], passkeys: false, openAllowed: [] });
   if (!Array.isArray(s.consoles)) s.consoles = [];
+  if (!Array.isArray(s.openAllowed)) s.openAllowed = [];
   return s;
 }
 

@@ -38,6 +38,18 @@ try {
   const opened = await pz.unlockAccount(keys.wrap, acc);
   out.accountRoundTrip = pz.hex(opened.accountKey) === pz.hex(acc.keys.accountKey) && pz.b64u(keys.auth) === acc.auth;
   out.account = { salt: acc.salt, auth: acc.auth, wrapped_account_key: acc.wrapped_account_key, account_key: pz.b64u(acc.keys.accountKey) };
+  // the own public key comes from the private key (also one made by Go);
+  // a different one from the server is refused
+  out.ownPublicKey = pz.b64u(opened.publicKey) === acc.public_key && pz.b64u(await pz.publicKeyOf(pz.unb64u(c.priv))) === c.pub;
+  try { await pz.unlockAccount(keys.wrap, Object.assign({}, acc, { public_key: c.pub })); out.otherPublicKey = "opened"; } catch (e) { out.otherPublicKey = "refused"; }
+  // key derivation order: nothing moves an account to weaker settings unnoticed
+  const a64 = { alg: "argon2id", m: 65536, t: 3, p: 4 }, a19 = { alg: "argon2id", m: 19456, t: 2, p: 1 }, pb = { alg: "pbkdf2-sha256", t: 600000 };
+  // decrypted files: a page type never becomes a blob: page on this origin
+  const { safeFileType } = await import("/static/pz/common.js");
+  out.safeTypes = ["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "", "image/png", "Application/PDF; x=1"].map(safeFileType).join(",") ===
+    "application/octet-stream,application/octet-stream,application/octet-stream,application/octet-stream,application/octet-stream,image/png,application/pdf";
+  out.kdfOrder =pz.kdfBelow(a19, a64) && !pz.kdfBelow(a64, a19) && !pz.kdfBelow(a64, a64) && pz.kdfBelow(pb, a19) && !pz.kdfBelow(a19, pb) &&
+    pz.kdfBelow(pb, { alg: "pbkdf2-sha256", t: 900000 }) && !pz.kdfBelow({ alg: "argon2id", m: 1, t: 1, p: 1 }, a64);
   // generator
   const pw = password({ length: 32, lower: true, upper: true, digits: true, symbols: true });
   out.genPassword = pw.length === 32 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /[0-9]/.test(pw) && /[^A-Za-z0-9]/.test(pw) && !/[lIO01]/.test(pw);

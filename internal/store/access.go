@@ -176,17 +176,26 @@ type Emergency struct {
 	// ReadyAt is when the access opens (requested + waiting time).
 	ReadyAt *time.Time `json:"ready_at,omitempty"`
 	Open    bool       `json:"open"`
+	// KeyKind is what is sealed: "vault" (the personal vault key) or
+	// "account" (the whole account key, grants made before 0.9.11).
+	KeyKind string `json:"key_kind"`
 }
 
+// Emergency key kinds.
+const (
+	EmergencyKeyAccount = "account"
+	EmergencyKeyVault   = "vault"
+)
+
 func (s *Store) emergencyList(ctx context.Context, where string, id int64) ([]Emergency, error) {
-	rows, err := s.db.Query(ctx, `SELECT e.id, e.grantor_id, g.email, e.grantee_id, t.email, e.wait_days, e.requested_at, e.approved_at, e.created_at
+	rows, err := s.db.Query(ctx, `SELECT e.id, e.grantor_id, g.email, e.grantee_id, t.email, e.wait_days, e.requested_at, e.approved_at, e.created_at, e.key_kind
 		FROM emergency_contacts e JOIN users g ON g.id=e.grantor_id JOIN users t ON t.id=e.grantee_id WHERE `+where+`=$1 ORDER BY e.created_at`, id)
 	if err != nil {
 		return nil, err
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Emergency, error) {
 		var x Emergency
-		err := r.Scan(&x.ID, &x.GrantorID, &x.Grantor, &x.GranteeID, &x.Grantee, &x.WaitDays, &x.RequestedAt, &x.ApprovedAt, &x.CreatedAt)
+		err := r.Scan(&x.ID, &x.GrantorID, &x.Grantor, &x.GranteeID, &x.Grantee, &x.WaitDays, &x.RequestedAt, &x.ApprovedAt, &x.CreatedAt, &x.KeyKind)
 		return x, err
 	})
 	for i := range list {
@@ -209,13 +218,14 @@ func (s *Store) EmergencyGrants(ctx context.Context, grantee int64) ([]Emergency
 	return s.emergencyList(ctx, "e.grantee_id", grantee)
 }
 
-// AddEmergency makes a user an emergency contact (the account key sealed
-// to the contact's public key).
-func (s *Store) AddEmergency(ctx context.Context, grantor, grantee int64, sealed string, waitDays int) error {
+// AddEmergency makes a user an emergency contact (the personal vault key,
+// or from an old client the account key, sealed to the contact's public
+// key).
+func (s *Store) AddEmergency(ctx context.Context, grantor, grantee int64, sealed, kind string, waitDays int) error {
 	if grantor == grantee {
 		return errors.New("you cannot be your own emergency contact")
 	}
-	if !SealedToOK(sealed, 512) || waitDays < 0 || waitDays > 90 {
+	if !SealedToOK(sealed, 512) || waitDays < 0 || waitDays > 90 || (kind != EmergencyKeyAccount && kind != EmergencyKeyVault) {
 		return errors.New("invalid emergency contact")
 	}
 	var n int
@@ -225,12 +235,34 @@ func (s *Store) AddEmergency(ctx context.Context, grantor, grantee int64, sealed
 	if n >= 5 {
 		return errors.New("at most 5 emergency contacts")
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO emergency_contacts(grantor_id, grantee_id, sealed_key, wait_days, created_at) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM users WHERE id=$2 AND NOT disabled)`,
-		grantor, grantee, sealed, waitDays, s.now())
+	_, err := s.db.Exec(ctx, `INSERT INTO emergency_contacts(grantor_id, grantee_id, sealed_key, wait_days, created_at, key_kind) SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS(SELECT 1 FROM users WHERE id=$2 AND NOT disabled)`,
+		grantor, grantee, sealed, waitDays, s.now(), kind)
 	if isUnique(err) {
 		return ErrConflict
 	}
 	return err
+}
+
+// ResealEmergency replaces the sealed account key of an old grant with the
+// sealed personal vault key (by the grantor's browser). A grant sealed that
+// way already is not changed again.
+func (s *Store) ResealEmergency(ctx context.Context, grantor, id int64, sealed string) error {
+	if !SealedToOK(sealed, 512) {
+		return errors.New("invalid emergency contact")
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE emergency_contacts SET sealed_key=$3, key_kind='vault' WHERE id=$1 AND grantor_id=$2 AND key_kind='account'`, id, grantor, sealed)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// PersonalVaultKey returns a user's personal vault and its key wrapped by
+// the user's account key.
+func (s *Store) PersonalVaultKey(ctx context.Context, user int64) (id, wrapped string, err error) {
+	err = s.db.QueryRow(ctx, `SELECT v.id::text, m.wrapped_key FROM vaults v JOIN vault_members m ON m.vault_id=v.id AND m.user_id=v.owner_id
+		WHERE v.owner_id=$1 AND v.kind='personal'`, user).Scan(&id, &wrapped)
+	return id, wrapped, notFound(err)
 }
 
 // emergencyAct changes a link the user is part of (as grantor or grantee).
@@ -263,11 +295,13 @@ func (s *Store) DeleteEmergency(ctx context.Context, user, id int64) error {
 }
 
 // EmergencyVault is what an emergency contact gets once the access is
-// open: the sealed account key, the grantor's personal vault key wrapped
-// by it, and the vault's items (all still encrypted).
+// open: the sealed key (the personal vault key; in a grant from before
+// 0.9.11 the account key, which opens the vault key wrapped by it), and
+// the vault's items (all still encrypted).
 type EmergencyVault struct {
 	Grantor    string `json:"grantor"`
 	SealedKey  string `json:"sealed_key"`
+	KeyKind    string `json:"key_kind"`
 	VaultID    string `json:"vault_id"`
 	WrappedKey string `json:"wrapped_key"`
 	Items      []Item `json:"items"`
@@ -291,7 +325,7 @@ func (s *Store) EmergencyOpen(ctx context.Context, grantee, id int64) (*Emergenc
 	if !e.Open {
 		return nil, ErrForbidden
 	}
-	out := &EmergencyVault{Grantor: e.Grantor, Items: []Item{}}
+	out := &EmergencyVault{Grantor: e.Grantor, KeyKind: e.KeyKind, Items: []Item{}}
 	if err := s.db.QueryRow(ctx, `SELECT e.sealed_key, v.id::text, m.wrapped_key FROM emergency_contacts e
 		JOIN vaults v ON v.owner_id=e.grantor_id AND v.kind='personal' JOIN vault_members m ON m.vault_id=v.id AND m.user_id=e.grantor_id
 		WHERE e.id=$1`, id).Scan(&out.SealedKey, &out.VaultID, &out.WrappedKey); err != nil {

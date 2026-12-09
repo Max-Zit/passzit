@@ -146,6 +146,8 @@ func TestJavaScriptCrypto(t *testing.T) {
 		Recovery, RecoveryParsed            string
 		Fingerprint                         string
 		AccountRoundTrip                    bool
+		OwnPublicKey, KDFOrder, SafeTypes   bool
+		OtherPublicKey                      string
 		Account                             map[string]string
 		GenPassword, GenPhrase, Uniform, UU bool
 		UUID                                bool `json:"uuid"`
@@ -230,5 +232,14 @@ func TestJavaScriptCrypto(t *testing.T) {
 	}
 	if !got.AccountRoundTrip || !got.GenPassword || !got.GenPhrase || !got.Uniform || !got.UUID {
 		t.Errorf("browser checks: %+v", got)
+	}
+	if !got.OwnPublicKey || got.OtherPublicKey != "refused" {
+		t.Errorf("own public key from the private key: %v, another public key from the server: %s", got.OwnPublicKey, got.OtherPublicKey)
+	}
+	if !got.KDFOrder {
+		t.Error("kdfBelow orders key derivation settings wrongly")
+	}
+	if !got.SafeTypes {
+		t.Error("safeFileType lets a page type through")
 	}
 }

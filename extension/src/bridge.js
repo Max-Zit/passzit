@@ -4,7 +4,9 @@
 // open the connection of an item (by its id; the extension uses its own
 // copy of the vault), and share the unlocked state (one unlock and one lock
 // for the page and the extension; the background checks the keys against
-// the account). It reads nothing else from the page.
+// the account, and asks the user in its own window before it gives its
+// keys or links to an account the popup did not start). It reads nothing
+// else from the page.
 (() => {
   const api = globalThis.browser || globalThis.chrome;
   const say = (msg) => window.postMessage(msg, location.origin);
@@ -15,8 +17,13 @@
     if (m.type === "pz-launcher-pair") {
       api.runtime.sendMessage({ type: "launcherPair" }).then((r) => { if (r && r.ok) say({ type: "pz-launcher-paired" }); }, () => {});
     }
+    // the keys come only to a tab the extension opened, or after a yes in
+    // PassZit's own window (ask: the user clicked "Unlock with the PassZit
+    // extension"); unlocked tells the page that it may offer that
     if (m.type === "pz-keys-ask") {
-      api.runtime.sendMessage({ type: "pageKeys", email: String(m.email || "") }).then((r) => say({ type: "pz-keys", keys: r && r.ok && r.data ? r.data.keys : null }), () => say({ type: "pz-keys", keys: null }));
+      api.runtime.sendMessage({ type: "pageKeys", email: String(m.email || ""), ask: m.ask === true }).then(
+        (r) => say({ type: "pz-keys", keys: r && r.ok && r.data ? r.data.keys : null, unlocked: !!(r && r.ok && r.data && r.data.unlocked) }),
+        () => say({ type: "pz-keys", keys: null }));
     }
     if (m.type === "pz-keys-share" && m.keys) {
       api.runtime.sendMessage({ type: "pageUnlocked", email: String(m.email || ""), keys: m.keys }).catch(() => {});

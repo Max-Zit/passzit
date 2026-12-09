@@ -160,7 +160,8 @@ func thirdParty(wasmNotices string) string {
 	b.WriteString("- pz/qr.wasm: the QR code reader github.com/makiuchi-d/gozxing and the Go runtime, compiled to WebAssembly\n")
 	b.WriteString("- pz/wasm_exec.js: the WebAssembly loader of the Go distribution\n")
 	b.WriteString("- psl-rules.js: the Public Suffix List\n")
-	b.WriteString("- pz/words.js: the EFF Large Wordlist\n\n")
+	b.WriteString("- pz/words.js: the EFF Large Wordlist\n")
+	b.WriteString("- popup.js: some of its icons are based on Feather Icons\n\n")
 	b.WriteString(strings.TrimSpace(wasmNotices) + "\n\n")
 	b.WriteString("== Public Suffix List (MPL-2.0) — in psl-rules.js ==\n\n")
 	b.WriteString("The Public Suffix List (https://publicsuffix.org), converted unchanged into psl-rules.js by\n")
@@ -169,9 +170,36 @@ func thirdParty(wasmNotices string) string {
 	b.WriteString("== EFF Large Wordlist (CC BY 3.0 US) — in pz/words.js ==\n\n")
 	b.WriteString("The EFF Large Wordlist for passphrases by the Electronic Frontier Foundation\n")
 	b.WriteString("(https://www.eff.org/dice), licensed under the Creative Commons Attribution 3.0 United States\n")
-	b.WriteString("License (https://creativecommons.org/licenses/by/3.0/us/). The list is used with one change: its four words with a hyphen (drop-down, felt-tip, t-shirt, yo-yo) are replaced by meadow, tundra, kayak and zigzag.\n")
+	b.WriteString("License (https://creativecommons.org/licenses/by/3.0/us/). The list is used with one change: its four words with a hyphen (drop-down, felt-tip, t-shirt, yo-yo) are replaced by meadow, tundra, kayak and zigzag.\n\n")
+	b.WriteString("== Feather Icons (MIT) — in popup.js ==\n\n")
+	b.WriteString("Some icons of the popup are based on Feather Icons (https://github.com/feathericons/feather).\n\n")
+	b.WriteString(featherLicense + "\n")
 	return b.String()
 }
+
+// featherLicense is the license of Feather Icons, on which some icons of
+// the popup are based (the same text as in the server's notices).
+const featherLicense = `The MIT License (MIT)
+
+Copyright (c) 2013-2017 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`
 
 // TextRE finds the texts the extension translates: t("…").
 var TextRE = regexp.MustCompile(`\bt\("((?:[^"\\]|\\.)+)"`)

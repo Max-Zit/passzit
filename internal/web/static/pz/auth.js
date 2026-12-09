@@ -136,7 +136,10 @@ onSubmit("f-login", async (f) => {
   }
   // The server accepted the auth key; the account key opens after the
   // second factor (the wrapped keys are only given to a full session).
-  acct = { wrap, password: f.password.value };
+  // Only the wrap key waits for it, not the master password.
+  forgetWrap();
+  acct = { wrap };
+  wrapTimer = setTimeout(forgetWrap, 15 * 60 * 1000);
   f.password.value = "";
   await afterPassword(res.next);
 });
@@ -164,12 +167,24 @@ document.getElementById("codes-next").addEventListener("click", async () => {
 
 async function unlockAfterLogin() {
   if (pending) { await finish(); return; }
+  if (!acct) throw new Error(t("Sign in again."));
   const a = await api("GET", "/api/account");
   const keys = await pz.unlockAccount(acct.wrap, a);
-  pz.wipe(acct.wrap);
+  forgetWrap();
   pending = keys;
   await finish();
 }
+
+// forgetWrap wipes the wrap key of a sign-in: once used, on a new sign-in,
+// when the page goes away, and when the second step is left waiting (the
+// server's half-finished sign-in ends sooner anyway).
+let wrapTimer = 0;
+function forgetWrap() {
+  clearTimeout(wrapTimer);
+  if (acct) pz.wipe(acct.wrap);
+  acct = null;
+}
+addEventListener("pagehide", forgetWrap);
 
 onSubmit("f-create", async (f) => {
   const pw = checkNewPassword(f);

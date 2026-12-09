@@ -31,7 +31,8 @@ func TestPackagesCarryLicenses(t *testing.T) {
 		}
 	}
 	want = append(want, "Go standard library and runtime", "Public Suffix List (MPL-2.0)", "Mozilla Public License Version 2.0",
-		"EFF Large Wordlist (CC BY 3.0 US)", "creativecommons.org/licenses/by/3.0/us")
+		"EFF Large Wordlist (CC BY 3.0 US)", "creativecommons.org/licenses/by/3.0/us",
+		"Feather Icons (MIT)", "Copyright (c) 2013-2017 Cole Bemis")
 	for _, target := range Targets {
 		files, err := Files(DirSources(root), Options{Target: target, Version: "1.2.3"})
 		if err != nil {

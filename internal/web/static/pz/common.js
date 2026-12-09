@@ -379,3 +379,13 @@ export function kdfWeaker(have, want) {
   if (have.alg !== want.alg) return want.alg === "argon2id";
   return have.m * have.t < want.m * want.t || (want.t > have.t && want.m >= have.m);
 }
+
+// safeFileType is the type a decrypted file gets as a blob: URL on this
+// origin. The type comes from whoever made the file; a page type (HTML,
+// SVG, …) opened from the blob would run on PassZit's origin, so only
+// pictures and PDF keep theirs.
+const VIEWABLE = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "application/pdf"];
+export function safeFileType(type) {
+  const t = String(type || "").toLowerCase().split(";")[0].trim();
+  return VIEWABLE.includes(t) ? t : "application/octet-stream";
+}
