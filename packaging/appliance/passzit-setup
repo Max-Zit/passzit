@@ -121,17 +121,29 @@ Go back to the self-signed certificate now?" 18 74 --defaultno || return
 
 # copy_backup FROM TO: the backup is read as the console user, so a link in
 # its backups folder cannot hand it a file of root's (the copy is readable
-# to it). Only a file it may not read, outside its data directory, not a
-# link and not its own, is copied by root (the administrator's own file).
+# to it). Only a file it may not read, outside its data directory, reached
+# through no link and not its own, is copied by root (the administrator's
+# own file). Root opens it once and checks the file it opened (through
+# /proc/self/fd/3, which stat and readlink inherit), then copies from that
+# descriptor: a folder of the console user on the way cannot swap the file
+# between the check and the copy.
 copy_backup() {
     runuser -u passzit -- cat "$1" > "$2" 2>/dev/null && return 0
-    case "$(readlink -f "$1")" in "$DATA"/*) return 1 ;; esac
-    [ ! -L "$1" ] && [ "$(stat -c %U "$1")" != passzit ] && cat "$1" > "$2"
+    (
+        exec 3< "$1" || exit 1
+        [ "$(stat -L -c %F /proc/self/fd/3)" = "regular file" ] || exit 1
+        [ "$(stat -L -c %U /proc/self/fd/3)" != passzit ] || exit 1
+        real=$(readlink /proc/self/fd/3) || exit 1
+        # the path as given, without a link anywhere on it
+        [ "$real" = "$1" ] || exit 1
+        case "$real" in "$DATA"/*) exit 1 ;; esac
+        cat <&3 > "$2"
+    )
 }
 
 restore_backup() {
     newest=$(ls -1t "$DATA"/backups/passzit-backup-*.pzb 2>/dev/null | head -1)
-    f=$(whiptail --title "$T" --inputbox "Backup file to restore (copy it to the appliance first, e.g. with scp to /tmp)" 10 74 "$newest" 3>&1 1>&2 2>&3) || return
+    f=$(whiptail --title "$T" --inputbox "Backup file to restore, with its full path (copy it to the appliance first, e.g. with scp to /tmp)" 10 74 "$newest" 3>&1 1>&2 2>&3) || return
     [ -f "$f" ] || { msg "No such file: $f"; return; }
     pass=$(whiptail --title "$T" --passwordbox "Passphrase of the backup" 10 74 3>&1 1>&2 2>&3) || return
     whiptail --title "$T" --yesno "Replace the whole console (database, keys, certificates) with this backup?\n\n$f" 12 74 || return

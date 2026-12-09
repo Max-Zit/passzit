@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -315,7 +316,7 @@ func rotateOne(c *config, it rawItem, length int) error {
 	plain, _ := json.Marshal(d)
 	sealed, err := vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
 	if err == nil {
-		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, map[string]any{"vault_id": it.VaultID, "data": sealed, "revision": it.Revision, "key_version": it.KeyVersion}, nil)
+		err = saveItem(c, it, sealed)
 	}
 	if err != nil {
 		return fmt.Errorf("the device has the NEW password %q, but saving it failed (%v): write it down and save it in the web vault", nw, err)
@@ -325,6 +326,26 @@ func rotateOne(c *config, it rawItem, length int) error {
 		return fmt.Errorf("changed and saved, but signing in with the new password failed (%v); the old one is in the item's history", verifyErr)
 	}
 	return nil
+}
+
+// oldServerRefusal is how servers before 0.9.11 answer a request with a
+// field they do not know (they refuse unknown fields).
+const oldServerRefusal = "The request could not be read."
+
+// saveItem saves the rotated item, naming the vault key it is sealed with.
+// Servers before 0.9.11 do not know key_version and refuse the request
+// although nothing else is wrong; the device already has the new password
+// then, so the save is repeated without it (those servers do not check the
+// key anyway). A newer server answers a stale key with 409, never this.
+func saveItem(c *config, it rawItem, sealed string) error {
+	body := map[string]any{"vault_id": it.VaultID, "data": sealed, "revision": it.Revision, "key_version": it.KeyVersion}
+	err := call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, nil)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == oldServerRefusal {
+		delete(body, "key_version")
+		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, nil)
+	}
+	return err
 }
 
 // ---- SSH
