@@ -240,13 +240,20 @@ type authPage struct {
 	Invite    string
 	Next      string
 	MinLength int
+	// KDF is the key derivation of the policy for a new account (JSON).
+	KDF string
 	// SSOLabel names the identity provider; SSOEmail is the address it
 	// confirmed (the master password follows).
 	SSOLabel, SSOEmail string
 }
 
 func (s *Server) authPage(w http.ResponseWriter, r *http.Request, title string, d *authPage) {
-	d.MinLength = s.policy(r.Context()).MinPasswordLength
+	p := s.policy(r.Context())
+	d.MinLength = p.MinPasswordLength
+	if d.Mode == "setup" || d.Mode == "invite" {
+		b, _ := json.Marshal(p.KDF)
+		d.KDF = string(b)
+	}
 	s.render(w, r, http.StatusOK, "auth", &Page{Title: title, Data: d})
 }
 
@@ -465,7 +472,7 @@ func (s *Server) apiLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !u.TOTPEnabled {
-		apiError(w, http.StatusConflict, "enroll", "Set up two-factor sign-in first.")
+		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return
 	}
 	ip := clientIP(r)
@@ -619,6 +626,8 @@ func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.Role = store.RoleAdmin
+	policyKDF := s.policy(r.Context()).KDF
+	q.MinKDF = &policyKDF
 	u, err := s.store.CreateAccount(r.Context(), q.NewAccount)
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
@@ -677,6 +686,8 @@ func (s *Server) apiInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.Role, q.InviteID = inv.Role, inv.ID
+	policyKDF := s.policy(r.Context()).KDF
+	q.MinKDF = &policyKDF
 	u, err := s.store.CreateAccount(r.Context(), q.NewAccount)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

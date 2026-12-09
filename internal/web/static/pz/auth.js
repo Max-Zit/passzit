@@ -189,9 +189,12 @@ addEventListener("pagehide", forgetWrap);
 onSubmit("f-create", async (f) => {
   const pw = checkNewPassword(f);
   const policy = { kdf: pz.DEFAULT_KDF };
-  // An unknown address gets the key derivation of the policy.
-  const pre = await api("POST", "/api/prelogin", { email: "-" });
-  if (pz.validKDF(pre.kdf)) policy.kdf = pre.kdf;
+  // The page carries the policy's key derivation (the server refuses a
+  // cheaper one).
+  try {
+    const k = JSON.parse(root.dataset.kdf || "null");
+    if (pz.validKDF(k)) policy.kdf = k;
+  } catch { /* the default */ }
   const acc = await deriving(t("Creating your keys…"), () => pz.newAccount(pw, policy.kdf));
   step("create");
   const body = {

@@ -1,7 +1,7 @@
 {{template "guest" .}}
 {{define "scripts"}}<script type="module" src="/static/pz/auth.js?v={{.Asset}}"></script>{{end}}
 {{define "content"}}
-<div id="pz-auth" data-mode="{{.Data.Mode}}" data-next="{{.Data.Next}}" data-min="{{.Data.MinLength}}" data-invite="{{.Data.Invite}}">
+<div id="pz-auth" data-mode="{{.Data.Mode}}" data-next="{{.Data.Next}}" data-min="{{.Data.MinLength}}" data-invite="{{.Data.Invite}}" data-kdf="{{.Data.KDF}}">
 <noscript><div class="flash err">{{.T "PassZit encrypts your passwords in your browser, so it needs JavaScript."}}</div></noscript>
 <div class="flash err" role="alert" id="pz-error" hidden></div>
 
