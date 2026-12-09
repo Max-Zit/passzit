@@ -54,8 +54,17 @@ type Manifest struct {
 
 var versionRe = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
 
+// ValidVersion reports whether v is a release version such as 0.9.11.
+func ValidVersion(v string) bool { return versionRe.MatchString(v) }
+
 // Verify checks the signature of a manifest and parses it.
 func Verify(raw, sig []byte, keys []string) (*Manifest, error) {
+	return VerifyProduct(raw, sig, keys, "passzit")
+}
+
+// VerifyProduct is Verify for the release of another MaxZit product built
+// the same way (the MaxZit Launcher comes from the WatchZit release).
+func VerifyProduct(raw, sig []byte, keys []string, product string) (*Manifest, error) {
 	s, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
 	if err != nil || len(s) != ed25519.SignatureSize {
 		return nil, errors.New("the release signature is malformed")
@@ -68,15 +77,19 @@ func Verify(raw, sig []byte, keys []string) (*Manifest, error) {
 			break
 		}
 	}
+	name := map[string]string{"passzit": "PassZit", "watchzit": "WatchZit"}[product]
+	if name == "" {
+		name = product
+	}
 	if !ok {
-		return nil, errors.New("the release is not signed with a PassZit release key")
+		return nil, fmt.Errorf("the release is not signed with a %s release key", name)
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("the release manifest is unreadable: %w", err)
 	}
-	if m.Product != "passzit" || !versionRe.MatchString(m.Version) {
-		return nil, errors.New("the release manifest is not a PassZit release")
+	if m.Product != product || !versionRe.MatchString(m.Version) {
+		return nil, fmt.Errorf("the release manifest is not a %s release", name)
 	}
 	for _, f := range m.Files {
 		if !SafeName(f.Name) || len(f.SHA256) != 64 {
@@ -133,6 +146,21 @@ func Fetch(ctx context.Context, hc *http.Client, source, version string) (*Manif
 	}
 	m, err := Verify(raw, sig, TrustedKeys)
 	return m, raw, sig, err
+}
+
+// FetchVersion fetches the manifest of a version found in channel and
+// returns the source its files are downloaded from: a mirror keeps
+// release candidates in its testing folder, GitHub has every release under
+// its tag.
+func FetchVersion(ctx context.Context, hc *http.Client, source, channel, version string) (*Manifest, string, error) {
+	if channel == ChannelTesting && !strings.HasPrefix(source, "https://github.com/") {
+		ts := strings.TrimRight(source, "/") + "/testing"
+		if m, _, _, err := Fetch(ctx, hc, ts, version); err == nil && m.Version == version {
+			return m, ts, nil
+		}
+	}
+	m, _, _, err := Fetch(ctx, hc, source, version)
+	return m, source, err
 }
 
 func get(ctx context.Context, hc *http.Client, url string, limit int64) ([]byte, error) {

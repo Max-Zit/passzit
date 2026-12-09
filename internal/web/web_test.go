@@ -1073,7 +1073,10 @@ func TestUpdatePage(t *testing.T) {
 	if code, _ := admin.form("/settings/version/install", url.Values{"version": {"9.9.9"}}); code != http.StatusSeeOther || helper.Pending(e.srv.DataDir) {
 		t.Fatal("an unknown version was handed to the helper")
 	}
-	e.srv.upd.latest = &update.Manifest{Product: "passzit", Version: "9.9.9"}
+	// found on the testing channel, the one set above
+	e.srv.upd.mu.Lock()
+	e.srv.upd.latest, e.srv.upd.channel = &update.Manifest{Product: "passzit", Version: "9.9.9"}, update.ChannelTesting
+	e.srv.upd.mu.Unlock()
 	admin.form("/settings/version/install", url.Values{"version": {"9.9.9"}})
 	if !helper.Pending(e.srv.DataDir) {
 		t.Fatal("the installation was not handed to the helper")

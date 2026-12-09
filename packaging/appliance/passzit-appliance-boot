@@ -46,21 +46,35 @@ grow_root() {
     log "root file system now $(df -h / | awk 'NR == 2 { print $2 }')"
 }
 
+# read_data FILE reads a file of the data directory as its owner, the
+# console user: a link there cannot make root copy another file onto the
+# login screen (/etc/issue is world-readable), and a FIFO cannot hang the
+# start.
+read_data() { timeout 5 runuser -u passzit -- head -c 65536 "$1" 2>/dev/null; }
+
 # port_suffix is ":port" of the console as the server last ran it (from
 # its helper file), nothing for 443, and :8443 before the first start.
 port_suffix() {
-    port=$(sed -n 's/.*"mgmt_listen":"[^"]*:\([0-9]*\)".*/\1/p' /var/lib/passzit/helper/server.json 2>/dev/null)
-    port=${port:-8443}
+    port=$(read_data /var/lib/passzit/helper/server.json | sed -n 's/.*"mgmt_listen":"[^"]*:\([0-9]*\)".*/\1/p' | head -1)
+    case "$port" in "" | *[!0-9]*) port=8443 ;; esac
     [ "$port" = 443 ] || echo ":$port"
+}
+
+# setup_token is the token of the first sign-in, if the file holds one: a
+# short line of letters, digits, - and _ (anything else is not shown).
+setup_token() {
+    t=$(read_data /var/lib/passzit/setup-token.txt | head -c 80)
+    case "$t" in "" | *[!A-Za-z0-9_-]*) return ;; esac
+    [ ${#t} -le 64 ] && printf '%s' "$t"
 }
 
 # write_issue shows the console's address and, until the first
 # administrator exists, the setup token.
 write_issue() {
     suffix=$(port_suffix)
-    tok=/var/lib/passzit/setup-token.txt
-    if [ -f "$tok" ]; then
-        setup="Setup token:   $(cat "$tok")
+    tok=$(setup_token)
+    if [ -n "$tok" ]; then
+        setup="Setup token:   $tok
                  Open the console, enter the token and create the first
                  administrator."
     else

@@ -21,9 +21,27 @@ if grep -q 'CHANGE_ME' /etc/passzit/server.env; then
     echo "then: systemctl start passzit-server (or use install.sh, which does all of it)."
 fi
 # The PassZit appliance (not other servers): the setup menu on its
-# screen, the start-up script and hardened SSH.
-if [ -f /var/lib/passzit/.appliance ]; then
+# screen, the start-up script and hardened SSH. It is marked by root's file
+# /etc/passzit/appliance. Appliances installed before 0.9.11 have only the
+# old marker in the data directory, which the console user can create on
+# any server: it counts once, together with the appliance's start-up
+# script, which only root can have installed.
+A=/etc/passzit/appliance
+root_file() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = 0 ]; }
+if [ ! -e $A ] && [ -e /var/lib/passzit/.appliance ] && root_file /usr/local/sbin/passzit-appliance-boot; then
+    touch $A
+fi
+if root_file $A; then
     a=/usr/share/passzit/appliance
+    # The first start is done once the database is set (server.env is
+    # root's): its marker moves out of the data directory, where the
+    # console user could remove it and have the first start run again.
+    if ! grep -q 'CHANGE_ME' /etc/passzit/server.env; then
+        touch /etc/passzit/appliance-ready
+    fi
+    if [ -f /etc/systemd/system/passzit-firstboot.service ]; then
+        sed -i 's#^ConditionPathExists=!/var/lib/passzit/.appliance-ready#ConditionPathExists=!/etc/passzit/appliance-ready#' /etc/systemd/system/passzit-firstboot.service
+    fi
     install -m 0755 $a/passzit-setup /usr/local/sbin/passzit-setup
     install -m 0755 $a/passzit-appliance-boot /usr/local/sbin/passzit-appliance-boot
     install -m 0644 $a/passzit-appliance-boot.service /etc/systemd/system/passzit-appliance-boot.service
@@ -52,5 +70,5 @@ if [ -f /var/lib/passzit/.appliance ]; then
             fi
         fi
     fi
-    [ -f /var/lib/passzit/.appliance-ready ] && /usr/local/sbin/passzit-appliance-boot issue >/dev/null 2>&1 || true
+    [ -f /etc/passzit/appliance-ready ] && /usr/local/sbin/passzit-appliance-boot issue >/dev/null 2>&1 || true
 fi

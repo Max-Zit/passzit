@@ -3,6 +3,7 @@
 //	go run ./tools/relsign keygen -out release.key        new key; prints the public key
 //	go run ./tools/relsign sign -key release.key -version 0.3.0 -dir dist/release-0.3.0 [-notes notes.md]
 //	go run ./tools/relsign verify -dir DIR -file passzit-server_0.3.0_amd64.deb   checks a downloaded file
+//	go run ./tools/relsign verify -product watchzit -pubkey KEY -dir DIR -file maxzit-launcher-…   a file of another MaxZit release
 //
 // sign lists every file of the directory with its SHA-256 (kind, format and
 // platform from the file name), writes manifest.json and manifest.json.sig.
@@ -40,6 +41,8 @@ func main() {
 	dir := fs.String("dir", "", "directory with the release files (sign)")
 	notes := fs.String("notes", "", "release notes file (sign)")
 	file := fs.String("file", "", "release file to check against the signed manifest (verify)")
+	product := fs.String("product", "passzit", "product of the release (verify; watchzit for the MaxZit Launcher)")
+	pubKey := fs.String("pubkey", "", "release key (base64) the manifest must be signed with (verify; default the PassZit keys)")
 	_ = fs.Parse(os.Args[2:])
 	switch os.Args[1] {
 	case "keygen":
@@ -93,7 +96,13 @@ func main() {
 		check(err)
 		sig, err := os.ReadFile(filepath.Join(*dir, "manifest.json.sig")) // #nosec G304 G703 -- the operator's files
 		check(err)
-		m, err := update.Verify(raw, sig, update.TrustedKeys)
+		keys := update.TrustedKeys
+		if *pubKey != "" {
+			keys = []string{*pubKey}
+		} else if *product != "passzit" {
+			check(fmt.Errorf("-product %s needs -pubkey", *product))
+		}
+		m, err := update.VerifyProduct(raw, sig, keys, *product)
 		check(err)
 		for _, f := range m.Files {
 			if f.Name == *file {

@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,8 +34,11 @@ const (
 
 // Request is what the console asks for.
 type Request struct {
-	Action      string         `json:"action"`
-	Version     string         `json:"version,omitempty"`
+	Action  string `json:"action"`
+	Version string `json:"version,omitempty"`
+	// Channel is the update channel the version was found in (a mirror
+	// keeps release candidates in a folder of their own).
+	Channel     string         `json:"channel,omitempty"`
 	TimeZone    string         `json:"timezone,omitempty"`
 	Network     *NetworkConfig `json:"network,omitempty"`
 	RequestedBy string         `json:"requested_by"`
@@ -82,6 +86,11 @@ type Helper struct {
 	Healthy func(ctx context.Context) error
 	// Dump and Restore back up and restore the database (tests replace them).
 	Dump, Restore func(ctx context.Context, dbURL, path string) error
+
+	// hdir is the helper directory while a request is handled, opened once
+	// after checking it, so a swapped directory or link cannot redirect
+	// what root reads and writes.
+	hdir *os.Root
 }
 
 // RunCommand runs a program (the real Run).
@@ -111,20 +120,90 @@ func (h *Helper) logf(format string, args ...any) {
 	}
 }
 
-// Handle processes a pending request, if any.
-func (h *Helper) Handle(ctx context.Context) error {
-	reqPath := filepath.Join(h.dir(), RequestFile)
-	b, err := os.ReadFile(reqPath) // #nosec G304 -- the console's helper directory
+// openDir opens the helper directory after checking that it is a real
+// directory (not a link) of the console user or root; nil when there is
+// none. The console user owns it and may replace it at any moment, so the
+// opened directory is compared with the checked one.
+func (h *Helper) openDir() (*os.Root, error) {
+	data, err := os.Lstat(h.DataDir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(h.dir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !data.IsDir() || !fi.IsDir() {
+		return nil, errors.New("the helper directory is not a directory")
+	}
+	if uid, ok := ownerUID(fi); ok {
+		if duid, _ := ownerUID(data); uid != 0 && uid != duid {
+			return nil, errors.New("the helper directory has an unexpected owner")
+		}
+	}
+	r, err := os.OpenRoot(h.dir())
+	if err != nil {
+		return nil, err
+	}
+	if st, err := r.Stat("."); err != nil || !os.SameFile(st, fi) {
+		_ = r.Close()
+		return nil, errors.New("the helper directory changed while it was opened")
+	}
+	return r, nil
+}
+
+// readRegular reads at most limit bytes of a regular file the console user
+// may have written: never through a link, never blocking on a FIFO.
+func readRegular(open func(flag int) (*os.File, error), limit int64) ([]byte, error) {
+	f, err := open(os.O_RDONLY | noFollow | nonBlock)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		return nil, errors.New("file too large")
+	}
+	return b, err
+}
+
+// readFile is readRegular for a path.
+func readFile(path string, limit int64) ([]byte, error) {
+	return readRegular(func(flag int) (*os.File, error) {
+		return os.OpenFile(path, flag, 0) // #nosec G304 -- fixed files of the data directory
+	}, limit)
+}
+
+// Handle processes a pending request, if any.
+func (h *Helper) Handle(ctx context.Context) error {
+	d, err := h.openDir()
+	if err != nil || d == nil {
 		return err
 	}
+	defer d.Close()
+	h.hdir = d
+	defer func() { h.hdir = nil }()
+	if _, err := d.Lstat(RequestFile); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	b, err := readRegular(func(flag int) (*os.File, error) { return d.OpenFile(RequestFile, flag, 0) }, 64<<10)
 	// Remove it first: a request is handled once, even if it fails.
-	_ = os.Remove(reqPath)
-	if len(b) > 64<<10 {
-		return errors.New("request too large")
+	_ = d.Remove(RequestFile)
+	if err != nil {
+		return fmt.Errorf("request: %w", err)
 	}
 	var req Request
 	if err := json.Unmarshal(b, &req); err != nil {
@@ -163,12 +242,16 @@ func (h *Helper) finish(res Result) error {
 // the console reads it but cannot fake it for the next run).
 func (h *Helper) write(res Result) error {
 	b, _ := json.MarshalIndent(res, "", "  ")
-	p := filepath.Join(h.dir(), ResultFile)
+	d := h.hdir
+	if d == nil {
+		return errors.New("the helper directory is not open")
+	}
 	// The directory belongs to the console user: never follow a link it
 	// may have planted (O_EXCL also refuses an existing link), and replace
-	// result.json by a rename, which replaces a link, not its target.
-	tmp := fmt.Sprintf("%s.%d.tmp", p, time.Now().UnixNano())
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollow, 0o644) // #nosec G302 G304 -- read by the console
+	// result.json by a rename, which replaces a link, not its target. All
+	// of it inside the directory opened and checked by Handle.
+	tmp := fmt.Sprintf("%s.%d.tmp", ResultFile, time.Now().UnixNano())
+	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|noFollow, 0o644)
 	if err != nil {
 		return err
 	}
@@ -177,10 +260,10 @@ func (h *Helper) write(res Result) error {
 		werr = err
 	}
 	if werr != nil {
-		_ = os.Remove(tmp)
+		_ = d.Remove(tmp)
 		return werr
 	}
-	return os.Rename(tmp, p)
+	return d.Rename(tmp, ResultFile)
 }
 
 // ReadResult reads the last result (for the console).

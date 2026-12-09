@@ -1,15 +1,9 @@
 package main
 
 import (
-	"crypto/tls"
-	"encoding/json"
+	"context"
 	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/max-zit/passzit/internal/helper"
@@ -17,31 +11,21 @@ import (
 
 // The server in the container image (the image sets PASSZIT_CONTAINER): it
 // is updated by pulling a new image, not by the root helper; the console
-// says so instead of offering Install.
+// says so instead of offering Install. PASSZIT_CONTAINER=truenas (the
+// TrueNAS app) is updated in TrueNAS instead.
 
 func inContainer() bool { return os.Getenv("PASSZIT_CONTAINER") != "" }
+
+func onTrueNAS() bool { return os.Getenv("PASSZIT_CONTAINER") == "truenas" }
 
 // checkHealth is the container's HEALTHCHECK (the image has no shell or curl):
 // the console of this data directory answers its sign-in page.
 func checkHealth(dataDir string) error {
-	var info helper.ServerInfo
-	b, err := os.ReadFile(filepath.Join(dataDir, "helper", helper.ServerFile)) // #nosec G304 -- our own file
-	if err != nil || json.Unmarshal(b, &info) != nil {
+	info, err := helper.ReadServerInfo(dataDir)
+	if err != nil {
 		return errors.New("the server has not started yet")
 	}
-	_, port, err := net.SplitHostPort(info.MgmtListen)
-	if err != nil {
-		return err
-	}
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}}} // #nosec G402 -- the local console, only checked for an answer
-	resp, err := hc.Get("https://" + net.JoinHostPort("127.0.0.1", port) + "/login")
-	if err != nil {
-		return err
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("the console answered HTTP %d", resp.StatusCode)
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return helper.ProbeConsole(ctx, dataDir, info)
 }

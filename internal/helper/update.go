@@ -3,8 +3,6 @@ package helper
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +29,10 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 		res.Status, res.Message = "failed", fmt.Sprintf(format, args...)
 		return res
 	}
+	// The version goes into a download address: only a plain version.
+	if !update.ValidVersion(req.Version) {
+		return fail("%q is not a version", req.Version)
+	}
 	installed := h.installedVersion(ctx)
 	if !update.Newer(req.Version, installed) {
 		return fail("version %s is not newer than the installed %s", req.Version, installed)
@@ -41,7 +43,7 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 		source = update.DefaultSource
 	}
 	hc := &http.Client{Timeout: 10 * time.Minute}
-	m, _, _, err := update.Fetch(ctx, hc, source, req.Version)
+	m, source, err := update.FetchVersion(ctx, hc, source, req.Channel, req.Version)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -199,6 +201,12 @@ func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
 			db = v
 		}
 	}
+	// --clean drops only what the dump has: tables a failed newer version
+	// created would stay while schema_migrations goes back, and every later
+	// attempt would stop at "already exists". Empty the schema first.
+	if err := resetSchema(ctx, dbURL); err != nil {
+		return fmt.Errorf("emptying the database: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, "pg_restore", "--clean", "--if-exists", "--no-owner", "-d", db, path) // #nosec G204 -- fixed program, our own path
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -238,24 +246,12 @@ func (h *Helper) healthy(ctx context.Context, version string) error {
 		return h.Healthy(ctx)
 	}
 	deadline := time.Now().Add(2 * time.Minute)
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}} // #nosec G402 -- the local console, only checked for an answer
 	var last error
 	for time.Now().Before(deadline) {
-		var info ServerInfo
-		if b, err := os.ReadFile(filepath.Join(h.dir(), ServerFile)); err == nil && json.Unmarshal(b, &info) == nil && info.Version == version {
-			_, port, err := net.SplitHostPort(info.MgmtListen)
-			if err == nil {
-				resp, err := hc.Get("https://" + net.JoinHostPort("127.0.0.1", port) + "/login")
-				if err == nil {
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-					if resp.StatusCode == http.StatusOK {
-						return nil
-					}
-					last = fmt.Errorf("the console answered HTTP %d", resp.StatusCode)
-				} else {
-					last = err
-				}
+		if info, err := ReadServerInfo(h.DataDir); err == nil && info.Version == version {
+			last = ProbeConsole(ctx, h.DataDir, info)
+			if last == nil {
+				return nil
 			}
 		} else {
 			last = errors.New("the new version did not start")

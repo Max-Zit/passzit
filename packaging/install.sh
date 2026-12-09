@@ -136,8 +136,16 @@ if [ $FRESH = 1 ]; then
         fi
         systemctl enable --now postgresql
         DB_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
-        su postgres -s /bin/sh -c "cd /; psql -qc \"SET password_encryption = 'scram-sha-256'; CREATE USER passzit PASSWORD '$DB_PASS';\"" 2>/dev/null ||
-            su postgres -s /bin/sh -c "cd /; psql -qc \"SET password_encryption = 'scram-sha-256'; ALTER USER passzit PASSWORD '$DB_PASS';\""
+        # The password goes to psql on its standard input (printf is built
+        # into the shell): never on a command line, which every user of the
+        # system can read. CREATE or ALTER is chosen first, so no failing
+        # statement with the password lands in the PostgreSQL log.
+        verb=CREATE
+        if su postgres -s /bin/sh -c "cd /; psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname = 'passzit'\"" | grep -q 1; then
+            verb=ALTER
+        fi
+        printf "SET password_encryption = 'scram-sha-256'; %s USER passzit PASSWORD '%s';\n" "$verb" "$DB_PASS" |
+            su postgres -s /bin/sh -c "cd /; psql -q -v ON_ERROR_STOP=1"
         su postgres -s /bin/sh -c "cd /; createdb -O passzit passzit" 2>/dev/null || true
         DB_URL="postgres://passzit:$DB_PASS@127.0.0.1:5432/passzit?sslmode=disable"
     fi

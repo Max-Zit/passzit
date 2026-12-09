@@ -32,7 +32,9 @@ type updateNotice struct {
 	NoHelper bool
 	// Container: updated by pulling a new image (no Install button).
 	Container bool
-	NotesURL  string
+	// TrueNAS: the TrueNAS app, updated in TrueNAS (Apps → Update).
+	TrueNAS  bool
+	NotesURL string
 }
 
 // showUpdateNotice decides whether a release is shown to a user who hid
@@ -87,7 +89,7 @@ func (s *Server) updateNoticeFor(ctx context.Context, u *store.User, path string
 	if !showUpdateNotice(v, hv, until, s.now()) {
 		return nil
 	}
-	return &updateNotice{Version: v, Installed: s.Version, NoHelper: !s.helperOK() && !s.Container, Container: s.Container, NotesURL: s.releaseNotesURL(v)}
+	return &updateNotice{Version: v, Installed: s.Version, NoHelper: !s.helperOK() && !s.Container, Container: s.Container, TrueNAS: s.TrueNAS, NotesURL: s.releaseNotesURL(v)}
 }
 
 // handleUpdateNoticeHide serves POST /settings/version/hide-notice and

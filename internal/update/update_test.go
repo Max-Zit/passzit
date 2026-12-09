@@ -49,6 +49,30 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+// VerifyProduct checks the release of another MaxZit product (the MaxZit
+// Launcher in the WatchZit release); a PassZit release does not pass as one.
+func TestVerifyProduct(t *testing.T) {
+	raw, sig, key := signed(t, Manifest{Product: "watchzit", Version: "1.9.0", Files: []File{{Name: "maxzit-launcher-1.9.0-windows-amd64.exe", SHA256: strings.Repeat("b", 64)}}})
+	if m, err := VerifyProduct(raw, sig, []string{key}, "watchzit"); err != nil || m.Files[0].Name != "maxzit-launcher-1.9.0-windows-amd64.exe" {
+		t.Fatalf("WatchZit manifest: %v", err)
+	}
+	if _, err := Verify(raw, sig, []string{key}); err == nil {
+		t.Fatal("a WatchZit manifest passed as a PassZit release")
+	}
+	raw, sig, key = signed(t, Manifest{Product: "passzit", Version: "0.9.11"})
+	if _, err := VerifyProduct(raw, sig, []string{key}, "watchzit"); err == nil {
+		t.Fatal("a PassZit manifest passed as a WatchZit release")
+	}
+}
+
+func TestValidVersion(t *testing.T) {
+	for v, ok := range map[string]bool{"0.9.11": true, "10.0.0": true, "0.9": false, "0.9.11-rc1": false, "0.9.11/../x": false, "": false} {
+		if ValidVersion(v) != ok {
+			t.Errorf("ValidVersion(%q) = %v", v, !ok)
+		}
+	}
+}
+
 func TestFetchAndDownload(t *testing.T) {
 	pkg := []byte("package bytes")
 	h := sha256.Sum256(pkg)

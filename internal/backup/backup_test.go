@@ -74,6 +74,69 @@ func TestCreateRestore(t *testing.T) {
 	}
 }
 
+// A cut or damaged backup must change nothing: the database is restored
+// only after the whole file was read and checked, so the server never ends
+// up with the new database and the old secret key.
+func TestDamagedBackupChangesNothing(t *testing.T) {
+	for _, pass := range []string{"", "correct horse battery"} {
+		src := t.TempDir()
+		_ = os.WriteFile(filepath.Join(src, "secret.key"), []byte("NEW KEY"), 0o600)
+		_ = os.MkdirAll(filepath.Join(src, "tls"), 0o700)
+		// incompressible, so the cut falls into the files after the database
+		rnd := make([]byte, 200<<10)
+		for i := range rnd {
+			rnd[i] = byte(i*7919 + i/251)
+		}
+		_ = os.WriteFile(filepath.Join(src, "tls", "console.crt"), rnd, 0o600)
+		var buf bytes.Buffer
+		if _, err := Create(context.Background(), fakeDB("rows"), src, t.TempDir(), "0.9.11", pass, &buf); err != nil {
+			t.Fatal(err)
+		}
+		damaged := map[string][]byte{"cut": buf.Bytes()[:buf.Len()-2000]}
+		if pass == "" {
+			// a changed byte near the end: only the gzip checksum notices
+			flip := bytes.Clone(buf.Bytes())
+			flip[len(flip)-12] ^= 0xff
+			damaged["changed"] = flip
+		}
+		for name, b := range damaged {
+			dst := t.TempDir()
+			_ = os.WriteFile(filepath.Join(dst, "secret.key"), []byte("OLD KEY"), 0o600)
+			called := false
+			_, err := Restore(context.Background(), bytes.NewReader(b), pass, dst, func(context.Context, io.Reader) error {
+				called = true
+				return nil
+			})
+			if err == nil || called {
+				t.Fatalf("%s (passphrase %v): err %v, database restored %v", name, pass != "", err, called)
+			}
+			if k, _ := os.ReadFile(filepath.Join(dst, "secret.key")); string(k) != "OLD KEY" {
+				t.Fatalf("%s: secret key changed", name)
+			}
+			left, _ := filepath.Glob(filepath.Join(dst, "*.restore"))
+			tmp, _ := filepath.Glob(filepath.Join(dst, ".restore-db-*"))
+			if len(left)+len(tmp) > 0 {
+				t.Fatalf("%s: left %v %v", name, left, tmp)
+			}
+		}
+	}
+	// A failing database restore keeps the old files too.
+	src := t.TempDir()
+	_ = os.WriteFile(filepath.Join(src, "secret.key"), []byte("NEW KEY"), 0o600)
+	var buf bytes.Buffer
+	if _, err := Create(context.Background(), fakeDB("rows"), src, t.TempDir(), "0.9.11", "", &buf); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dst, "secret.key"), []byte("OLD KEY"), 0o600)
+	if _, err := Restore(context.Background(), &buf, "", dst, func(context.Context, io.Reader) error { return errors.New("db down") }); err == nil {
+		t.Fatal("restored without a database")
+	}
+	if k, _ := os.ReadFile(filepath.Join(dst, "secret.key")); string(k) != "OLD KEY" {
+		t.Fatal("secret key changed after a failed database restore")
+	}
+}
+
 func TestSafeRel(t *testing.T) {
 	for p, ok := range map[string]bool{"secret.key": true, "tls/console.key": true, "library/a/b.msi": false,
 		"../etc/passwd": false, "tls/../../x": false, "/etc/passwd": false, "logs/x": false, "tls\\x": false, "": false} {

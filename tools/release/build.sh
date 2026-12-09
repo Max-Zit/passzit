@@ -38,18 +38,28 @@ cp THIRD_PARTY_LICENSES.md "dist/THIRD_PARTY_LICENSES-$V.md"
 
 # The MaxZit Launcher comes from the newest WatchZit release (built there);
 # MAXZIT_LAUNCHER=path overrides it. Without it the packages offer only the
-# PassZit helper.
+# PassZit helper. The downloaded files must match the signed manifest of
+# that same WatchZit release (WatchZit's release key below, from
+# internal/update of the WatchZit repository), or the build stops: the
+# PassZit packages signed here carry them.
+WATCHZIT_RELEASE_KEY="m6v0l8smmYzzu/067UcjEIa7OwhXq/npz9VngRrs/K0="
 LAUNCHER=${MAXZIT_LAUNCHER:-}
 if [ -z "$LAUNCHER" ]; then
-  rm -f dist/maxzit-launcher-*-windows-amd64.exe
-  if gh release download --repo Max-Zit/watchzit --pattern "maxzit-launcher-*-windows-amd64.exe" --dir dist >/dev/null 2>&1; then
+  WZ=dist/watchzit-release
+  rm -rf "$WZ" && mkdir -p "$WZ"
+  rm -f dist/maxzit-launcher-*-windows-amd64.exe dist/maxzit-launcher-*-x64.msi
+  # one download, so the files and the manifest come from the same release
+  if gh release download --repo Max-Zit/watchzit --pattern "maxzit-launcher-*-windows-amd64.exe" --pattern "maxzit-launcher-*-x64.msi" \
+       --pattern manifest.json --pattern manifest.json.sig --dir "$WZ" >/dev/null 2>&1 && ls "$WZ"/maxzit-launcher-*-windows-amd64.exe >/dev/null 2>&1; then
+    for f in "$WZ"/maxzit-launcher-*; do
+      go run ./tools/relsign verify -product watchzit -pubkey "$WATCHZIT_RELEASE_KEY" -dir "$WZ" -file "$(basename "$f")" ||
+        { echo "error: $(basename "$f") does not match the signed WatchZit release" >&2; exit 1; }
+    done
+    cp "$WZ"/maxzit-launcher-* dist/
     LAUNCHER=$(ls dist/maxzit-launcher-*-windows-amd64.exe | head -1)
     echo "MaxZit Launcher: $LAUNCHER"
     # its installer with the setup wizard (WatchZit releases from 1.3.1 on)
-    rm -f dist/maxzit-launcher-*-x64.msi
-    if gh release download --repo Max-Zit/watchzit --pattern "maxzit-launcher-*-x64.msi" --dir dist >/dev/null 2>&1; then
-      LAUNCHER_MSI=$(ls dist/maxzit-launcher-*-x64.msi | head -1)
-    fi
+    LAUNCHER_MSI=$(ls dist/maxzit-launcher-*-x64.msi 2>/dev/null | head -1 || true)
   else
     echo "note: the MaxZit Launcher could not be downloaded from the WatchZit release; packages offer only the PassZit helper"
   fi
