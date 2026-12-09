@@ -145,3 +145,35 @@ func TestListenerRefusesBeforeHandshake(t *testing.T) {
 		t.Fatal("refused connection still open")
 	}
 }
+
+// Self accepts the host's own connection to the address it listens on,
+// even when the list does not allow that address.
+func TestListenerSelf(t *testing.T) {
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &Listener{Listener: raw, List: NewOptional(mustParse(t, "10.0.0.0/8")), Self: true}
+	defer l.Close()
+	got := make(chan error, 1)
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			c.Close()
+		}
+		got <- err
+	}()
+	c, err := net.Dial("tcp", raw.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the host's own connection was not accepted")
+	}
+}

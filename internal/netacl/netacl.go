@@ -230,6 +230,18 @@ type Listener struct {
 	List *List
 	// OnRefuse is called with the remote address of a refused connection.
 	OnRefuse func(remote string)
+	// Self also accepts connections the host makes to itself on one of its
+	// own addresses (the health probe of a console bound to one address);
+	// their requests are still checked one by one.
+	Self bool
+}
+
+// FromSelf reports a connection whose peer is the local address itself:
+// only the host can open one.
+func FromSelf(c net.Conn) bool {
+	r, ok1 := AddrOf(c.RemoteAddr().String())
+	l, ok2 := AddrOf(c.LocalAddr().String())
+	return ok1 && ok2 && r == l
 }
 
 // Accept returns the next allowed connection.
@@ -239,7 +251,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if l.List.AllowsAddr(c.RemoteAddr().String()) {
+		if l.List.AllowsAddr(c.RemoteAddr().String()) || (l.Self && FromSelf(c)) {
 			return c, nil
 		}
 		if l.OnRefuse != nil {

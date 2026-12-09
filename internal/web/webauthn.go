@@ -186,7 +186,7 @@ func (s *Server) apiKeyLoginStart(w http.ResponseWriter, r *http.Request) {
 	// A key stands in for the authenticator code; without a set-up
 	// authenticator (a new account, a reset) the setup comes first.
 	if !u.TOTPEnabled {
-		apiError(w, http.StatusConflict, "enroll", "Set up two-factor sign-in first.")
+		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return
 	}
 	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
@@ -217,7 +217,7 @@ func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !u.TOTPEnabled {
-		apiError(w, http.StatusConflict, "enroll", "Set up two-factor sign-in first.")
+		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return
 	}
 	ip := clientIP(r)

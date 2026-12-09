@@ -6,6 +6,7 @@ package web
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"html/template"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/max-zit/passzit/internal/helper"
 	"github.com/max-zit/passzit/internal/netacl"
 	"github.com/max-zit/passzit/internal/store"
 	"github.com/max-zit/passzit/internal/vaultcrypto"
@@ -51,6 +53,8 @@ type Server struct {
 	Version        string
 	// SetupTokenFile holds the one-time token the first-run setup asks for.
 	SetupTokenFile string
+	// ProbeKey lets the health probe pass the allow-list (see probeRequest).
+	ProbeKey string
 	// DevNo2FA skips the second factor (development and demo servers only).
 	DevNo2FA bool
 	// setupMu guards setupToken and lets one first-run setup run at a time.
@@ -586,12 +590,40 @@ func (s *Server) secure(next http.Handler) http.Handler {
 func (s *Server) aclCheck(l *netacl.List, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a, ok := netacl.AddrOf(clientIP(r))
-		if !ok || !l.AllowsClient(a, proxiedFrom(r.Context())) {
+		if (!ok || !l.AllowsClient(a, proxiedFrom(r.Context()))) && !s.probeRequest(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// probeRequest is the health probe of the helper or the container: GET
+// /login from this host carrying ProbeKey. It passes the allow-list, which
+// may refuse it although it is local (loopback set as a trusted proxy, or
+// a console bound to an address its own list does not allow). The sign-in
+// page is public anyway; the key only keeps the exception to the probe.
+func (s *Server) probeRequest(r *http.Request) bool {
+	if s.ProbeKey == "" || r.Method != http.MethodGet || r.URL.Path != "/login" {
+		return false
+	}
+	got := r.Header.Get(helper.ProbeHeader)
+	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.ProbeKey)) != 1 {
+		return false
+	}
+	peer, ok := netacl.AddrOf(r.RemoteAddr)
+	if !ok {
+		return false
+	}
+	if peer.IsLoopback() {
+		return true
+	}
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if local == nil {
+		return false
+	}
+	la, ok := netacl.AddrOf(local.String())
+	return ok && la == peer
 }
 
 // csrf refuses state-changing requests that do not come from a page of

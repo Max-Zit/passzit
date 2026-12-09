@@ -221,6 +221,8 @@ func ssoConfirmation(r *http.Request, u *store.User) (string, bool) {
 
 var errSSOOther = uiMsg("This PassZit account is linked to another account of the identity provider. Ask your administrator to reset the single sign-on link.")
 
+var errSSONoSubject = uiMsg("The identity provider sent no lasting account name (for example a transient NameID), so the link of this PassZit account cannot be checked. Ask your administrator to configure a persistent NameID.")
+
 // ssoSubjectKey keeps a provider account name short and free of the
 // characters the signed state uses.
 func ssoSubjectKey(s string) string {
@@ -554,6 +556,12 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 			s.ssoFailed(w, r, errSSOOther)
 			return
 		}
+	} else if u.SSOLinked {
+		// a linked account accepts only the provider account it is linked
+		// to; without a lasting name that cannot be checked
+		s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "single sign-on by %s without a lasting account name refused (the account is linked)", c.label())
+		s.ssoFailed(w, r, errSSONoSubject)
+		return
 	}
 	if c.SyncGroups {
 		if n, err := s.store.SetUserGroups(ctx, u.ID, groupNames(groups)); err != nil {

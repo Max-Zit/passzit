@@ -104,6 +104,10 @@ type Keys struct {
 	WrappedAccountKey string          `json:"wrapped_account_key"`
 }
 
+// ErrWeakKDF refuses a new account whose key derivation is cheaper than
+// the policy (a page loaded before the policy changed).
+var ErrWeakKDF = errors.New("the key settings are older than the server's policy; reload the page and try again")
+
 var b64urlRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // SealedOK checks the shape of a sealed value (version, nonce, tag, size).
@@ -152,6 +156,9 @@ type NewAccount struct {
 	} `json:"vault"`
 	// InviteID is the invitation used up by this account (0 for the setup).
 	InviteID int64 `json:"-"`
+	// MinKDF is the key derivation of the policy: a new account may not
+	// use a cheaper one (nil: not checked).
+	MinKDF *vaultcrypto.KDF `json:"-"`
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -171,6 +178,9 @@ func (s *Store) CreateAccount(ctx context.Context, n NewAccount) (*User, error) 
 	}
 	if err := n.Keys.Validate(); err != nil {
 		return nil, err
+	}
+	if n.MinKDF != nil && n.MinKDF.Stronger(n.KDF) {
+		return nil, ErrWeakKDF
 	}
 	if B64Len(n.PublicKey) != 32 || !SealedOK(n.WrappedPrivateKey, 400) || !ValidID(n.Vault.ID) || !SealedOK(n.Vault.WrappedKey, 200) {
 		return nil, errors.New("invalid key material")

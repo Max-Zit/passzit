@@ -458,11 +458,15 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	// requireManage locks the vault row first (FOR UPDATE): item saves take
+	// it FOR SHARE before they touch an item, so none commits with the old
+	// key while the items are counted and re-sealed, and the lock order
+	// (vault, then items) is the same everywhere.
 	if err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
 		return 0, err
 	}
 	var ver int
-	if err := tx.QueryRow(ctx, `SELECT key_version FROM vaults WHERE id=$1`, vaultID).Scan(&ver); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT key_version FROM vaults WHERE id=$1 FOR UPDATE`, vaultID).Scan(&ver); err != nil {
 		return 0, err
 	}
 	if ver != r.KeyVersion {
@@ -998,8 +1002,30 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 	}
 	defer tx.Rollback(ctx)
 	var from string
-	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&from); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1`, id).Scan(&from); err != nil {
 		return 0, notFound(err)
+	}
+	// Lock order of every change: vault rows first, then items (a key
+	// rotation locks its vault and then re-seals the items). Both vaults,
+	// in a fixed order, then the item, which must still be in from.
+	locks := []string{from, toVault}
+	if toVault < from {
+		locks[0], locks[1] = toVault, from
+	}
+	for i, v := range locks {
+		if i == 1 && v == locks[0] {
+			break
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM vaults WHERE id=$1 FOR SHARE`, v); err != nil {
+			return 0, err
+		}
+	}
+	var cur string
+	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&cur); err != nil {
+		return 0, notFound(err)
+	}
+	if cur != from {
+		return 0, ErrStale
 	}
 	for _, v := range []string{from, toVault} {
 		r, err := memberRights(ctx, tx, v, userID, s.now())

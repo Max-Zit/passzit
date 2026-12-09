@@ -159,11 +159,13 @@ async function saveItem(item, data, again) {
   try {
     res = await call(s.server, s.token, "PUT", "/api/items/" + id, body);
   } catch (e) {
-    // a server before 0.9.11 refuses the unknown field: saved without it
+    // a server before 0.9.11 refuses the unknown field: saved without it.
+    // Remembered only when that save works (any other bad request, such
+    // as a too large item, fails again and changes nothing).
     if (e.status === 400 && e.code === "bad_request" && "key_version" in body) {
-      noKeyVersion = true;
       delete body.key_version;
       res = await call(s.server, s.token, "PUT", "/api/items/" + id, body);
+      noKeyVersion = true;
     } else {
       if (again || e.status !== 409 || e.code !== "stale_key") throw e;
       await sync(true);
