@@ -106,7 +106,7 @@ type Keys struct {
 
 // ErrWeakKDF refuses a new account whose key derivation is cheaper than
 // the policy (a page loaded before the policy changed).
-var ErrWeakKDF = errors.New("The key settings are older than the server's policy. Reload the page and try again.")
+var ErrWeakKDF = errors.New("the key settings are older than the server's policy; reload the page and try again")
 
 var b64urlRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 

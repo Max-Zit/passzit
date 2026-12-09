@@ -44,7 +44,7 @@ func TestNewAccountPolicyKDF(t *testing.T) {
 	// the test client derives with fastKDF, cheaper than the policy
 	body := u.newAccount("carol@example.com", "Carol-Master-Password-1")
 	body["invite"] = m[1]
-	if code, out := u.do("POST", "/api/invite", body, nil); code != http.StatusBadRequest || !strings.Contains(out, "Reload the page") {
+	if code, out := u.do("POST", "/api/invite", body, nil); code != http.StatusBadRequest || !strings.Contains(out, "reload the page") {
 		t.Fatalf("weaker key derivation accepted: %d %s", code, out)
 	}
 	if _, err := e.st.UserByEmail(ctx, "carol@example.com"); err == nil {
