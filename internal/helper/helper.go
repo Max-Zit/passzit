@@ -69,7 +69,15 @@ const (
 type ServerInfo struct {
 	Version    string `json:"version"`
 	MgmtListen string `json:"mgmt_listen"`
+	// ProbeKey is a random secret of this console run: the health probe
+	// sends it in ProbeHeader so its GET /login passes the allow-list even
+	// when loopback is a trusted proxy or the console listens on an
+	// address its own list does not allow.
+	ProbeKey string `json:"probe_key,omitempty"`
 }
+
+// ProbeHeader carries ServerInfo.ProbeKey.
+const ProbeHeader = "X-PassZit-Probe"
 
 // Helper does the work. The fields let tests use a temporary root and a
 // fake command runner.

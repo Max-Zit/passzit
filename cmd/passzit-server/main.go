@@ -232,7 +232,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listener %s: %w", net0.MgmtListen, err)
 	}
-	l := tls.NewListener(&netacl.Listener{Listener: raw, List: srv.MgmtACL, OnRefuse: func(remote string) {
+	srv.ProbeKey = auth.RandomToken(24)
+	l := tls.NewListener(&netacl.Listener{Listener: raw, List: srv.MgmtACL, Self: true, OnRefuse: func(remote string) {
 		log.Debug("connection refused by allow-list", "remote", remote)
 	}}, certConfig(srv.Certs))
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second,
@@ -250,7 +251,7 @@ func run() error {
 		go func() { errc <- dh.ListenAndServe() }()
 		log.Warn("development HTTP console (no TLS)", "addr", *devHTTP)
 	}
-	if err := helper.WriteServerInfo(*dataDir, helper.ServerInfo{Version: version, MgmtListen: net0.MgmtListen}); err != nil {
+	if err := helper.WriteServerInfo(*dataDir, helper.ServerInfo{Version: version, MgmtListen: net0.MgmtListen, ProbeKey: srv.ProbeKey}); err != nil {
 		log.Warn("cannot write the server information for the helper", "err", err)
 	}
 	log.Info("PassZit server started", "version", version)
