@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"encoding/xml"
 	"errors"
@@ -200,12 +201,34 @@ func setConfirmedCookie(w http.ResponseWriter, r *http.Request, v string, maxAge
 // ssoConfirmed reports whether the identity provider confirmed this user
 // in this browser a moment ago.
 func ssoConfirmed(r *http.Request, u *store.User) bool {
+	_, ok := ssoConfirmation(r, u)
+	return ok
+}
+
+// ssoConfirmation returns the provider account (see ssoDone) that
+// confirmed this user in this browser a moment ago.
+func ssoConfirmation(r *http.Request, u *store.User) (string, bool) {
 	ck, err := r.Cookie(ssoCookie)
 	if err != nil {
-		return false
+		return "", false
 	}
 	v, ok := parseState(ck.Value)
-	return ok && len(v) == 2 && v[0] == strconv.FormatInt(u.ID, 10) && strings.EqualFold(v[1], u.Email)
+	if !ok || len(v) != 3 || v[0] != strconv.FormatInt(u.ID, 10) || !strings.EqualFold(v[1], u.Email) {
+		return "", false
+	}
+	return v[2], true
+}
+
+var errSSOOther = uiMsg("This PassZit account is linked to another account of the identity provider. Ask your administrator to reset the single sign-on link.")
+
+// ssoSubjectKey keeps a provider account name short and free of the
+// characters the signed state uses.
+func ssoSubjectKey(s string) string {
+	if len(s) <= 400 && !strings.ContainsRune(s, 0) {
+		return s
+	}
+	h := sha256.Sum256([]byte(s))
+	return "sha256 " + hex.EncodeToString(h[:])
 }
 
 // ---- providers (cached per configuration)
@@ -393,7 +416,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := claimString(claims, orDefault(c.EmailClaim, "email"), "email", "preferred_username", "upn")
-	s.ssoDone(w, r, c, email, claimStrings(claims[orDefault(c.GroupsClaim, "groups")]))
+	// issuer and subject name the provider's account for good, whatever
+	// its e-mail address says
+	subject := ""
+	if idt.Subject != "" {
+		subject = "oidc " + idt.Issuer + " " + idt.Subject
+	}
+	s.ssoDone(w, r, c, email, subject, claimStrings(claims[orDefault(c.GroupsClaim, "groups")]))
 }
 
 func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
@@ -465,7 +494,16 @@ func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	if len(groups) == 0 {
 		groups = append(attrs["groups"], attrs["Group"]...)
 	}
-	s.ssoDone(w, r, c, email, groups)
+	s.ssoDone(w, r, c, email, samlSubject(a), groups)
+}
+
+// samlSubject names the provider's account: issuer and NameID. A
+// transient NameID changes at every sign-in and names nothing.
+func samlSubject(a *saml.Assertion) string {
+	if a.Subject == nil || a.Subject.NameID == nil || a.Subject.NameID.Value == "" || a.Subject.NameID.Format == string(saml.TransientNameIDFormat) {
+		return ""
+	}
+	return "saml " + a.Issuer.Value + " " + a.Subject.NameID.Value
 }
 
 func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {
@@ -490,15 +528,32 @@ func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {
 
 // ssoDone: the identity provider confirmed an address. The account must
 // exist (accounts come only by invitation); the master password follows on
-// the sign-in page.
-func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, email string, groups []string) {
+// the sign-in page. subject names the provider's account ("" when it has
+// none that lasts): the first complete sign-in links the user to it, and
+// another account of the provider with the same address is refused later.
+func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, email, subject string, groups []string) {
 	ctx := r.Context()
 	email = strings.TrimSpace(email)
+	if subject != "" {
+		subject = ssoSubjectKey(subject)
+	}
 	u, err := s.store.UserByEmail(ctx, email)
 	if err != nil || u.Disabled {
 		s.auditAs(r, clip(email, 100), "login.failed", "user:"+clip(email, 100), "single sign-on for an address without an active PassZit account")
 		s.ssoFailed(w, r, fmt.Errorf("there is no active PassZit account for %q; ask your administrator for an invitation", clip(email, 100)))
 		return
+	}
+	if subject != "" {
+		ok, err := s.store.SSOLinkOK(ctx, u.ID, subject)
+		if err != nil {
+			s.ssoFailed(w, r, err)
+			return
+		}
+		if !ok {
+			s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "single sign-on with another account of %s (%s) refused", c.label(), clip(subject, 200))
+			s.ssoFailed(w, r, errSSOOther)
+			return
+		}
 	}
 	if c.SyncGroups {
 		if n, err := s.store.SetUserGroups(ctx, u.ID, groupNames(groups)); err != nil {
@@ -508,7 +563,7 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 		}
 	}
 	setStateCookie(w, r, "", -1)
-	setConfirmedCookie(w, r, signState(10*time.Minute, strconv.FormatInt(u.ID, 10), u.Email), 600)
+	setConfirmedCookie(w, r, signState(10*time.Minute, strconv.FormatInt(u.ID, 10), u.Email, subject), 600)
 	s.auditAs(r, u.Email, "login.sso", "user:"+u.Email, "identity confirmed by %s", c.label())
 	http.Redirect(w, r, "/login?sso="+url.QueryEscape(u.Email), http.StatusSeeOther)
 }

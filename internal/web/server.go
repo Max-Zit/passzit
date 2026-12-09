@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/max-zit/passzit/internal/netacl"
@@ -51,7 +52,9 @@ type Server struct {
 	// SetupTokenFile holds the one-time token the first-run setup asks for.
 	SetupTokenFile string
 	// DevNo2FA skips the second factor (development and demo servers only).
-	DevNo2FA   bool
+	DevNo2FA bool
+	// setupMu guards setupToken and lets one first-run setup run at a time.
+	setupMu    sync.Mutex
 	setupToken string
 	// DataDir is the server's data directory.
 	DataDir string
@@ -83,6 +86,8 @@ func New(ctx context.Context, st *store.Store, log *slog.Logger) (*Server, error
 	}
 	mg, _ := netacl.Parse(n.MgmtAllowed)
 	s.MgmtACL = netacl.NewManagement(mg)
+	px, _ := netacl.Parse(n.TrustedProxies)
+	s.MgmtACL.SetProxies(px)
 	return s, nil
 }
 
@@ -90,7 +95,11 @@ func New(ctx context.Context, st *store.Store, log *slog.Logger) (*Server, error
 func (s *Server) SetClock(now func() time.Time) { s.now = now }
 
 // SetSetupToken sets the token the first-run setup requires.
-func (s *Server) SetSetupToken(tok string) { s.setupToken = tok }
+func (s *Server) SetSetupToken(tok string) {
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
+	s.setupToken = tok
+}
 
 // ---- network settings
 
@@ -106,6 +115,10 @@ type NetworkSettings struct {
 	// "https://vault.example.com" (used in invitation links). Empty: the
 	// address the administrator's browser uses.
 	PublicURL string `json:"public_url,omitempty"`
+	// TrustedProxies are reverse proxies (nginx, Caddy …) in front of the
+	// console: for their requests the client address is taken from
+	// X-Forwarded-For. Empty: every request is its own client.
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
 }
 
 // defaultNetwork is used until the settings are saved (a fresh copy each
@@ -120,6 +133,9 @@ func (n *NetworkSettings) Validate() error {
 		return fmt.Errorf("console address: %w", err)
 	}
 	if _, err := netacl.Parse(n.MgmtAllowed); err != nil {
+		return err
+	}
+	if _, err := netacl.Parse(n.TrustedProxies); err != nil {
 		return err
 	}
 	if n.PublicURL != "" {
@@ -172,17 +188,20 @@ func (s *Server) SaveNetwork(ctx context.Context, n NetworkSettings) error {
 	}
 	mg, _ := netacl.Parse(n.MgmtAllowed)
 	s.MgmtACL.Set(mg)
+	px, _ := netacl.Parse(n.TrustedProxies)
+	s.MgmtACL.SetProxies(px)
 	return nil
 }
 
-// ResetMgmtAllowList restores the default console networks (CLI, for an
-// administrator who locked themselves out).
+// ResetMgmtAllowList restores the default console networks and forgets the
+// trusted proxies (CLI, for an administrator who locked themselves out).
 func ResetMgmtAllowList(ctx context.Context, st *store.Store) error {
 	n := defaultNetwork()
 	if err := st.GetSetting(ctx, settingNetwork, &n); err != nil {
 		return err
 	}
 	n.MgmtAllowed = append([]string(nil), netacl.DefaultManagement...)
+	n.TrustedProxies = nil
 	if n.Validate() != nil {
 		n = defaultNetwork()
 	}
@@ -470,6 +489,7 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /users/{id}", s.handleUser)
 	admin("POST /users/{id}", s.handleUserUpdate)
 	admin("POST /users/{id}/reset-2fa", s.handleUserReset2FA)
+	admin("POST /users/{id}/reset-sso", s.handleUserResetSSO)
 	admin("POST /users/{id}/delete", s.handleUserDelete)
 	admin("GET /approvals", s.handleApprovals)
 	admin("POST /approvals/{id}/{decision}", s.handleApprovalDecide)
@@ -514,7 +534,7 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /settings/security/unblock", s.handleUnblock)
 
 	s.mux = mux
-	return s.secure(s.aclCheck(s.MgmtACL, s.csrf(s.cleanInput(s.loadSession(mux)))))
+	return s.realClient(s.secure(s.aclCheck(s.MgmtACL, s.csrf(s.cleanInput(s.loadSession(mux))))))
 }
 
 // cacheStatic: files requested with the asset version (?v=…) never change
@@ -558,9 +578,11 @@ func (s *Server) secure(next http.Handler) http.Handler {
 
 // aclCheck repeats the listener's address check per request (defense in
 // depth, and the dev HTTP listener has no listener check).
+// It checks the real client: behind a trusted proxy, the forwarded address.
 func (s *Server) aclCheck(l *netacl.List, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !l.AllowsAddr(r.RemoteAddr) {
+		a, ok := netacl.AddrOf(clientIP(r))
+		if !ok || !l.AllowsClient(a, proxiedFrom(r.Context())) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -609,12 +631,44 @@ func sameOrigin(r *http.Request) bool {
 	return ref != "" && (ref == want || strings.HasPrefix(ref, want+"/"))
 }
 
-// clientIP is the address of the direct peer (no proxy support yet).
+// reqClient is the real client of a request (see realClient).
+type reqClient struct {
+	ip      string
+	proxied bool // the request came through a trusted proxy
+}
+
+type clientKey struct{}
+
+// realClient finds the client of each request once: the peer, or behind a
+// trusted proxy the address it forwards (Settings → Network and access).
+func (s *Server) realClient(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := reqClient{ip: r.RemoteAddr}
+		if peer, ok := netacl.AddrOf(r.RemoteAddr); ok {
+			a, proxied := netacl.ClientAddr(peer, r.Header.Values("X-Forwarded-For"), s.MgmtACL.Proxies())
+			c = reqClient{ip: a.String(), proxied: proxied}
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientKey{}, c)))
+	})
+}
+
+// clientIP is the address of the client (behind a trusted proxy the one
+// it forwards).
 func clientIP(r *http.Request) string {
+	if c, ok := r.Context().Value(clientKey{}).(reqClient); ok {
+		return c.ip
+	}
 	if a, ok := netacl.AddrOf(r.RemoteAddr); ok {
 		return a.String()
 	}
 	return r.RemoteAddr
+}
+
+// proxiedFrom reports a request that came through a trusted proxy: its
+// address is never the server's own, even when it is loopback.
+func proxiedFrom(ctx context.Context) bool {
+	c, _ := ctx.Value(clientKey{}).(reqClient)
+	return c.proxied
 }
 
 func (s *Server) serverError(w http.ResponseWriter, r *http.Request, err error) {

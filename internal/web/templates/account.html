@@ -87,6 +87,7 @@
   </table></div>{{end}}
   <form class="row" id="f-key">
     <input name="name" maxlength="60" placeholder="{{.T "Name, e.g. YubiKey"}}" aria-label="{{.T "Name"}}">
+    <input name="password" type="password" required autocomplete="current-password" placeholder="{{.T "Master password"}}" aria-label="{{.T "Master password"}}">
     <button class="secondary">{{template "icon" "plus"}}{{.T "Add a security key"}}</button>
   </form>
   <p class="small muted" id="key-unsupported" hidden>{{.T "This browser cannot use security keys here (an HTTPS address is needed)."}}</p>

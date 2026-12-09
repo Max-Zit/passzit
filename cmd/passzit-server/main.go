@@ -159,8 +159,8 @@ func run() error {
 		if err := web.ResetMgmtAllowList(ctx, st); err != nil {
 			return err
 		}
-		_ = st.Audit(ctx, "-", "local", "settings.network.reset", "settings", "console allow-list reset to the private networks from the command line")
-		fmt.Println("The console allows the private networks again. Restart the service if it is running.")
+		_ = st.Audit(ctx, "-", "local", "settings.network.reset", "settings", "console allow-list reset to the private networks, trusted proxies cleared, from the command line")
+		fmt.Println("The console allows the private networks again and trusts no reverse proxy. Restart the service if it is running.")
 		return nil
 	case *certCmd != "":
 		out, err := web.CertificateCommand(ctx, st, *dataDir, *certCmd)

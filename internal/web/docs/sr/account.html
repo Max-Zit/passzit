@@ -14,10 +14,10 @@
 
 <h2 id="2fa">Prijava u dva koraka</h2>
 <p>Pri prvoj prijavi skenirate QR kod aplikacijom za autentifikaciju (Microsoft Authenticator, Google Authenticator, Authy, 2FAS, …) i dobijate deset <b>kodova za oporavak</b>. Svaki kod jednom zamenjuje aplikaciju. Kodom iz aplikacije možete napraviti nove kodove za oporavak; stari tada prestaju da važe.</p>
-<p>Izgubili ste telefon i kodove? Administrator može da resetuje vaš drugi faktor; ponovo ga podešavate pri sledećoj prijavi. Vaš trezor time nije pogođen.</p>
+<p>Izgubili ste telefon i kodove? Administrator može da resetuje vaš drugi faktor; ponovo ga podešavate pri sledećoj prijavi. Reset uklanja i vaše sigurnosne ključeve i otključavanje pomoću Windows Hello, pa ih posle ponovo dodajte. Vaš trezor time nije pogođen.</p>
 
 <h2 id="keys">Sigurnosni ključevi i passkey-evi</h2>
-<p>U delu <i>Sigurnosni ključevi i passkey-evi</i> možete dodati sigurnosni ključ (YubiKey, Titan …) ili passkey vašeg uređaja (Windows Hello, Touch ID, Android). Pri prijavi, posle glavne lozinke, <i>Koristi sigurnosni ključ ili passkey</i> zamenjuje kod aplikacije za autentifikaciju. Aplikacija i kodovi za oporavak ostaju kao rezerva, a ekstenzije pregledača i dalje koriste aplikaciju. Ključevi rade samo na HTTPS adresi na kojoj su dodati.</p>
+<p>U delu <i>Sigurnosni ključevi i passkey-evi</i> možete dodati sigurnosni ključ (YubiKey, Titan …) ili passkey vašeg uređaja (Windows Hello, Touch ID, Android). Pri prijavi, posle glavne lozinke, <i>Koristi sigurnosni ključ ili passkey</i> zamenjuje kod aplikacije za autentifikaciju. Aplikacija i kodovi za oporavak ostaju kao rezerva, a ekstenzije pregledača i dalje koriste aplikaciju. Ključevi rade samo na HTTPS adresi na kojoj su dodati. Dodavanje ključa traži vašu glavnu lozinku, pa pregledač u kome ste ostali prijavljeni nije dovoljan da se ključ doda; kada je e-pošta podešena, dobijate poruku o svakom novom ključu.</p>
 
 <h2 id="unlock">Otključavanje pomoću Windows Hello</h2>
 <p>U delu <i>Otključavanje pomoću Windows Hello</i>, <i>Podesi na ovom uređaju</i> pravi passkey ovog uređaja (Windows Hello, Touch ID, zaključavanje ekrana Android telefona). Od tada zaključan trezor prikazuje <i>Otključaj pomoću Windows Hello</i> i odmah ga traži: otisak prsta, lice ili PIN uređaja otvaraju trezor umesto glavne lozinke, a sa njim se otvara i ekstenzija pregledača (jedno otključavanje).</p>

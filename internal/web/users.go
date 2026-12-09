@@ -114,6 +114,7 @@ func (s *Server) handleInviteDelete(w http.ResponseWriter, r *http.Request) {
 type userData struct {
 	U    *store.User
 	Self bool
+	Keys int // security keys of the user
 }
 
 func (s *Server) loadUser(w http.ResponseWriter, r *http.Request) *store.User {
@@ -141,7 +142,12 @@ func (s *Server) handleUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) showUser(w http.ResponseWriter, r *http.Request, status int, u *store.User, errMsg string) {
-	p := &Page{Title: u.Email, Nav: "users", Data: &userData{U: u, Self: u.ID == userFrom(r).ID}}
+	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	p := &Page{Title: u.Email, Nav: "users", Data: &userData{U: u, Self: u.ID == userFrom(r).ID, Keys: len(keys)}}
 	if errMsg != "" {
 		p.Error = translate(s.lang(r, userFrom(r)), errMsg)
 	}
@@ -175,6 +181,11 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Enabling a disabled administrator again gives back the full role:
+	// like making one, it waits for a second administrator.
+	if u.Disabled && !disabled && role == store.RoleAdmin && s.holdForApproval(w, r, "user.enable-admin", "enable the administrator "+u.Email+" again", back) {
+		return
+	}
 	if err := s.store.UpdateUser(r.Context(), u.ID, r.FormValue("display_name"), role, disabled); err != nil {
 		s.showUser(w, r, http.StatusBadRequest, u, storeErr(err))
 		return
@@ -199,8 +210,31 @@ func (s *Server) handleUserReset2FA(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "2fa.reset", "user:"+u.Email, "two-factor sign-in reset by an administrator")
+	s.audit(r, "2fa.reset", "user:"+u.Email, "two-factor sign-in reset by an administrator (authenticator, recovery codes, security keys and unlock passkeys removed)")
 	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Two-factor sign-in reset. The user sets it up again at the next sign-in.")
+}
+
+// handleUserResetSSO forgets which account of the identity provider the
+// user signs in with (after it changed there); the next single sign-on
+// links again.
+func (s *Server) handleUserResetSSO(w http.ResponseWriter, r *http.Request) {
+	u := s.loadUser(w, r)
+	if u == nil {
+		return
+	}
+	if s.holdForApproval(w, r, "user.reset-sso", "reset the single sign-on link of "+u.Email, fmt.Sprintf("/users/%d", u.ID)) {
+		return
+	}
+	if u.ID == userFrom(r).ID {
+		s.showUser(w, r, http.StatusBadRequest, u, "You cannot reset your own single sign-on link; ask another administrator.")
+		return
+	}
+	if err := s.store.ResetSSOLink(r.Context(), u.ID); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.audit(r, "sso.reset", "user:"+u.Email, "single sign-on link reset by an administrator")
+	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Single sign-on link reset. The next sign-in through the identity provider links the account again.")
 }
 
 // handleUserDelete removes an account with its vault: the administrator
@@ -275,7 +309,9 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 // handleAccountProfile saves the name and the own lock/clipboard times.
 func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if err := s.store.UpdateUser(r.Context(), u.ID, r.FormValue("display_name"), u.Role, false); err != nil {
+	// only the name: the role and state read at the start of the request
+	// must not undo what an administrator changes at the same moment
+	if err := s.store.UpdateDisplayName(r.Context(), u.ID, r.FormValue("display_name")); err != nil {
 		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, storeErr(err))
 		return
 	}
@@ -297,6 +333,12 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 // authenticator code, so a forgotten open browser is not enough.
 func (s *Server) handleAccountCodes(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	// the same limits as the sign-in: no guessing of codes from a session
+	// (a page form, so not guardOK, which answers JSON)
+	if until := s.guard.blocked(r.Context(), clientIP(r)); !until.IsZero() || s.guard.userThrottled(u.Email) {
+		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, "Too many failed attempts. Try again later.")
+		return
+	}
 	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)

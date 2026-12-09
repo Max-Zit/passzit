@@ -1,12 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +38,8 @@ type User struct {
 	Lang        string
 	Prefs       Prefs
 	HasRecovery bool
+	// SSOLinked: single sign-on is bound to one account of the identity provider.
+	SSOLinked   bool
 	Revision    int64
 	CreatedAt   time.Time
 	PasswordAt  time.Time
@@ -71,12 +75,12 @@ func NormEmail(s string) (string, error) {
 	return strings.ToLower(s), nil
 }
 
-const userCols = `id, email, display_name, role, totp_enabled, disabled, lang, prefs, recovery_auth_hash<>'', revision, created_at, password_changed_at, last_login_at`
+const userCols = `id, email, display_name, role, totp_enabled, disabled, lang, prefs, recovery_auth_hash<>'', sso_subject<>'', revision, created_at, password_changed_at, last_login_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	var prefs []byte
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.TOTPEnabled, &u.Disabled, &u.Lang, &prefs, &u.HasRecovery,
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.TOTPEnabled, &u.Disabled, &u.Lang, &prefs, &u.HasRecovery, &u.SSOLinked,
 		&u.Revision, &u.CreatedAt, &u.PasswordAt, &u.LastLoginAt)
 	if err == nil {
 		_ = json.Unmarshal(prefs, &u.Prefs)
@@ -264,7 +268,8 @@ func (s *Store) Prelogin(ctx context.Context, email string, def vaultcrypto.KDF)
 	err := s.db.QueryRow(ctx, `SELECT kdf, salt FROM users WHERE lower(email)=lower($1)`, strings.TrimSpace(email)).Scan(&raw, &salt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fake := s.box.sum("prelogin|" + strings.ToLower(strings.TrimSpace(email)))
-		return def, base64.RawURLEncoding.EncodeToString(fake[:16]), nil
+		k, err := s.fakeKDF(ctx, def, fake[16])
+		return k, base64.RawURLEncoding.EncodeToString(fake[:16]), err
 	}
 	if err != nil {
 		return def, "", err
@@ -272,6 +277,34 @@ func (s *Store) Prelogin(ctx context.Context, email string, def vaultcrypto.KDF)
 	var k vaultcrypto.KDF
 	err = json.Unmarshal(raw, &k)
 	return k, salt, err
+}
+
+// fakeKDF picks the settings for an unknown address among those accounts
+// really have (and the policy's): accounts not upgraded yet after a policy
+// change keep their old settings, so answering every unknown address with
+// the policy alone would tell them apart. pick comes from the address, so
+// one address always gets the same answer.
+func (s *Store) fakeKDF(ctx context.Context, def vaultcrypto.KDF, pick byte) (vaultcrypto.KDF, error) {
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT kdf FROM users`)
+	if err != nil {
+		return def, err
+	}
+	raws, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		return def, err
+	}
+	list := []vaultcrypto.KDF{def}
+	for _, raw := range raws {
+		var k vaultcrypto.KDF
+		if json.Unmarshal(raw, &k) != nil || slices.Contains(list, k) {
+			continue
+		}
+		list = append(list, k)
+	}
+	slices.SortFunc(list, func(a, b vaultcrypto.KDF) int {
+		return cmp.Or(cmp.Compare(a.Alg, b.Alg), cmp.Compare(a.M, b.M), cmp.Compare(a.T, b.T), cmp.Compare(a.P, b.P))
+	})
+	return list[int(pick)%len(list)], nil
 }
 
 // CheckAuth verifies a sign-in with the auth key. It returns ErrNotFound
@@ -440,6 +473,56 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 	return tx.Commit(ctx)
 }
 
+// UpdateDisplayName changes only the name of an account (the user's own
+// profile: a role or state an administrator changes meanwhile stays).
+func (s *Store) UpdateDisplayName(ctx context.Context, id int64, displayName string) error {
+	if len([]rune(displayName)) > 100 {
+		return errors.New("the name is too long")
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE users SET display_name=$2 WHERE id=$1`, id, strings.TrimSpace(displayName))
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// ErrSSOOtherAccount: the user is linked to another account of the
+// identity provider.
+var ErrSSOOtherAccount = errors.New("linked to another account of the identity provider")
+
+// SSOLinkOK tells whether subject may sign in a user through single
+// sign-on: no link yet, or the same one.
+func (s *Store) SSOLinkOK(ctx context.Context, userID int64, subject string) (bool, error) {
+	var cur string
+	if err := s.db.QueryRow(ctx, `SELECT sso_subject FROM users WHERE id=$1`, userID).Scan(&cur); err != nil {
+		return false, notFound(err)
+	}
+	return cur == "" || cur == subject, nil
+}
+
+// LinkSSO binds a user to an account of the identity provider on the first
+// complete sign-in through it; ErrSSOOtherAccount when another is bound.
+func (s *Store) LinkSSO(ctx context.Context, userID int64, subject string) error {
+	if subject == "" {
+		return nil
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE users SET sso_subject=$2 WHERE id=$1 AND (sso_subject='' OR sso_subject=$2)`, userID, subject)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrSSOOtherAccount
+	}
+	return err
+}
+
+// ResetSSOLink removes the link (an administrator, after the user's account
+// at the identity provider changed); the next single sign-on links again.
+func (s *Store) ResetSSOLink(ctx context.Context, userID int64) error {
+	tag, err := s.db.Exec(ctx, `UPDATE users SET sso_subject='' WHERE id=$1`, userID)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
 // lastAdminGuard refuses to remove the last way in.
 func lastAdminGuard(ctx context.Context, tx pgx.Tx) error {
 	var admins int
@@ -589,16 +672,27 @@ func (s *Store) SetRecoveryCodes(ctx context.Context, userID int64, hashes []str
 
 // ResetTwoFactor removes the second factor (an administrator does this for
 // a user who lost the phone); the user sets it up again at the next sign-in.
+// Security keys and the passkeys that unlock the vault go too: a lost (or
+// planted) key must not keep working after the reset.
 func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, userID)
-	return err
+	for _, q := range []string{`DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`} {
+		if _, err := tx.Exec(ctx, q, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // UpdateNoticeHidden returns the version a user hid the "new version

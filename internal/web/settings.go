@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 type networkData struct {
 	N           NetworkSettings
 	MgmtText    string
+	ProxyText   string
 	RunningMgmt string
 	Restart     bool
 	Override    bool
@@ -28,7 +30,7 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) showNetwork(w http.ResponseWriter, r *http.Request, status int, n NetworkSettings, errMsg string) {
-	d := &networkData{N: n, MgmtText: strings.Join(n.MgmtAllowed, "\n"), RunningMgmt: s.RunningMgmt, ClientIP: clientIP(r), Override: s.ListenOverride}
+	d := &networkData{N: n, MgmtText: strings.Join(n.MgmtAllowed, "\n"), ProxyText: strings.Join(n.TrustedProxies, "\n"), RunningMgmt: s.RunningMgmt, ClientIP: clientIP(r), Override: s.ListenOverride}
 	d.Restart = s.RunningMgmt != "" && !s.ListenOverride && n.MgmtListen != s.RunningMgmt
 	p := &Page{Title: "Network and access", Nav: "settings", Data: d}
 	if errMsg != "" {
@@ -42,15 +44,22 @@ func (s *Server) handleNetworkSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := NetworkSettings{MgmtListen: strings.TrimSpace(r.FormValue("mgmt_listen")), MgmtAllowed: netacl.Split(r.FormValue("mgmt_allowed")),
-		PublicURL: strings.TrimRight(strings.TrimSpace(r.FormValue("public_url")), "/")}
+		PublicURL: strings.TrimRight(strings.TrimSpace(r.FormValue("public_url")), "/"), TrustedProxies: netacl.Split(r.FormValue("trusted_proxies"))}
 	if err := n.Validate(); err != nil {
 		s.showNetwork(w, r, http.StatusBadRequest, n, err.Error())
 		return
 	}
-	// Refuse a list that would lock out the administrator who saves it.
+	// Refuse settings that would lock out the administrator who saves them:
+	// the own address as the new proxy list sees it must stay allowed.
 	mg, _ := netacl.Parse(n.MgmtAllowed)
+	px, _ := netacl.Parse(n.TrustedProxies)
 	probe := netacl.NewManagement(mg)
-	if !probe.AllowsAddr(r.RemoteAddr) {
+	peer, ok := netacl.AddrOf(r.RemoteAddr)
+	if ok {
+		a, proxied := netacl.ClientAddr(peer, r.Header.Values("X-Forwarded-For"), px)
+		ok = probe.AllowsClient(a, proxied)
+	}
+	if !ok {
 		s.showNetwork(w, r, http.StatusBadRequest, n, "Your own address would not be allowed any more. Add it to the list.")
 		return
 	}
@@ -58,7 +67,7 @@ func (s *Server) handleNetworkSave(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "settings.network", "settings", "console %s, allowed %s, public address %q", n.MgmtListen, strings.Join(n.MgmtAllowed, ", "), n.PublicURL)
+	s.audit(r, "settings.network", "settings", "console %s, allowed %s, public address %q, trusted proxies %s", n.MgmtListen, strings.Join(n.MgmtAllowed, ", "), n.PublicURL, orDefault(strings.Join(n.TrustedProxies, ", "), "none"))
 	msg := "Saved."
 	if s.RunningMgmt != "" && !s.ListenOverride && n.MgmtListen != s.RunningMgmt {
 		msg = "Saved. Restart the PassZit service to use the new port."
@@ -114,7 +123,12 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUnblock(w http.ResponseWriter, r *http.Request) {
 	ip := strings.TrimSpace(r.FormValue("ip"))
-	if _, ok := netacl.AddrOf(ip); !ok && ip != "all" {
+	// blocks are per address, IPv6 per /64 (an address finds its /64)
+	if _, ok := netacl.AddrOf(ip); ok {
+		ip = guardKey(ip)
+	} else if p, err := netip.ParsePrefix(ip); err == nil && p.Addr().Is6() && p.Bits() == 64 {
+		ip = p.Masked().String()
+	} else if ip != "all" {
 		s.showSecurity(w, r, http.StatusBadRequest, s.security(r.Context()), "Not an IP address.")
 		return
 	}

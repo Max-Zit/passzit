@@ -5,7 +5,7 @@
 <ul>
   <li>Linux: Debian 12+, Ubuntu 22.04+, AlmaLinux or Rocky Linux 9+ — x86_64 or arm64; 1 CPU, 1 GB RAM, a few GB of disk.</li>
   <li>PostgreSQL 14 or newer (the installer sets it up on the same server).</li>
-  <li>For browser extensions and phones: a name and a certificate the browsers trust — extensions refuse self-signed certificates. Put PassZit behind your reverse proxy with a certificate, or replace the files in <code>/var/lib/passzit/tls</code>.</li>
+  <li>For browser extensions and phones: a name and a certificate the browsers trust — extensions refuse self-signed certificates. Put PassZit behind your reverse proxy with a certificate, or replace the files in <code>/var/lib/passzit/tls</code>. Behind a reverse proxy, enter its address under <i>Settings → Network and access → Trusted reverse proxies</i> (127.0.0.1 on the same server) and let it send <code>X-Forwarded-For</code>; otherwise every request seems to come from the proxy, and the allow-list and sign-in blocks cannot tell clients apart (see <a href="/docs/admin#network">Network and access</a>).</li>
 </ul>
 
 <h2 id="installer">One-line installer</h2>

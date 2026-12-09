@@ -99,6 +99,54 @@ func Contains(ps []netip.Prefix, a netip.Addr) bool {
 // List is an allow-list that can be replaced while listeners use it.
 type List struct {
 	p atomic.Pointer[policy]
+	// proxies are trusted reverse proxies: they may connect, and the
+	// client of their requests is the one they name in X-Forwarded-For.
+	proxies atomic.Pointer[[]netip.Prefix]
+}
+
+// SetProxies replaces the trusted reverse proxies.
+func (l *List) SetProxies(nets []netip.Prefix) {
+	l.proxies.Store(&nets)
+}
+
+// Proxies returns the trusted reverse proxies.
+func (l *List) Proxies() []netip.Prefix {
+	if p := l.proxies.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// maxForwarded bounds the X-Forwarded-For entries looked at.
+const maxForwarded = 32
+
+// ClientAddr finds the client of a request. Without a trusted proxy in
+// between it is the peer. When the peer is a trusted proxy, it is the
+// rightmost address of X-Forwarded-For that is not a trusted proxy (the
+// entries left of it were written by the client and prove nothing); with
+// nothing usable there it stays the proxy. proxied reports that the peer
+// was a proxy: such a client is never the server itself.
+func ClientAddr(peer netip.Addr, forwarded []string, trusted []netip.Prefix) (client netip.Addr, proxied bool) {
+	peer = peer.Unmap()
+	if !Contains(trusted, peer) {
+		return peer, false
+	}
+	var list []string
+	for _, h := range forwarded {
+		list = append(list, strings.Split(h, ",")...)
+	}
+	client = peer
+	for i, n := len(list)-1, 0; i >= 0 && n < maxForwarded; i, n = i-1, n+1 {
+		a, ok := AddrOf(strings.TrimSpace(list[i]))
+		if !ok {
+			break
+		}
+		client = a
+		if !Contains(trusted, a) {
+			break
+		}
+	}
+	return client, true
 }
 
 type policy struct {
@@ -136,14 +184,22 @@ func (l *List) SetOptional(nets []netip.Prefix) {
 	l.p.Store(&policy{nets: nets, all: len(nets) == 0})
 }
 
-// Allows reports whether the address may connect.
+// Allows reports whether the address may connect (a trusted proxy may;
+// its requests are checked one by one with AllowsClient).
 func (l *List) Allows(a netip.Addr) bool {
+	return l.AllowsClient(a, false) || Contains(l.Proxies(), a)
+}
+
+// AllowsClient reports whether the client of a request may use the
+// server. Loopback passes only when it is the real client, not the address
+// of a proxy that forwarded someone else's request.
+func (l *List) AllowsClient(a netip.Addr, proxied bool) bool {
 	p := l.p.Load()
 	a = a.Unmap()
 	switch {
 	case p.all:
 		return true
-	case p.loopback && a.IsLoopback():
+	case p.loopback && a.IsLoopback() && !proxied:
 		return true
 	}
 	return Contains(p.nets, a)

@@ -14,20 +14,22 @@ func TestSecurityKeys(t *testing.T) {
 	e := newEnv(t)
 	admin := e.setupAdmin()
 	origin := e.ts.URL
-	// register a key in a full session
+	// register a key in a full session (with the master password again)
+	cur, _ := admin.authKey(admin.email, admin.pw)
+	start := verifyReq{CurrentAuth: cur}
 	var o createOptions
-	admin.must("POST", "/api/account/keys/start", nil, &o)
+	admin.must("POST", "/api/account/keys/start", start, &o)
 	if o.RPID != "127.0.0.1" || len(o.Algs) == 0 {
 		t.Fatalf("options %+v", o)
 	}
 	key := webauthntest.New(webauthn.AlgES256)
-	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, "https://evil.example", o.Challenge)}, nil); code != http.StatusBadRequest {
+	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, "https://evil.example", o.Challenge), CurrentAuth: cur}, nil); code != http.StatusBadRequest {
 		t.Fatalf("foreign origin registered: %d", code)
 	}
-	admin.must("POST", "/api/account/keys/start", nil, &o)
-	admin.must("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, origin, o.Challenge)}, nil)
+	admin.must("POST", "/api/account/keys/start", start, &o)
+	admin.must("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, origin, o.Challenge), CurrentAuth: cur}, nil)
 	// the challenge is used once
-	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "again", Reg: key.Register(o.RPID, origin, o.Challenge)}, nil); code != http.StatusBadRequest {
+	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "again", Reg: key.Register(o.RPID, origin, o.Challenge), CurrentAuth: cur}, nil); code != http.StatusBadRequest {
 		t.Fatalf("challenge used twice: %d", code)
 	}
 	// sign in with the master password, then the key instead of a code
