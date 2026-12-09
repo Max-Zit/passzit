@@ -4,7 +4,7 @@
 import * as pz from "./crypto.js";
 import {
   api, ApiError, t, el, icon, button, loadTexts, toast, confirmBox, copy, nextFrame,
-  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, kdfWeaker, wireLogout, tellTabs, onTabs,
+  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, kdfWeaker, wireLogout, tellTabs, onTabs, safeFileType,
 } from "./common.js";
 import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
@@ -70,30 +70,37 @@ async function start() {
 // ---- one unlock: this page and the PassZit extension of the browser share
 // the unlocked keys (only on this server's own vault page, through the
 // extension's bridge script); each side checks that the keys open this
-// account before it uses them. Locking one locks the other.
+// account before it uses them. Locking one locks the other. The extension
+// hands its keys only to a vault tab it opened itself, or after the user
+// allowed it in a PassZit window (askUser); a script on this page alone
+// gets nothing.
 
 let keysWait = null;
+let extUnlocked = false; // the extension is unlocked, but gave no keys yet
 window.addEventListener("message", (e) => {
   if (e.source !== window || e.origin !== location.origin || !e.data || e.data.type !== "pz-keys" || !keysWait) return;
   const done = keysWait;
   keysWait = null;
-  done(e.data.keys || null);
+  done(e.data);
 });
 
-async function keysFromExtension() {
+async function keysFromExtension(askUser) {
   for (let i = 0; i < 10 && !extHere; i++) await new Promise((r) => setTimeout(r, 100));
   if (!extHere) return null;
-  const k = await new Promise((resolve) => {
+  const r = await new Promise((resolve) => {
     keysWait = resolve;
-    window.postMessage({ type: "pz-keys-ask", email: root.dataset.email }, location.origin);
-    setTimeout(() => { if (keysWait === resolve) { keysWait = null; resolve(null); } }, 3000);
+    window.postMessage({ type: "pz-keys-ask", email: root.dataset.email, ask: !!askUser }, location.origin);
+    // the PassZit window waits for the user (at most two minutes)
+    setTimeout(() => { if (keysWait === resolve) { keysWait = null; resolve(null); } }, askUser ? 130000 : 3000);
   });
+  extUnlocked = !!(r && r.unlocked);
+  const k = r && r.keys;
   if (!k || !k.a || !k.p || !k.u) return null;
   try {
     const acct = await api("GET", "/api/account");
     const keys = { accountKey: pz.unb64u(k.a), privateKey: pz.unb64u(k.p), publicKey: pz.unb64u(k.u) };
-    const priv = await pz.open(keys.accountKey, acct.wrapped_private_key, pz.AAD.privateKey());
-    if (pz.b64u(priv) !== k.p || acct.public_key !== k.u) return null;
+    const own = await pz.openPrivateKey(keys.accountKey, acct);
+    if (pz.b64u(own.privateKey) !== k.p || pz.b64u(own.publicKey) !== k.u) return null;
     S.acct = acct;
     return keys;
   } catch (e) { return null; }
@@ -150,11 +157,29 @@ function showUnlock(msg, locked) {
     }
   });
   const hello = el("div", { class: "stack", hidden: true });
+  // the PassZit extension of this browser is unlocked: it gives its keys
+  // after the user allows it in its own window
+  const ext = extUnlocked ? button(t("Unlock with the PassZit extension"), { type: "button", class: "secondary", icon: "key", onclick: async () => {
+    err.hidden = true;
+    ext.disabled = true;
+    try {
+      const keys = await keysFromExtension(true);
+      if (!keys) throw new Error(t("The PassZit extension did not unlock the vault."));
+      S.keys = keys;
+      await saveKeys(keys);
+      await openVault();
+    } catch (e) {
+      err.textContent = e.message;
+      err.hidden = false;
+    } finally {
+      ext.disabled = false;
+    }
+  } }) : null;
   root.replaceChildren(el("section", { class: "panel unlock" },
     el("div", { class: "unlock-icon" }, icon("lock")),
     el("h1", { text: t("The vault is locked") }),
     el("p", { class: "muted", text: t("Enter your master password to unlock %s.", root.dataset.email) }),
-    err, hello, form));
+    err, hello, form, ext));
   document.getElementById("pz-lock").hidden = true;
   pw.focus();
   offerHello(hello, err, !msg && !locked);
@@ -173,8 +198,8 @@ async function offerHello(box, err, ask) {
     try {
       const accountKey = await unlockWithHello(keys);
       const acct = await api("GET", "/api/account");
-      const privateKey = await pz.open(accountKey, acct.wrapped_private_key, pz.AAD.privateKey());
-      S.keys = { accountKey, privateKey, publicKey: pz.unb64u(acct.public_key) };
+      const { privateKey, publicKey } = await pz.openPrivateKey(accountKey, acct);
+      S.keys = { accountKey, privateKey, publicKey };
       S.acct = acct;
       await saveKeys(S.keys);
       await openVault();
@@ -293,6 +318,8 @@ async function openVault() {
   if (await completePending(true)) { await sync(S.revision); render(); }
   // folders of earlier versions move into the vaults
   await migrateFolders();
+  // emergency contacts from before 0.9.11 get only the personal vault key
+  await import("./emergency.js").then((m) => m.resealOld(S.keys, root.dataset.email)).catch((e) => console.warn("emergency access", e));
   connectExtension();
   // requests waiting for this user (the badge), or the link of a notice
   await refreshRequests();
@@ -334,7 +361,8 @@ async function connectExtension() {
   let token = "";
   try {
     token = (await api("POST", "/api/ext/link", { device: info.device || "" })).token;
-    const done = await askExtension({ type: "pz-ext-link", token, email: root.dataset.email }, 8000);
+    // the extension may ask the user in its own window first
+    const done = await askExtension({ type: "pz-ext-link", token, email: root.dataset.email }, 130000);
     if (!done || !done.ok) {
       // the extension could not take it: the unused token is signed out again
       fetch("/api/ext/logout", { method: "POST", credentials: "omit", headers: { Authorization: "Bearer " + token } }).catch(() => {});
@@ -1479,7 +1507,7 @@ async function downloadFile(f) {
   const r = await fetch("/api/files/" + f.id, { credentials: "same-origin", cache: "no-store" });
   if (!r.ok) throw new Error(t("Something went wrong (%s).", r.status));
   const plain = await pz.openBytes(pz.unb64u(f.key), new Uint8Array(await r.arrayBuffer()), pz.AAD.file(f.id));
-  const url = URL.createObjectURL(new Blob([plain], { type: f.type || "application/octet-stream" }));
+  const url = URL.createObjectURL(new Blob([plain], { type: safeFileType(f.type) }));
   const a = el("a", { href: url, download: f.name });
   document.body.append(a);
   a.click();

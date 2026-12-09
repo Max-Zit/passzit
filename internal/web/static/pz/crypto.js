@@ -108,6 +108,16 @@ export function validKDF(k) {
   return false;
 }
 
+// kdfBelow tells whether key derivation a costs an attacker less than b:
+// Argon2id ranks above PBKDF2, then memory × passes (Argon2id) or the
+// iterations (PBKDF2). Clients use it so that nobody, the server included,
+// moves an account to weaker settings unnoticed.
+export function kdfBelow(a, b) {
+  if (!validKDF(a) || !validKDF(b)) return false;
+  if (a.alg !== b.alg) return b.alg === "argon2id";
+  return a.alg === "argon2id" ? a.m * a.t < b.m * b.t : a.t < b.t;
+}
+
 // masterKey derives the 32-byte master key from the password.
 export async function masterKey(password, salt, kdf) {
   if (!validKDF(kdf)) throw new Error("unsupported key derivation settings");
@@ -288,12 +298,28 @@ export async function newAccount(password, kdf) {
   return out;
 }
 
+// publicKeyOf computes the X25519 public key of a private key (PKCS #8).
+export async function publicKeyOf(privPKCS8) {
+  const k = await subtle.importKey("pkcs8", privPKCS8, { name: "X25519" }, true, ["deriveBits"]);
+  return unb64u((await subtle.exportKey("jwk", k)).x);
+}
+
+// openPrivateKey opens the account's private key and returns it with its
+// public key, computed from it: the public key the server sends must be
+// the same, or someone could have others seal vault keys to a key of theirs.
+export async function openPrivateKey(accountKey, acct) {
+  const privateKey = await open(accountKey, acct.wrapped_private_key, AAD.privateKey());
+  const publicKey = await publicKeyOf(privateKey);
+  if (b64u(publicKey) !== acct.public_key) throw new Error("the server sent another public key than the one of this account");
+  return { privateKey, publicKey };
+}
+
 // unlockAccount opens the account key with the wrap key; a wrong master
 // password ends in DecryptError.
 export async function unlockAccount(wrap, acct) {
   const accountKey = await open(wrap, acct.wrapped_account_key, AAD.accountKey());
-  const privateKey = await open(accountKey, acct.wrapped_private_key, AAD.privateKey());
-  return { accountKey, privateKey, publicKey: unb64u(acct.public_key) };
+  const { privateKey, publicKey } = await openPrivateKey(accountKey, acct);
+  return { accountKey, privateKey, publicKey };
 }
 
 // rewrap wraps the account key under a new master password (change of the

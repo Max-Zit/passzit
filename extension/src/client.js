@@ -16,11 +16,37 @@ export async function bg(type, data) {
 // signIn checks the master password with the server. It returns
 // { next: "2fa", pending, wrap } when a second factor is needed; otherwise
 // the extension is signed in and unlocked.
+// ---- key derivation: this browser remembers the strongest settings it
+// used for an account (server and e-mail) and refuses weaker ones, so a
+// changed or malicious server cannot get an auth key that is cheaper to
+// attack. Signing out here, or linking through the web vault, forgets it.
+
+const kdfKey = (server, email) => server + "|" + String(email || "").toLowerCase();
+
+export async function kdfCheck(server, email, kdf) {
+  const { kdfSeen } = await api.storage.local.get({ kdfSeen: {} });
+  const seen = kdfSeen[kdfKey(server, email)];
+  if (seen && pz.kdfBelow(kdf, seen)) {
+    throw new Error(t("The server asks for weaker key derivation for this account than this browser used before, so PassZit stops here. If your administrator lowered it on purpose, connect the extension with \"Connect with the web vault\" instead."));
+  }
+}
+
+export async function kdfUsed(server, email, kdf) {
+  if (!pz.validKDF(kdf)) return;
+  const { kdfSeen } = await api.storage.local.get({ kdfSeen: {} });
+  const k = kdfKey(server, email);
+  if (kdfSeen[k] && !pz.kdfBelow(kdfSeen[k], kdf)) return;
+  kdfSeen[k] = { alg: kdf.alg, m: kdf.m, t: kdf.t, p: kdf.p };
+  await api.storage.local.set({ kdfSeen });
+}
+
 export async function signIn(origin, email, password, device) {
   const pre = await call(origin, "", "POST", "/api/ext/prelogin", { email });
+  await kdfCheck(origin, email, pre.kdf);
   const { auth, wrap } = await pz.keysFromPassword(password, pz.unb64u(pre.salt), pre.kdf);
   const res = await call(origin, "", "POST", "/api/ext/login", { email, auth: pz.b64u(auth), device });
   pz.wipe(auth);
+  await kdfUsed(origin, email, pre.kdf); // the server took the auth key: the account's settings
   await saveSettings({ server: origin, email, device, token: "" });
   if (res.next === "2fa") return { next: "2fa", pending: res.token, wrap };
   await finishSignIn(origin, res.token, wrap);
@@ -44,16 +70,18 @@ export async function finishSignIn(origin, token, wrap) {
 export async function unlock(password) {
   const s = await settings();
   const acct = await call(s.server, s.token, "GET", "/api/account");
+  await kdfCheck(s.server, s.email, acct.kdf);
   const { auth, wrap } = await pz.keysFromPassword(password, pz.unb64u(acct.salt), acct.kdf);
   pz.wipe(auth);
   let keys;
   try {
     keys = await pz.unlockAccount(wrap, acct);
   } catch (e) {
-    throw new Error(t("Wrong master password."));
+    throw e instanceof pz.DecryptError ? new Error(t("Wrong master password.")) : e;
   } finally {
     pz.wipe(wrap);
   }
+  await kdfUsed(s.server, s.email, acct.kdf);
   await handOver(keys, acct);
 }
 

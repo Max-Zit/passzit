@@ -1,8 +1,8 @@
 // Test harness of the extension (test builds only): drives the real
 // background through the same calls as the popup, against a test server,
 // and reports the results to it. Run by internal/web TestExtensionInBrowser.
-import { api, saveSettings, sameServer, hostPattern, hostAllowed } from "../ext.js";
-import { bg, signIn, unlock } from "../client.js";
+import { api, settings, saveSettings, sameServer, hostPattern, hostAllowed } from "../ext.js";
+import { bg, signIn, unlock, kdfUsed } from "../client.js";
 
 const q = new URLSearchParams(location.search);
 const extra = +(q.get("extra") || 0); // sample logins of the screenshot mode
@@ -28,6 +28,24 @@ async function valuesIn(tabId) {
 
 async function attempt(name, fn) {
   try { const v = await fn(); step(name, true, v); return v; } catch (e) { step(name, false, e.message); return null; }
+}
+
+// answerAsk answers PassZit's question window (popup.html?ask=…) as the
+// user would; returns what it asked, or null when no window opened.
+async function answerAsk(kind, ok, remember) {
+  for (let i = 0; i < 50; i++) {
+    for (const w of await api.windows.getAll({ populate: true })) for (const tb of w.tabs || []) {
+      const m = /[?&]ask=([^&]+)/.exec(tb.url || "");
+      if (!m) continue;
+      const info = await bg("askInfo", { id: m[1] }).catch(() => null);
+      if (!info || info.kind !== kind) continue;
+      await bg("askAnswer", { id: m[1], ok, remember: !!remember });
+      await api.windows.remove(w.id).catch(() => {});
+      return info;
+    }
+    await sleep(100);
+  }
+  return null;
 }
 
 // mode=optional: the extension starts without host permissions, like one
@@ -97,6 +115,17 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   await signIn(server, email, pw, "Harness Chrome");
   const st = await bg("status");
   step("signed in and unlocked", st.signedIn && st.unlocked);
+  // the key derivation of the account is remembered; weaker settings from
+  // the server later are refused before anything is derived
+  const seen = (await api.storage.local.get({ kdfSeen: {} })).kdfSeen[server + "|" + email];
+  step("key derivation remembered", seen && seen.alg === "argon2id", JSON.stringify(seen));
+  await kdfUsed(server, email, { alg: "argon2id", m: 64 * 1024, t: 3, p: 4 });
+  await attempt("weaker key derivation than before refused", async () => {
+    try { await unlock(pw); } catch (e) { if (/weaker/.test(e.message)) return e.message; throw e; }
+    throw new Error("unlocked with weaker key derivation");
+  });
+  await api.storage.local.set({ kdfSeen: {} });
+  await unlock(pw);
   const all = await bg("search", { q: "" });
   step("items synced", all.items.length === 3 + extra, all.items.map((i) => i.name).join(","));
   const login = all.items.find((i) => i.name === "Test site");
@@ -140,6 +169,11 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
       try { return (await api.scripting.executeScript({ target: { tabId: vp.id }, world: "MAIN", func, args }))[0].result; } catch (e) { if (i >= 30) throw e; await sleep(200); }
     }
   };
+  const askFull = (email, user) => new Promise((res) => {
+    addEventListener("message", (e) => { if (e.data && e.data.type === "pz-keys") res({ keys: e.data.keys || null, unlocked: !!e.data.unlocked }); });
+    postMessage({ type: "pz-keys-ask", email, ask: user }, location.origin);
+    setTimeout(() => res("timeout"), user ? 15000 : 3000);
+  });
   const ask = (email) => new Promise((res) => {
     addEventListener("message", (e) => { if (e.data && e.data.type === "pz-keys") res(e.data.keys || null); });
     postMessage({ type: "pz-keys-ask", email }, location.origin);
@@ -147,9 +181,29 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   });
   const post = (msg) => { postMessage(msg, location.origin); return true; };
   await sleep(300);
-  const keys = await inPage(ask, ["alice@example.com"]);
-  step("page gets the keys of the unlocked extension", keys && keys.a && keys.p && keys.u, keys ? "keys" : keys);
+  // a script on the vault page alone gets no keys, only that the extension
+  // is unlocked (so the page can offer "Unlock with the PassZit extension")
+  const silent = await inPage(askFull, ["alice@example.com", false]);
+  step("vault page gets no keys without the user", silent && silent.keys === null && silent.unlocked === true, JSON.stringify(silent));
+  // the user refuses in PassZit's window: still nothing
+  const refused = inPage(askFull, ["alice@example.com", true]);
+  const rq = await answerAsk("vaultKeys", false);
+  const rr = await refused;
+  step("vault keys: PassZit asks in its own window", rq && rq.info && rq.info.origin === new URL(server).origin, JSON.stringify(rq));
+  step("vault keys: a no gives nothing", rr && rr.keys === null, JSON.stringify(rr));
+  // the user allows it
+  const allowed = inPage(askFull, ["alice@example.com", true]);
+  await answerAsk("vaultKeys", true);
+  const keys = ((await allowed) || {}).keys;
+  step("page gets the keys of the unlocked extension after a yes", keys && keys.a && keys.p && keys.u, keys ? "keys" : keys);
   step("no keys for another account", (await inPage(ask, ["bob@example.com"])) === null);
+  // a vault tab the popup opens gets them at once (one unlock)
+  await bg("openVault");
+  const g = (await api.storage.session.get("pzVaultTab").catch(() => ({}))).pzVaultTab;
+  const vt = g ? await api.tabs.get(g.tab).catch(() => null) : null;
+  step("the vault tab opened from the popup is let in once", !!vt, JSON.stringify(g));
+  if (vt) await api.tabs.remove(vt.id).catch(() => {});
+  await api.storage.session.remove("pzVaultTab").catch(() => {});
   await inPage(post, [{ type: "pz-lock" }]);
   let locked = false;
   for (let i = 0; i < 20 && !locked; i++) { await sleep(100); locked = !(await bg("status")).unlocked; }
@@ -197,9 +251,16 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("console: PassZit tells the console it is ready", st1 === "ready", st1);
   step("console: unknown device left to the console", (await inConsole(["ssh", "10.99.99.99"])) === "not taken");
   step("console: other tool left to the console", (await inConsole(["rdp", "10.20.30.40"])) === "not taken");
-  // last: opening it fails here (no launcher), and the page shows that
+  // last: PassZit asks in its own window first; opening it then fails here
+  // (no launcher), and the page shows that
   step("console: device with a saved login taken", (await inConsole(["ssh", "10.20.30.40"])) === "taken");
+  const oq = await answerAsk("consoleOpen", true, true);
+  step("console: PassZit asks before it opens the device", oq && oq.info && oq.info.host === "10.20.30.40" && oq.info.name === "Probe server" && oq.info.origin === new URL(consoleSite).origin, JSON.stringify(oq));
+  let remembered = false;
+  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40"); if (!remembered) await sleep(100); }
+  step("console: the yes is remembered for this device", remembered, JSON.stringify((await settings()).openAllowed));
   await api.tabs.remove(cp.id).catch(() => {});
+  await saveSettings({ openAllowed: [] });
   // locked: PassZit takes it and asks to unlock in a small window first
   await bg("lock");
   const cp2 = await openTab(consoleSite + "/console-probe");
@@ -241,9 +302,20 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   let pend = 0;
   for (let i = 0; i < 30 && !pend; i++) { await sleep(100); pend = (await bg("status")).pending; }
   step("save offered", pend === 1, pend);
-  await attempt("save the offer", () => bg("pending", { index: 0, action: "save" }).then(() => "saved"));
+  // the only login with that user name is in a shared vault: the offer
+  // names its vault, and nothing is changed there without a pick
+  const team = (await bg("search", { q: "Team signup" })).items[0];
+  const offer1 = ((await bg("page")).pending || [])[0];
+  step("update offer names the vault", offer1 && offer1.targets.length === 1 && offer1.targets[0].vault === "Team" && !offer1.targets[0].own, JSON.stringify(offer1));
+  await attempt("a shared login is not updated without a pick", async () => {
+    try { await bg("pending", { index: 0, action: "save" }); } catch (e) { return e.message; }
+    throw new Error("updated a login of a shared vault");
+  });
+  await attempt("save the offer as a new login", () => bg("pending", { index: 0, action: "new" }).then(() => "saved"));
+  const teamPw = async () => (await bg("secret", { id: team.id, field: "password" })).value;
+  step("the shared login keeps its password", (await teamPw()) === "Team-Bob-1");
   const after = await bg("search", { q: "bob@example.com" });
-  step("new login saved", after.items.length === 1, after.items.map((i) => i.name).join(","));
+  step("new login saved", after.items.length === 2, after.items.map((i) => i.name).join(","));
   // lock and unlock
   await bg("lock");
   step("locked", (await bg("search", { q: "" })).locked === true);
@@ -276,9 +348,12 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("locked: a changed password is captured", (await submit("bob@example.com", "Changed-Pass-78")) === 1);
   await unlock(pw);
   step("unlocked: the changed password is still offered", (await bg("status")).pending === 1);
+  const offer2 = ((await bg("page")).pending || [])[0];
+  step("update offer: the own vault's login first, the shared one to pick", offer2 && offer2.targets.length === 2 && offer2.targets[0].own && offer2.targets[0].vault === "My vault" && offer2.targets[1].vault === "Team", JSON.stringify(offer2));
   await attempt("save the changed password", () => bg("pending", { index: 0, action: "save" }).then(() => "saved"));
   const bobs = await bg("search", { q: "bob@example.com" });
-  step("saved as an update, not a second login", bobs.items.length === 1, bobs.items.length);
+  step("saved as an update, not a second login", bobs.items.length === 2, bobs.items.length);
+  step("the update went to the own vault, not the shared one", (await teamPw()) === "Team-Bob-1");
   step("all logins still there", (await bg("search", { q: "" })).items.length === 4 + extra);
   // cards and addresses: the identity fills the address fields, the card
   // the payment fields; nothing else is touched
@@ -320,11 +395,20 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
     setTimeout(() => res(null), 5000);
   }), [q.get("linktoken"), "bob@example.com"]);
   step("link: a token of another account is refused", linked && !linked.ok, JSON.stringify(linked));
-  const linked2 = await inPage((token, email) => new Promise((res) => {
+  const linkIn = () => inPage((token, email) => new Promise((res) => {
     addEventListener("message", (e) => { if (e.data && e.data.type === "pz-ext-linked") res(e.data); });
     postMessage({ type: "pz-ext-link", token, email }, location.origin);
-    setTimeout(() => res(null), 5000);
+    setTimeout(() => res(null), 10000);
   }), [q.get("linktoken"), "alice@example.com"]);
+  // not started in the popup: PassZit asks; a no links nothing
+  const linkNo = linkIn();
+  const lq = await answerAsk("link", false);
+  const ln = await linkNo;
+  step("link: not started in the popup, PassZit asks first", lq && lq.info && lq.info.email === "alice@example.com", JSON.stringify(lq));
+  step("link: a no links nothing", ln && !ln.ok && !(await bg("status")).signedIn, JSON.stringify(ln));
+  // "Connect with the web vault" in the popup: no further question
+  await bg("connectStart");
+  const linked2 = await linkIn();
   step("link: the extension is signed in with the token", linked2 && linked2.ok && (await bg("status")).signedIn, JSON.stringify(linked2));
   await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys }]);
   let open2 = false;
@@ -396,6 +480,8 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   });
   const gInfo = await decide("use");
   step("passkeys: PassZit offers the saved passkey", gInfo && gInfo.op === "get" && gInfo.list.length === 1, JSON.stringify(gInfo));
+  // the shared vault's login of the same site and user did not take it
+  step("passkeys: saved in a new login of the own vault, not in the shared one", gInfo && gInfo.list[0] && gInfo.list[0].name === "Passkey Probe", JSON.stringify(gInfo && gInfo.list));
   const got = await inPk(() => Promise.race([window.__pkGet, new Promise((r) => setTimeout(() => r({ error: "no answer" }), 15000))]));
   step("passkeys: the sign-in verifies with the website's public key", got && got.ok && got.same && got.origin && got.type === "webauthn.get", JSON.stringify(got));
   step("passkeys: the sign-in does not claim user verification", got && got.flags === 0x19, got && got.flags);

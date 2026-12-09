@@ -11,6 +11,8 @@ import { parse as totpParse, code as totpCode } from "./pz/totp.js";
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
   vaultKeys: new Map(),
+  vaultNames: new Map(), // id of a shared vault → its name (shown where a vault is picked)
+  vaultVersions: new Map(), // vault id → key_version of the key in vaultKeys (sent with saves)
   items: new Map(),  // id → { id, vault_id, revision, deleted_at, data }
   revision: 0,
   lockMinutes: 0,
@@ -28,6 +30,8 @@ async function persist() {
   await api.storage.session.set({ pz: {
     keys: { a: pz.b64u(S.keys.accountKey), p: pz.b64u(S.keys.privateKey), u: pz.b64u(S.keys.publicKey) },
     vaults: [...S.vaultKeys.entries()].map(([id, k]) => [id, pz.b64u(k)]),
+    names: [...S.vaultNames.entries()],
+    versions: [...S.vaultVersions.entries()],
     items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal,
   } });
 }
@@ -47,10 +51,12 @@ async function restoreOnce() {
   if (!st) return;
   S.keys = { accountKey: pz.unb64u(st.keys.a), privateKey: pz.unb64u(st.keys.p), publicKey: pz.unb64u(st.keys.u) };
   S.vaultKeys = new Map(st.vaults.map(([id, k]) => [id, pz.unb64u(k)]));
+  S.vaultNames = new Map(st.names || []);
+  S.vaultVersions = new Map(st.versions || []);
   S.revision = st.revision;
   S.lockMinutes = st.lock;
   S.clipSeconds = st.clip;
-  S.pending = st.pending || [];
+  S.pending = (st.pending || []).map((p) => (p.updates ? p : Object.assign(p, { updates: p.update ? [p.update] : [] })));
   S.personal = st.personal || "";
   S.items.clear();
   for (const it of st.items) {
@@ -79,17 +85,22 @@ async function sync(full) {
   const since = full ? 0 : S.revision;
   const d = await call(s.server, s.token, "GET", "/api/sync" + (since ? "?since=" + since : ""));
   // A full sync follows vaults gained, lost or with a new key: open all again.
-  if (d.full) { S.items.clear(); S.vaultKeys.clear(); }
+  if (d.full) { S.items.clear(); S.vaultKeys.clear(); S.vaultVersions.clear(); }
   for (const v of d.vaults) {
     if (v.kind === "personal") S.personal = v.id;
-    if (S.vaultKeys.has(v.id)) continue;
-    try {
-      const k = v.kind === "personal"
-        ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
-        : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
-      S.vaultKeys.set(v.id, k);
-      if (v.kind === "personal") S.personal = v.id;
-    } catch (e) { /* not ours to open */ }
+    if (!S.vaultKeys.has(v.id)) {
+      try {
+        const k = v.kind === "personal"
+          ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
+          : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
+        S.vaultKeys.set(v.id, k);
+      } catch (e) { /* not ours to open */ }
+    }
+    if (Number.isInteger(v.key_version)) S.vaultVersions.set(v.id, v.key_version);
+    const k = S.vaultKeys.get(v.id);
+    if (v.kind === "shared" && k && v.data) {
+      try { S.vaultNames.set(v.id, pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id)))); } catch (e) { S.vaultNames.set(v.id, "?"); }
+    }
   }
   for (const id of d.removed) S.items.delete(id);
   for (const it of d.items) S.items.set(it.id, await decryptItem({ id: it.id, vault_id: it.vault_id, revision: it.revision, deleted_at: it.deleted_at, raw: it.data }));
@@ -124,14 +135,43 @@ function personalVault() {
   return S.personal;
 }
 
-async function saveItem(item, data) {
+// vaultName names the vault of an item where the user picks between vaults
+// (a shared vault's manager can put anything into it).
+function vaultName(id) {
+  return id === S.personal ? t("My vault") : S.vaultNames.get(id) || t("Shared vault");
+}
+
+let noKeyVersion = false; // the server (before 0.9.11) takes no key_version
+
+// saveItem seals an item with its vault's key and names that key's version:
+// a vault whose key was rotated meanwhile answers 409 stale_key, then the
+// vault is synced again (new key) and the item sealed once more.
+async function saveItem(item, data, again) {
   const s = await server();
   const vaultID = item.vault_id || personalVault();
   const key = S.vaultKeys.get(vaultID);
   if (!key) throw new Error(t("This vault cannot be opened."));
   const id = item.id || pz.uuid();
   const raw = await pz.sealJSON(key, data, pz.AAD.item(vaultID, id));
-  const res = await call(s.server, s.token, "PUT", "/api/items/" + id, { vault_id: vaultID, data: raw, revision: item.revision || 0 });
+  const body = { vault_id: vaultID, data: raw, revision: item.revision || 0 };
+  if (S.vaultVersions.has(vaultID) && !noKeyVersion) body.key_version = S.vaultVersions.get(vaultID);
+  let res;
+  try {
+    res = await call(s.server, s.token, "PUT", "/api/items/" + id, body);
+  } catch (e) {
+    // a server before 0.9.11 refuses the unknown field: saved without it
+    if (e.status === 400 && e.code === "bad_request" && "key_version" in body) {
+      noKeyVersion = true;
+      delete body.key_version;
+      res = await call(s.server, s.token, "PUT", "/api/items/" + id, body);
+    } else {
+      if (again || e.status !== 409 || e.code !== "stale_key") throw e;
+      await sync(true);
+      const cur = item.id ? S.items.get(item.id) : null;
+      if (item.id && !cur) throw new Error(t("Not found."));
+      return saveItem(cur ? Object.assign({}, item, { vault_id: cur.vault_id, revision: cur.revision }) : Object.assign({}, item, { vault_id: vaultID }), data, true);
+    }
+  }
   S.items.set(id, { id, vault_id: vaultID, revision: res.revision, deleted_at: null, raw, data });
   S.revision = Math.max(S.revision, res.revision);
   await persist();
@@ -150,6 +190,8 @@ async function lock() {
   S.keys = null;
   S.personal = "";
   S.vaultKeys.clear();
+  S.vaultNames.clear();
+  S.vaultVersions.clear();
   S.items.clear();
   S.revision = 0;
   await api.alarms.clear("pz-lock");
@@ -236,8 +278,9 @@ async function connectItem(id, via) {
   if (!res || !res.ok) throw new Error((res && res.error) || t("The connection could not be opened."));
   reportUse(id, "connect", via);
   if (res.copy === "password" || res.copy === "passphrase") {
-    api.alarms.create("pz-clip", { delayInMinutes: Math.max(S.clipSeconds, 30) / 60 });
-    return { copy: res.copy, value: res.copy === "password" ? msg.password : msg.passphrase, clip: S.clipSeconds };
+    const value = res.copy === "password" ? msg.password : msg.passphrase;
+    await copied(value);
+    return { copy: res.copy, value, clip: S.clipSeconds };
   }
   return { ok: true };
 }
@@ -557,16 +600,22 @@ async function fillForm(id, tabId) {
 // the background page itself on Firefox): clearing after a copied
 // password, and the password of a connection opened from a MaxZit console
 
-async function writeClipboard(text) {
+// onlyIf (when clearing): the SHA-256 of the value PassZit put there; the
+// clipboard is left alone when it can be read and holds something else.
+async function writeClipboard(text, onlyIf) {
   if (api.offscreen) {
     try {
       const has = await api.offscreen.hasDocument();
       if (!has) await api.offscreen.createDocument({ url: "offscreen.html", reasons: ["CLIPBOARD"], justification: text ? "Copy the password of a connection" : "Clear a copied password" });
-      await api.runtime.sendMessage(text ? { type: "offscreen-copy", text } : { type: "offscreen-clear" });
+      await api.runtime.sendMessage(text ? { type: "offscreen-copy", text } : { type: "offscreen-clear", onlyIf: onlyIf || "" });
       await api.offscreen.closeDocument();
       return true;
     } catch (e) { return false; }
   } else if (typeof document !== "undefined") {
+    if (!text && onlyIf) {
+      const now = readClipboardHere();
+      if (now !== null && (await clipHash(now)) !== onlyIf) return true;
+    }
     const h = (e) => { e.clipboardData.setData("text/plain", text); e.preventDefault(); };
     document.addEventListener("copy", h);
     const ok = document.execCommand("copy");
@@ -576,7 +625,35 @@ async function writeClipboard(text) {
   return false;
 }
 
-function clearClipboard() { return writeClipboard(""); }
+// readClipboardHere reads the clipboard in a page of the extension, or
+// null where the browser does not allow it (without the clipboardRead
+// permission, which PassZit does not ask for).
+function readClipboardHere() {
+  try {
+    const ta = document.createElement("textarea");
+    document.body.append(ta);
+    ta.focus();
+    const ok = document.execCommand("paste");
+    const v = ta.value;
+    ta.remove();
+    return ok ? v : null;
+  } catch (e) { return null; }
+}
+
+async function clipHash(s) { return pz.hex(new Uint8Array(await crypto.subtle.digest("SHA-256", pz.utf8(s)))); }
+
+// copied remembers what PassZit put on the clipboard (its hash) for the
+// timed clear.
+async function copied(value) {
+  await api.storage.session.set({ pzClip: await clipHash(value || "") }).catch(() => {});
+  api.alarms.create("pz-clip", { delayInMinutes: Math.max(S.clipSeconds, 30) / 60 });
+}
+
+async function clearClipboard() {
+  const { pzClip } = await api.storage.session.get("pzClip").catch(() => ({}));
+  await api.storage.session.remove("pzClip").catch(() => {});
+  return writeClipboard("", pzClip || "");
+}
 
 // ---- save offers (only with the optional permission for all sites)
 
@@ -790,7 +867,51 @@ api.windows.onRemoved.addListener((wid) => {
   for (const [id, req] of pkPending) {
     if (req.window === wid) { pkPending.delete(id); req.resolve({ ok: false }); }
   }
+  for (const [id, a] of asks) {
+    if (a.window === wid) { asks.delete(id); a.resolve({ ok: false }); }
+  }
 });
+
+// ---- questions only the user answers, in PassZit's own window (a page
+// cannot see or press its buttons): the keys for a vault page, linking
+// this extension to an account, "Open with" of a console. One open
+// question of a kind per tab; unanswered after two minutes: no.
+const asks = new Map(); // id → { kind, info, tab, resolve, window }
+
+async function askUser(kind, info, tab) {
+  for (const a of asks.values()) if (a.kind === kind && a.tab === tab) return { ok: false };
+  const id = pz.b64u(pz.random(12));
+  const answer = new Promise((resolve) => {
+    asks.set(id, { kind, info, tab, resolve });
+    setTimeout(() => { const a = asks.get(id); if (a) { asks.delete(id); a.resolve({ ok: false }); } }, 2 * 60 * 1000);
+  });
+  const w = await api.windows.create({ url: api.runtime.getURL("popup.html?ask=" + id), type: "popup", width: 400, height: 520 }).catch(() => null);
+  const a = asks.get(id);
+  if (a && !w) { asks.delete(id); a.resolve({ ok: false }); } else if (a) a.window = w.id;
+  return answer;
+}
+
+// grants: a vault tab the popup opened gets the keys once (within a
+// minute); "Connect with the web vault" started in the popup lets the
+// vault page link the extension once (within 15 minutes). Kept in
+// storage.session: the service worker may stop in between.
+async function grant(name, value) { await api.storage.session.set({ [name]: Object.assign({ at: Date.now() }, value) }).catch(() => {}); }
+async function takeGrant(name, maxAge, check) {
+  const st = await api.storage.session.get(name).catch(() => ({}));
+  const g = st && st[name];
+  if (!g || Date.now() - g.at > maxAge || (check && !check(g))) return false;
+  await api.storage.session.remove(name).catch(() => {});
+  return true;
+}
+
+// kdfForget drops what this browser remembers of an account's key
+// derivation (client.js): after the user signed out here or linked the
+// extension again through the web vault.
+async function kdfForget(server, email) {
+  const { kdfSeen } = await api.storage.local.get({ kdfSeen: {} });
+  delete kdfSeen[server + "|" + String(email || "").toLowerCase()];
+  await api.storage.local.set({ kdfSeen });
+}
 
 const OPEN_TOOLS = ["rdp", "ssh", "winscp", "winbox", "vnc", "telnet", "custom"];
 
@@ -828,19 +949,28 @@ async function syncCapture() {
 }
 
 // savedAs compares a captured login with the vault: true when it is saved
-// already with this password, the id of the login to update when only the
-// password differs, else "". Only a login of this very host is offered for
-// an update (another host of the same site must not change it).
+// already with this password, else the ids of the logins that could take
+// the new password (only the password differs), those of the own vault
+// first: a login in a shared vault is changed only when the user picks it
+// (its manager may have put it there). Only a login of this very host is
+// offered for an update (another host of the same site must not change it).
 function savedAs(url, username, password) {
-  let update = "";
+  const ids = [];
   for (const m of matchesFor(url)) {
     if (m.match !== "host") continue;
     const it = S.items.get(m.id);
     if ((it.data.login.username || "") !== username) continue;
     if (it.data.login.password === password) return true;
-    update = it.id;
+    ids.push(it);
   }
-  return update;
+  return ids.sort((a, b) => (b.vault_id === S.personal) - (a.vault_id === S.personal) ||
+    vaultName(a.vault_id).localeCompare(vaultName(b.vault_id), undefined, { sensitivity: "base" })).map((it) => it.id);
+}
+
+// updateTargets are the logins a save offer can update, for the popup.
+function updateTargets(p) {
+  return (p.updates || []).map((id) => S.items.get(id)).filter((it) => it && it.data && it.data.login)
+    .map((it) => ({ id: it.id, name: it.data.name || "", vault: vaultName(it.vault_id), own: it.vault_id === S.personal }));
 }
 
 // recheckPending looks again at the save offers once the vault is open or
@@ -852,7 +982,8 @@ function recheckPending() {
   S.pending = livePending().filter((p) => {
     const known = savedAs(p.url, p.username, p.password);
     if (known === true) return false;
-    p.update = known;
+    p.updates = known;
+    delete p.update; // the one id of 0.9.5 and before
     return true;
   });
 }
@@ -864,14 +995,14 @@ async function capture(msg, sender) {
   const page = parse(pageURL);
   if (!page) return;
   const username = String(msg.username || "").slice(0, 500);
-  let update = "";
+  let updates = [];
   if (S.keys) {
     const known = savedAs(pageURL, username, msg.password);
     if (known === true) return; // already saved
-    update = known;
+    updates = known;
   }
   S.pending = livePending().filter((p) => !(p.site === page.site && p.username === username)).slice(-4);
-  S.pending.push({ id: pz.b64u(pz.random(9)), url: page.origin, site: page.site, host: page.hostname, username, password: msg.password, update, at: Date.now() });
+  S.pending.push({ id: pz.b64u(pz.random(9)), url: page.origin, site: page.site, host: page.hostname, username, password: msg.password, updates, at: Date.now() });
   if (S.keys) await persist();
   await badge();
 }
@@ -927,16 +1058,27 @@ async function historyCount(s) {
   try { return Math.max(1, Math.min(100, (await call(s.server, s.token, "GET", "/api/account")).history_count || 10)); } catch (e) { return 10; }
 }
 
-async function savePending(index, action, id) {
+// savePending acts on a save offer: "update" (or "save" of an offer that
+// is an update) changes the login target — one of the offer's logins; with
+// none given, the first one of the own vault —, "new" saves a new login in
+// the own vault, "dismiss" drops the offer.
+async function savePending(index, action, id, target) {
   livePending();
   const at = id ? S.pending.findIndex((x) => x.id === id) : index;
   const p = S.pending[at];
   if (!p) throw new Error(t("This offer is no longer open."));
-  S.pending.splice(at, 1);
+  let it = null;
   if (action === "save" || action === "update") {
+    const ids = (p.updates || []).filter((x) => S.items.get(x));
+    const pick = target ? ids.find((x) => x === target) : ids.find((x) => S.items.get(x).vault_id === S.personal);
+    if (target && !pick) throw new Error(t("Not found."));
+    if (!pick && ids.length) throw new Error(t("Choose the login to update."));
+    it = pick ? S.items.get(pick) : null;
+  }
+  S.pending.splice(at, 1);
+  if (action === "save" || action === "update" || action === "new") {
     const now = new Date().toISOString();
-    if (p.update && S.items.get(p.update)) {
-      const it = S.items.get(p.update);
+    if (it) {
       const d = JSON.parse(JSON.stringify(it.data));
       const s = await settings();
       const keep = await historyCount(s);
@@ -978,11 +1120,41 @@ const handlers = {
   },
   async lock() { await lock(); return { ok: true }; },
   async logout() {
+    const cur = await settings();
     try {
       const s = await server();
       await call(s.server, s.token, "POST", "/api/ext/logout");
     } catch (e) { /* signed out anyway */ }
     await signedOut();
+    // the user signed out here: the next sign-in takes the account's key
+    // derivation as it is then
+    await kdfForget(cur.server, cur.email).catch(() => {});
+    return { ok: true };
+  },
+  // the popup opens the web vault: that tab gets the unlocked keys (one
+  // unlock), other vault tabs only after a yes in PassZit's window
+  async openVault() {
+    const s = await settings();
+    if (!s.server) return { ok: false };
+    const tab = await api.tabs.create({ url: s.server + "/vault" });
+    if (S.keys && tab) await grant("pzVaultTab", { tab: tab.id });
+    return { ok: true };
+  },
+  // "Connect with the web vault" in the popup: the vault page may link this
+  // extension once, without another question
+  async connectStart() { await grant("pzLinkStart", {}); return { ok: true }; },
+  // PassZit's question window: what it asks, and the answer
+  async askInfo(msg) {
+    const a = asks.get(String(msg.id || ""));
+    if (!a) throw new Error(t("This request is no longer open."));
+    return { kind: a.kind, info: a.info, unlocked: !!S.keys };
+  },
+  async askAnswer(msg) {
+    const id = String(msg.id || "");
+    const a = asks.get(id);
+    if (!a) throw new Error(t("This request is no longer open."));
+    asks.delete(id);
+    a.resolve({ ok: msg.ok === true, remember: msg.remember === true });
     return { ok: true };
   },
   async page() {
@@ -1001,7 +1173,10 @@ const handlers = {
     return { url, console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
       forms: p && consoleSecure(new URL(p.origin)) ? formItems() : [],
       device, deviceMatches: device ? devicesFor(device) : [], helper: await helperAllowed(),
-      pending: livePending().map((x, i) => ({ i, id: x.id || "", host: x.host, username: x.username, update: !!x.update })) };
+      pending: livePending().map((x, i) => {
+        const targets = updateTargets(x);
+        return { i, id: x.id || "", host: x.host, username: x.username, update: targets.length > 0, targets };
+      }) };
   },
   async connect(msg) { return await connectItem(msg.id); },
   // the popup allows the console of the current tab (after the browser's
@@ -1049,7 +1224,7 @@ const handlers = {
       v = (await totpCode(cfg)).value;
     }
     if (msg.field === "password" || msg.field === "totp") {
-      api.alarms.create("pz-clip", { delayInMinutes: Math.max(S.clipSeconds, 30) / 60 });
+      await copied(v || "");
       reportUse(it.id, "copy");
     }
     return { value: v || "", clip: S.clipSeconds };
@@ -1077,7 +1252,7 @@ const handlers = {
       login: { username: label.trim(), password: "", urls: [page.origin], totp: msg.uri } });
     return { ok: true };
   },
-  async pending(msg) { await savePending(msg.index, msg.action, msg.id ? String(msg.id) : ""); return { ok: true }; },
+  async pending(msg) { await savePending(msg.index, msg.action, msg.id ? String(msg.id) : "", msg.target ? String(msg.target) : ""); return { ok: true }; },
   // the unlock window of a console's "Open with": what waits, and running it
   // once the user unlocked there
   async openPendingInfo() {
@@ -1097,11 +1272,18 @@ const handlers = {
     return { ok: true };
   },
   // one unlock: the vault page of the own server asks for the keys, gives
-  // its keys after the user unlocked it, or locks both
+  // its keys after the user unlocked it, or locks both. The keys go only to
+  // a vault tab the popup opened, or after the user said yes in PassZit's
+  // window (ask: the page's "Unlock with the PassZit extension") — any
+  // script on the page could ask.
   async pageKeys(msg, sender) {
     await ownPage(sender, "/vault");
     const s = await settings();
     if (!S.keys || !s.email || s.email.toLowerCase() !== String(msg.email || "").toLowerCase()) return { keys: null };
+    const tab = sender.tab.id;
+    let ok = await takeGrant("pzVaultTab", 60 * 1000, (g) => g.tab === tab);
+    if (!ok && msg.ask === true) ok = (await askUser("vaultKeys", { origin: senderPage(sender).origin, email: s.email }, tab)).ok;
+    if (!ok || !S.keys) return { keys: null, unlocked: !!S.keys };
     armLock();
     return { keys: { a: pz.b64u(S.keys.accountKey), p: pz.b64u(S.keys.privateKey), u: pz.b64u(S.keys.publicKey) } };
   },
@@ -1119,8 +1301,17 @@ const handlers = {
     if (!/^pzd_[A-Za-z0-9_-]{20,200}$/.test(token)) throw new Error("invalid token");
     const acct = await call(s.server, token, "GET", "/api/account");
     if (String(acct.email || "").toLowerCase() !== String(msg.email || "").toLowerCase()) throw new Error("not this account");
+    // without "Connect with the web vault" started in the popup, or over a
+    // signed-in extension, the user confirms in PassZit's window (a script
+    // on the page could link the extension to another account)
+    const started = !s.token && await takeGrant("pzLinkStart", 15 * 60 * 1000);
+    if (!started) {
+      const r = await askUser("link", { origin: senderPage(sender).origin, email: acct.email, current: s.token ? s.email : "" }, sender.tab.id);
+      if (!r.ok) throw new Error(t("Not connected: this was not confirmed in the PassZit window."));
+    }
     if (s.token && s.token !== token) await call(s.server, s.token, "POST", "/api/ext/logout").catch(() => {});
     await lock();
+    await kdfForget(s.server, acct.email).catch(() => {});
     await saveSettings({ token, email: acct.email, device: deviceName() });
     await syncPairScript().catch(() => {});
     return { email: acct.email };
@@ -1132,8 +1323,9 @@ const handlers = {
     const k = msg.keys || {};
     const acct = await call(s.server, s.token, "GET", "/api/account");
     const accountKey = pz.unb64u(String(k.a || ""));
-    const priv = await pz.open(accountKey, acct.wrapped_private_key, pz.AAD.privateKey());
-    if (pz.b64u(priv) !== k.p || acct.public_key !== k.u) throw new Error("not this account");
+    // the public key is computed from the private key, not taken from the server
+    const own = await pz.openPrivateKey(accountKey, acct);
+    if (pz.b64u(own.privateKey) !== k.p || pz.b64u(own.publicKey) !== k.u) throw new Error("not this account");
     return await handlers.unlocked({ keys: { a: k.a, p: k.p, u: k.u }, lock: acct.lock_minutes, clip: acct.clipboard_seconds });
   },
   async pageLock(msg, sender) {
@@ -1236,11 +1428,13 @@ const handlers = {
     try {
       if (req.op === "create") {
         const made = await newPasskey({ rpId: req.rpId, origin: req.origin, challenge: req.opts.challenge, user: req.opts.user });
-        // a login of the same site and user takes the passkey; else a new item
+        // a login of the same site and user in the own vault takes the
+        // passkey; else a new item there. Never a login of a shared vault:
+        // its manager could have put one there to receive the private key.
         let item = null;
         for (const it of S.items.values()) {
           const d = it.data;
-          if (!d || it.deleted_at || d.type !== "login" || !d.login || d.passkey) continue;
+          if (!d || it.deleted_at || it.vault_id !== S.personal || d.type !== "login" || !d.login || d.passkey) continue;
           if (made.stored.userName && d.login.username === made.stored.userName && (d.login.urls || []).some((u) => match(u, req.origin) === "host")) { item = it; break; }
         }
         const data = item ? Object.assign({}, item.data, { passkey: made.stored })
@@ -1275,7 +1469,22 @@ const handlers = {
     }
     const it = consoleLogin(req);
     if (!it) return { taken: false };
-    consoleConnect(it.id, sender.tab ? sender.tab.id : 0);
+    const tab = sender.tab ? sender.tab.id : 0;
+    // a device of this console opens with a saved login only after a yes
+    // in PassZit's window (or one remembered for this device)
+    const key = page.origin + " " + req.tool + " " + req.host.toLowerCase();
+    if (s.openAllowed.includes(key)) { consoleConnect(it.id, tab); return { taken: true }; }
+    const device = String(msg.device || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100);
+    askUser("consoleOpen", { origin: page.origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
+      user: (it.data.login && it.data.login.username) || it.data.connect.user || "" }, tab).then(async (r) => {
+      if (!r.ok || !S.keys) return;
+      if (r.remember) {
+        const cur = await settings();
+        if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
+      }
+      const again = consoleLogin(req);
+      if (again) consoleConnect(again.id, tab);
+    }).catch(() => {});
     return { taken: true };
   },
 };

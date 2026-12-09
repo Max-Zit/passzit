@@ -143,6 +143,56 @@ func TestEmergencyAccess(t *testing.T) {
 	if p, err := vaultcrypto.Open(vk, v.Items[0].Data, vaultcrypto.AADItem(v.VaultID, v.Items[0].ID)); err != nil || !strings.Contains(string(p), "in-case-of-emergency") {
 		t.Fatalf("item: %v", err)
 	}
+	if v.KeyKind != store.EmergencyKeyAccount {
+		t.Fatalf("a grant without key_kind is %q, want account", v.KeyKind)
+	}
+	// 0.9.11: the grantor's browser seals only the personal vault key; the
+	// list tells it which grants still hold the account key, and gives it
+	// the wrapped personal vault key for that
+	admin.login()
+	var mine struct {
+		Contacts []store.Emergency `json:"contacts"`
+		Vault    struct {
+			ID         string `json:"id"`
+			WrappedKey string `json:"wrapped_key"`
+		} `json:"vault"`
+	}
+	admin.must("GET", "/api/emergency", nil, &mine)
+	if len(mine.Contacts) != 1 || mine.Contacts[0].KeyKind != store.EmergencyKeyAccount || mine.Vault.ID != pv {
+		t.Fatalf("grantor's list %+v", mine)
+	}
+	pvk, err := vaultcrypto.Open(admin.keys.account, mine.Vault.WrappedKey, vaultcrypto.AADVaultKey(pv))
+	if err != nil {
+		t.Fatal("personal vault key from the list:", err)
+	}
+	aad2 := "passzit/emergency/v2|admin@example.com|bob@example.com|" + pv
+	resealed, _ := vaultcrypto.SealTo(bobPub, pvk, aad2)
+	if code, _ := bob.do("PUT", fmt.Sprintf("/api/emergency/%d/key", id), resealEmergencyReq{SealedKey: resealed}, nil); code != http.StatusNotFound {
+		t.Fatalf("the grantee sealed the key himself: %d", code)
+	}
+	admin.must("PUT", fmt.Sprintf("/api/emergency/%d/key", id), resealEmergencyReq{SealedKey: resealed}, nil)
+	if code, _ := admin.do("PUT", fmt.Sprintf("/api/emergency/%d/key", id), resealEmergencyReq{SealedKey: sealed}, nil); code != http.StatusNotFound {
+		t.Fatalf("a resealed grant took the account key again: %d", code)
+	}
+	bob.must("GET", fmt.Sprintf("/api/emergency/%d/vault", id), nil, &v)
+	if v.KeyKind != store.EmergencyKeyVault {
+		t.Fatalf("after the reseal the grant is %q", v.KeyKind)
+	}
+	if got, err := vaultcrypto.OpenSealed(bob.keys.private, v.SealedKey, aad2); err != nil || !bytes.Equal(got, pvk) {
+		t.Fatalf("the contact now gets the personal vault key only: %v", err)
+	}
+	// a new contact sealed the new way
+	e.inviteUser(admin, "dave@example.com", "Dave-Master-Password-4")
+	daveID, davePub := admin.directoryKey("dave@example.com")
+	ds, _ := vaultcrypto.SealTo(davePub, pvk, "passzit/emergency/v2|admin@example.com|dave@example.com|"+pv)
+	if code, _ := admin.do("POST", "/api/emergency", addEmergencyReq{GranteeID: daveID, SealedKey: ds, WaitDays: 1, KeyKind: "other"}, nil); code == http.StatusOK {
+		t.Fatal("an unknown key kind was taken")
+	}
+	admin.must("POST", "/api/emergency", addEmergencyReq{GranteeID: daveID, SealedKey: ds, WaitDays: 1, KeyKind: store.EmergencyKeyVault}, nil)
+	admin.must("GET", "/api/emergency", nil, &mine)
+	if len(mine.Contacts) != 2 || mine.Contacts[1].KeyKind != store.EmergencyKeyVault {
+		t.Fatalf("new contact %+v", mine.Contacts)
+	}
 	// strangers get nothing; removal ends it
 	admin.login()
 	carol := e.inviteUser(admin, "carol@example.com", "Carol-Master-Password-3")

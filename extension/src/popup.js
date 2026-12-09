@@ -75,6 +75,7 @@ async function start() {
   menuBtn.onclick = () => showMenu(st);
   lockBtn.hidden = !st.unlocked;
   menuBtn.hidden = !st.signedIn;
+  if (askRequest) return showAsk(askRequest);
   if (!st.signedIn) return showSignIn(st);
   if (!st.unlocked) return showUnlock(st);
   if (passkeyRequest) return showPasskey(passkeyRequest);
@@ -86,6 +87,48 @@ async function start() {
 
 const openRequest = new URLSearchParams(location.search).get("unlock") === "open";
 const passkeyRequest = new URLSearchParams(location.search).get("passkey") || "";
+const askRequest = new URLSearchParams(location.search).get("ask") || "";
+
+// showAsk: a page asks for something only the user may allow (the
+// background's askUser); the page cannot see or press these buttons.
+async function showAsk(id) {
+  const err = errBox();
+  let q;
+  try { q = await bg("askInfo", { id }); } catch (e) { app.replaceChildren(el("div", { class: "err", text: e.message })); return; }
+  const answer = async (ok, remember) => {
+    try { await bg("askAnswer", { id, ok, remember }); window.close(); } catch (e) { showErr(err, e); }
+  };
+  const i = q.info || {};
+  const no = el("button", { type: "button", class: "ghost", onclick: () => answer(false) }, t("Cancel"));
+  if (q.kind === "vaultKeys") {
+    app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Unlock the web vault") }), err,
+      el("p", { class: "small", text: t("The web vault asks to be unlocked with the keys of this unlocked extension (%s).", i.email) }),
+      el("code", { class: "cmd", text: i.origin }),
+      el("p", { class: "small muted", text: t("Allow it only if you clicked \"Unlock with the PassZit extension\" in that tab just now.") }),
+      el("button", { type: "button", class: "primary", onclick: () => answer(true) }, icon("lock"), t("Unlock the web vault")), no));
+    return;
+  }
+  if (q.kind === "link") {
+    app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Connect the extension") }), err,
+      el("p", { class: "small", text: i.current
+        ? t("The web vault asks to connect this extension with %s. It is connected with %s now; that ends.", i.email, i.current)
+        : t("The web vault asks to connect this extension with %s.", i.email) }),
+      el("code", { class: "cmd", text: i.origin }),
+      el("p", { class: "small muted", text: t("Allow it only if you started this yourself. Logins saved from now on go to that account.") }),
+      el("button", { type: "button", class: "primary", onclick: () => answer(true) }, t("Connect")), no));
+    return;
+  }
+  if (q.kind === "consoleOpen") {
+    const dev = i.device && i.device !== i.host ? i.device + " (" + i.host + ")" : i.host;
+    const remember = el("input", { type: "checkbox" });
+    app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Open a connection") }), err,
+      el("p", { class: "small", text: t("The MaxZit console %s wants to open %s with %s, with the saved login %s.", i.origin, dev, TOOLS[i.tool] || i.tool, (i.name || "?") + (i.user ? " (" + i.user + ")" : "")) }),
+      el("label", { class: "check" }, remember, t("Do not ask again for this device on this console")),
+      el("button", { type: "button", class: "primary", onclick: () => answer(true, remember.checked) }, icon("terminal"), t("Open")), no));
+    return;
+  }
+  app.replaceChildren(el("div", { class: "err", text: t("This request is no longer open.") }));
+}
 
 // showPasskey: a website asks for a passkey; the user decides here (the
 // page cannot see or press these buttons).
@@ -138,6 +181,7 @@ function showSignIn(st) {
     if (!granted) { showErr(err, t("Without this permission the extension cannot reach your server.")); return; }
     await saveSettings({ server: origin, token: "" });
     await bg("settingsChanged");
+    await bg("connectStart"); // the vault page may link this extension now, without another question
     await api.tabs.create({ url: origin + "/vault?connect=extension" });
     window.close();
   } }, t("Connect with the web vault"));
@@ -405,12 +449,31 @@ async function copySecret(id, field) {
   } catch (e) { toast(e.message); }
 }
 
+// offer: a captured login to save, or a new password for a saved login.
+// The vault of each login is named; with logins in several vaults (or a
+// shared one only) the user picks which one changes.
 function offer(o) {
-  const btns = el("div", { class: "btns" },
-    el("button", { type: "button", class: "primary", onclick: async () => { await bg("pending", { index: o.i, id: o.id, action: o.update ? "update" : "save" }); toast(t("Saved.")); showMain(); } }, o.update ? t("Update") : t("Save")),
-    el("button", { type: "button", class: "secondary", onclick: async () => { await bg("pending", { index: o.i, id: o.id, action: "dismiss" }); showMain(); } }, t("Not now")));
-  return el("div", { class: "offer" }, el("b", { text: o.update ? t("Update the password for %s?", o.host) : t("Save the login for %s?", o.host) }),
-    el("div", { class: "small muted", text: o.username || t("(no user name)") }), btns);
+  const err = errBox();
+  const act = async (action, target) => {
+    try { await bg("pending", { index: o.i, id: o.id, action, target: target || "" }); if (action !== "dismiss") toast(t("Saved.")); showMain(); } catch (e) { showErr(err, e); }
+  };
+  const targets = o.targets || [];
+  const dismiss = el("button", { type: "button", class: "secondary", onclick: () => act("dismiss") }, t("Not now"));
+  const who = el("div", { class: "small muted", text: o.username || t("(no user name)") });
+  if (!targets.length) {
+    return el("div", { class: "offer" }, el("b", { text: t("Save the login for %s?", o.host) }), who, err,
+      el("div", { class: "btns" }, el("button", { type: "button", class: "primary", onclick: () => act("save") }, t("Save")), dismiss));
+  }
+  const pick = targets.length > 1 || !targets[0].own;
+  const rows = targets.map((x) => el("div", { class: "small" }, t("%s in %s", x.name || o.host, x.vault)));
+  if (!pick) {
+    return el("div", { class: "offer" }, el("b", { text: t("Update the password for %s?", o.host) }), who, ...rows, err,
+      el("div", { class: "btns" }, el("button", { type: "button", class: "primary", onclick: () => act("update", targets[0].id) }, t("Update")), dismiss));
+  }
+  return el("div", { class: "offer" }, el("b", { text: t("Update the password for %s?", o.host) }), who, err,
+    el("p", { class: "small", text: t("Choose the login to update:") }),
+    ...targets.map((x) => el("button", { type: "button", class: "secondary", style: "width:100%;margin-bottom:4px", onclick: () => act("update", x.id) }, t("%s in %s", x.name || o.host, x.vault))),
+    el("div", { class: "btns" }, el("button", { type: "button", class: "secondary", onclick: () => act("new") }, t("Save as a new login")), dismiss));
 }
 
 function searchPane() {
@@ -458,9 +521,10 @@ function generator() {
   return box;
 }
 
+// openVault: the background opens the tab, which then gets the unlocked
+// keys (one unlock); a vault tab opened otherwise asks first.
 async function openVault() {
-  const s = await settings();
-  if (s.server) api.tabs.create({ url: s.server + "/vault" });
+  await bg("openVault").catch(() => {});
 }
 
 async function showMenu(st) {
@@ -533,7 +597,8 @@ async function showMenu(st) {
     const cur = (await settings()).consoles;
     consoles.replaceChildren(...cur.map((o) => el("div", { class: "row console" }, el("code", { text: o }),
       el("button", { type: "button", class: "ghost", title: t("Remove"), "aria-label": t("Remove"), onclick: async () => {
-        await saveSettings({ consoles: (await settings()).consoles.filter((x) => x !== o) });
+        const cur2 = await settings();
+        await saveSettings({ consoles: cur2.consoles.filter((x) => x !== o), openAllowed: cur2.openAllowed.filter((x) => !x.startsWith(o + " ")) });
         await bg("settingsChanged");
         showConsoles();
       } }, "×"))));
