@@ -88,7 +88,7 @@ func (s *Server) apiExtLogin(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
-		s.guard.success(ip, u.Email)
+		s.guard.success(u.Email)
 		_ = s.store.MarkLogin(r.Context(), u.ID)
 		s.auditAs(r, u.Email, "login", "user:"+u.Email, "extension %q signed in (master password only, test mode)", device)
 		writeJSON(w, http.StatusOK, extLoginResp{Next: "done", Token: tok})
@@ -142,7 +142,7 @@ func (s *Server) apiExtLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.MarkLogin(r.Context(), u.ID)
-	s.guard.success(ip, u.Email)
+	s.guard.success(u.Email)
 	s.auditAs(r, u.Email, "login", "user:"+u.Email, "extension %q signed in (%s)", x.Device, how)
 	writeJSON(w, http.StatusOK, extLoginResp{Next: "done", Token: tok})
 }

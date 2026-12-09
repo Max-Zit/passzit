@@ -15,6 +15,8 @@
   <h2>{{.T "Sign-in"}}</h2>
   <dl class="facts">
     <dt>{{.T "Two-factor"}}</dt><dd>{{if .Data.U.TOTPEnabled}}<span class="badge ok"><i></i>{{.T "On"}}</span>{{else}}<span class="badge warn">{{.T "At next sign-in"}}</span>{{end}}</dd>
+    <dt>{{.T "Security keys"}}</dt><dd>{{.Data.Keys}}</dd>
+    <dt>{{.T "Single sign-on"}}</dt><dd>{{if .Data.U.SSOLinked}}<span class="badge ok"><i></i>{{.T "Linked to an account of the identity provider"}}</span>{{else}}<span class="badge">{{.T "Not linked yet"}}</span>{{end}}</dd>
     <dt>{{.T "Recovery key"}}</dt><dd>{{if .Data.U.HasRecovery}}<span class="badge ok"><i></i>{{.T "Yes"}}</span>{{else}}<span class="badge warn">{{.T "No"}}</span>{{end}}</dd>
     <dt>{{.T "Master password changed"}}</dt><dd>{{.Time .Data.U.PasswordAt}}</dd>
     <dt>{{.T "Last sign-in"}}</dt><dd>{{.Time .Data.U.LastLoginAt}}</dd>
@@ -22,9 +24,14 @@
   </dl>
   <p class="small muted mt">{{.T "Administrators cannot see or reset master passwords: PassZit never knows them. A user who forgot it and has no recovery key can only start over with an empty vault (delete the account and invite again)."}}</p>
   {{if not .Data.Self}}
-  {{if .Data.U.TOTPEnabled}}
+  {{if or .Data.U.TOTPEnabled .Data.Keys}}
   <form method="post" action="/users/{{.Data.U.ID}}/reset-2fa" class="mt" data-confirm="{{.T "Reset two-factor sign-in of this user?"}}">
-    <button class="danger">{{.T "Reset two-factor sign-in"}}</button> <small class="muted">{{.T "For a user who lost the phone and the recovery codes."}}</small>
+    <button class="danger">{{.T "Reset two-factor sign-in"}}</button> <small class="muted">{{.T "For a user who lost the phone and the recovery codes. Security keys and Windows Hello unlock are removed too."}}</small>
+  </form>
+  {{end}}
+  {{if .Data.U.SSOLinked}}
+  <form method="post" action="/users/{{.Data.U.ID}}/reset-sso" class="mt" data-confirm="{{.T "Reset the single sign-on link of this user?"}}">
+    <button class="secondary">{{.T "Reset the single sign-on link"}}</button> <small class="muted">{{.T "When the user's account at the identity provider was replaced. The next single sign-on links the account again."}}</small>
   </form>
   {{end}}
   {{end}}

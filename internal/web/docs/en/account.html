@@ -14,10 +14,10 @@
 
 <h2 id="2fa">Two-factor sign-in</h2>
 <p>At the first sign-in you scan a QR code with an authenticator app (Microsoft Authenticator, Google Authenticator, Authy, 2FAS, …) and get ten <b>recovery codes</b>. Each code replaces the app once. With a code of the app you can make new recovery codes; the old ones stop working.</p>
-<p>Lost the phone and the codes? An administrator can reset your second factor; you set it up again at the next sign-in. Your vault is not affected.</p>
+<p>Lost the phone and the codes? An administrator can reset your second factor; you set it up again at the next sign-in. The reset also removes your security keys and Windows Hello unlock, so add them again afterwards. Your vault is not affected.</p>
 
 <h2 id="keys">Security keys and passkeys</h2>
-<p>Under <i>Security keys and passkeys</i> you can add a security key (YubiKey, Titan …) or a passkey of your device (Windows Hello, Touch ID, Android). At sign-in, after the master password, <i>Use a security key or passkey</i> replaces the code of the authenticator app. The app and the recovery codes stay as a fallback, and browser extensions still use the app. Keys work only on the HTTPS address they were added on.</p>
+<p>Under <i>Security keys and passkeys</i> you can add a security key (YubiKey, Titan …) or a passkey of your device (Windows Hello, Touch ID, Android). At sign-in, after the master password, <i>Use a security key or passkey</i> replaces the code of the authenticator app. The app and the recovery codes stay as a fallback, and browser extensions still use the app. Keys work only on the HTTPS address they were added on. Adding a key asks for your master password, so a browser you left signed in is not enough to add one; when e-mail is set up, you get a message about every new key.</p>
 
 <h2 id="unlock">Unlock with Windows Hello</h2>
 <p>Under <i>Unlock with Windows Hello</i>, <i>Set up on this device</i> creates a passkey of this device (Windows Hello, Touch ID, the screen lock of an Android phone). From then on the locked vault shows <i>Unlock with Windows Hello</i> and asks for it at once: a fingerprint, the face or the PIN of the device opens the vault instead of the master password, and the browser extension opens with it (one unlock).</p>

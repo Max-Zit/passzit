@@ -87,6 +87,8 @@ func uiTexts(t *testing.T) map[string]bool {
 		"Emergency access was approved", "%s approved your emergency access. You can open the vault now in the web vault under Emergency access.",
 		"Emergency access was rejected", "%s rejected your request for emergency access.",
 		"You are invited to PassZit", "%s invites you to the PassZit password manager of your team.",
+		"A security key was added to your account", "The security key %q was added to your PassZit account as a second factor (from the address %s).",
+		"If this was not you, remove it under My account → Security keys and passkeys, change your master password and tell your administrator.",
 		"Open the link below within %d days, choose your master password and set up two-factor sign-in. Only you know the master password; nobody can reset it for you.",
 		"Enter the SMTP server and the sender address.", "Invalid SMTP port.", "Choose how the connection to the SMTP server is protected.", "Invalid e-mail address.",
 		"Sign-in needs STARTTLS or TLS: the password must not travel unencrypted.",

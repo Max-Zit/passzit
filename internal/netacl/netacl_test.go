@@ -66,6 +66,41 @@ func TestManagementList(t *testing.T) {
 	}
 }
 
+func TestTrustedProxies(t *testing.T) {
+	trusted := mustParse(t, "127.0.0.1", "10.0.0.0/30")
+	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	cases := []struct {
+		peer    string
+		xff     []string
+		want    string
+		proxied bool
+	}{
+		{"192.168.1.9", []string{"203.0.113.1"}, "192.168.1.9", false},           // not a proxy: the header is ignored
+		{"127.0.0.1", nil, "127.0.0.1", true},                                    // a proxy without the header
+		{"127.0.0.1", []string{"192.168.1.9"}, "192.168.1.9", true},              // the client it names
+		{"127.0.0.1", []string{"10.9.9.9, 203.0.113.7"}, "203.0.113.7", true},    // forged entry on the left
+		{"127.0.0.1", []string{"203.0.113.7, 10.0.0.2"}, "203.0.113.7", true},    // through two proxies
+		{"127.0.0.1", []string{"192.168.1.9", "10.0.0.1"}, "192.168.1.9", true},  // several header lines
+		{"127.0.0.1", []string{"10.0.0.1, 127.0.0.1"}, "10.0.0.1", true},         // only proxies: the leftmost
+		{"127.0.0.1", []string{"192.168.1.9, garbage"}, "127.0.0.1", true},       // unreadable: stays the proxy
+		{"::ffff:127.0.0.1", []string{"[2001:db8::5]:443"}, "2001:db8::5", true}, // mapped peer, entry with port
+		{"10.0.0.3", []string{"::ffff:192.168.7.7"}, "192.168.7.7", true},        // mapped entry
+	}
+	for _, c := range cases {
+		got, proxied := ClientAddr(a(c.peer), c.xff, trusted)
+		if got.String() != c.want || proxied != c.proxied {
+			t.Errorf("%s %q: got %s %v, want %s %v", c.peer, c.xff, got, proxied, c.want, c.proxied)
+		}
+	}
+	l := NewManagement(mustParse(t, "192.168.0.0/16"))
+	l.SetProxies(mustParse(t, "203.0.113.5"))
+	// the proxy may connect; loopback passes only as the real client
+	if !l.AllowsAddr("203.0.113.5:1") || !l.AllowsClient(a("127.0.0.1"), false) || l.AllowsClient(a("127.0.0.1"), true) ||
+		l.AllowsClient(a("203.0.113.5"), true) || !l.AllowsClient(a("192.168.4.4"), true) {
+		t.Error("trusted proxy rules")
+	}
+}
+
 func TestOptionalList(t *testing.T) {
 	l := NewOptional(nil)
 	if !l.AllowsAddr("8.8.8.8:1") {

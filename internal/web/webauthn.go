@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,10 +96,16 @@ type createOptions struct {
 	Exclude   []credDesc `json:"exclude"`
 }
 
+// A new key is a second factor: adding one needs the master password
+// again, so a browser left open is not enough to plant one.
 func (s *Server) apiKeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 	u, x := userFrom(r), sessionFrom(r)
 	if x.Kind != store.KindWeb {
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Add security keys in the web vault."))
+		return
+	}
+	var q verifyReq
+	if !readJSON(w, r, 1<<10, &q) || !s.checkCurrent(w, r, q.CurrentAuth) {
 		return
 	}
 	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
@@ -119,14 +126,22 @@ func (s *Server) apiKeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 }
 
 type keyRegisterReq struct {
-	Name string                `json:"name"`
-	Reg  webauthn.Registration `json:"registration"`
+	Name        string                `json:"name"`
+	Reg         webauthn.Registration `json:"registration"`
+	CurrentAuth string                `json:"current_auth"`
 }
 
 func (s *Server) apiKeyRegister(w http.ResponseWriter, r *http.Request) {
 	u, x := userFrom(r), sessionFrom(r)
 	var q keyRegisterReq
 	if !readJSON(w, r, 64<<10, &q) {
+		return
+	}
+	if x.Kind != store.KindWeb {
+		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Add security keys in the web vault."))
+		return
+	}
+	if !s.checkCurrent(w, r, q.CurrentAuth) {
 		return
 	}
 	ch := s.challenges.take(x.Hash, "register", s.now())
@@ -147,6 +162,10 @@ func (s *Server) apiKeyRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "2fa.key.add", "user:"+u.Email, "security key %q registered", q.Name)
+	// the owner hears of it, in case it was not them
+	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "A security key was added to your account",
+		Lines: [][]any{{"The security key %q was added to your PassZit account as a second factor (from the address %s).", clip(orDefault(strings.TrimSpace(q.Name), "Security key"), 60), clientIP(r)},
+			{"If this was not you, remove it under My account → Security keys and passkeys, change your master password and tell your administrator."}}}, "/account#keys")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -162,6 +181,12 @@ func (s *Server) apiKeyLoginStart(w http.ResponseWriter, r *http.Request) {
 	x, u := s.mfaUser(r)
 	if u == nil {
 		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
+		return
+	}
+	// A key stands in for the authenticator code; without a set-up
+	// authenticator (a new account, a reset) the setup comes first.
+	if !u.TOTPEnabled {
+		apiError(w, http.StatusConflict, "enroll", "Set up two-factor sign-in first.")
 		return
 	}
 	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
@@ -189,6 +214,10 @@ func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var q webauthn.Assertion
 	if !readJSON(w, r, 64<<10, &q) {
+		return
+	}
+	if !u.TOTPEnabled {
+		apiError(w, http.StatusConflict, "enroll", "Set up two-factor sign-in first.")
 		return
 	}
 	ip := clientIP(r)

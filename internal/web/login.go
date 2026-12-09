@@ -258,7 +258,10 @@ func (s *Server) handleSetupPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.authPage(w, r, "Set up PassZit", &authPage{Mode: "setup", NeedToken: s.setupToken != ""})
+	s.setupMu.Lock()
+	need := s.setupToken != ""
+	s.setupMu.Unlock()
+	s.authPage(w, r, "Set up PassZit", &authPage{Mode: "setup", NeedToken: need})
 }
 
 func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
@@ -420,6 +423,19 @@ func (s *Server) mfaUser(r *http.Request) (*store.Session, *store.User) {
 }
 
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Session, u *store.User, how string) bool {
+	// A complete sign-in after single sign-on links the user to that
+	// account of the identity provider (only the first time; later ones
+	// must be the same account).
+	if subject, ok := ssoConfirmation(r, u); ok && subject != "" {
+		if err := s.store.LinkSSO(r.Context(), u.ID, subject); errors.Is(err, store.ErrSSOOtherAccount) {
+			s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "single sign-on with another account of the identity provider refused")
+			apiError(w, http.StatusForbidden, "sso", s.msg(r, string(errSSOOther)))
+			return false
+		} else if err != nil {
+			s.serverError(w, r, err)
+			return false
+		}
+	}
 	sec := s.security(r.Context())
 	life := time.Duration(sec.SessionHours) * time.Hour
 	tok, err := s.store.PromoteSession(r.Context(), x, life)
@@ -429,7 +445,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	}
 	s.setSessionCookie(w, r, tok, life)
 	_ = s.store.MarkLogin(r.Context(), u.ID)
-	s.guard.success(clientIP(r), u.Email)
+	s.guard.success(u.Email)
 	s.auditAs(r, u.Email, "login", "user:"+u.Email, "signed in (%s)", how)
 	return true
 }
@@ -578,6 +594,9 @@ type setupReq struct {
 // no users and asks for the one-time token from the server's data
 // directory, so nobody else on the network can claim a fresh server.
 func (s *Server) apiSetup(w http.ResponseWriter, r *http.Request) {
+	// one setup at a time: two at once could both see no users yet
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
 	n, err := s.store.UserCount(r.Context())
 	if err != nil {
 		s.serverError(w, r, err)
@@ -819,7 +838,9 @@ func (s *Server) handleLang(w http.ResponseWriter, r *http.Request) {
 // (so a restart does not release it), each repeated block within a day
 // twice as long. An account that fails too often from many addresses is
 // only throttled for the window, so a guesser cannot lock a user out for
-// long. Loopback is never blocked: the server's own console must always work.
+// long. IPv6 addresses count per /64 (one host usually has a whole /64).
+// Loopback is never blocked when it is the real client: the server's own
+// console must always work (a request through a trusted proxy is not).
 type loginGuard struct {
 	store *store.Store
 	now   func() time.Time
@@ -831,6 +852,9 @@ type loginGuard struct {
 }
 
 const maxBlock = 7 * 24 * time.Hour
+
+// maxTracked bounds the addresses and accounts counted in memory.
+const maxTracked = 20000
 
 func newLoginGuard(st *store.Store, now func() time.Time) *loginGuard {
 	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{}}
@@ -852,6 +876,24 @@ func isLoopback(ip string) bool {
 	return ok && a.IsLoopback()
 }
 
+// exempt: the server itself, not a client behind a proxy on it.
+func exempt(ctx context.Context, ip string) bool {
+	return isLoopback(ip) && !proxiedFrom(ctx)
+}
+
+// guardKey is what the guard counts and blocks for an address.
+func guardKey(ip string) string {
+	a, ok := netacl.AddrOf(ip)
+	if !ok {
+		return ip
+	}
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return p.String()
+	}
+	return a.String()
+}
+
 func prune(list []time.Time, since time.Time) []time.Time {
 	out := list[:0]
 	for _, t := range list {
@@ -862,13 +904,33 @@ func prune(list []time.Time, since time.Time) []time.Time {
 	return out
 }
 
+// trim keeps a counter map bounded: stale entries go first, then any.
+func trim(m map[string][]time.Time, since time.Time) {
+	if len(m) < maxTracked {
+		return
+	}
+	for k, v := range m {
+		if len(prune(v, since)) == 0 {
+			delete(m, k)
+		}
+	}
+	for k := range m {
+		if len(m) < maxTracked*9/10 {
+			break
+		}
+		delete(m, k)
+	}
+}
+
+// blocked returns the end of a block of the address. When the database
+// cannot tell, the sign-in waits (fail closed) instead of skipping the check.
 func (g *loginGuard) blocked(ctx context.Context, ip string) time.Time {
-	if isLoopback(ip) {
+	if exempt(ctx, ip) {
 		return time.Time{}
 	}
-	until, err := g.store.BlockedUntil(ctx, ip)
+	until, err := g.store.BlockedUntil(ctx, guardKey(ip))
 	if err != nil {
-		return time.Time{}
+		return g.now().Add(time.Minute)
 	}
 	return until
 }
@@ -882,23 +944,30 @@ func (g *loginGuard) userThrottled(username string) bool {
 	defer g.mu.Unlock()
 	k := strings.ToLower(username)
 	g.users[k] = prune(g.users[k], g.now().Add(-time.Duration(cfg.WindowMinutes)*time.Minute))
+	if len(g.users[k]) == 0 {
+		delete(g.users, k)
+		return false
+	}
 	return len(g.users[k]) >= 4*cfg.MaxAttempts
 }
 
 func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 	cfg := g.settings(ctx)
 	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
+	key := guardKey(ip)
 	g.mu.Lock()
 	if username != "" {
 		k := strings.ToLower(username)
+		trim(g.users, since)
 		g.users[k] = append(prune(g.users[k], since), g.now())
 	}
 	var block bool
-	if !isLoopback(ip) {
-		g.ips[ip] = append(prune(g.ips[ip], since), g.now())
-		if len(g.ips[ip]) >= cfg.MaxAttempts {
+	if !exempt(ctx, ip) {
+		trim(g.ips, since)
+		g.ips[key] = append(prune(g.ips[key], since), g.now())
+		if len(g.ips[key]) >= cfg.MaxAttempts {
 			block = true
-			delete(g.ips, ip)
+			delete(g.ips, key)
 		}
 	}
 	g.mu.Unlock()
@@ -910,15 +979,17 @@ func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 			}
 			return min(b, maxBlock)
 		}
-		_, _ = g.store.BlockIP(ctx, ip, d, reason)
-		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+ip, "address blocked after failed sign-ins ("+reason+")")
+		_, _ = g.store.BlockIP(ctx, key, d, reason)
+		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+key, "address blocked after failed sign-ins ("+reason+")")
 	}
 }
 
-func (g *loginGuard) success(ip, username string) {
+// success clears the failures of the account that signed in. The count of
+// the address stays: signing in to one's own account must not reset the
+// guesses made from the same address at other accounts.
+func (g *loginGuard) success(username string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.ips, ip)
 	delete(g.users, strings.ToLower(username))
 }
 

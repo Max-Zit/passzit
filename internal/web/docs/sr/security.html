@@ -19,7 +19,7 @@
 </ul>
 
 <h2 id="2fa">Prijava u dva koraka</h2>
-<p>Svaki nalog mora da ima aplikaciju za autentifikaciju (TOTP). Ukradena glavna lozinka sama ne prijavljuje nikoga. Sačuvajte deset kodova za oporavak: svaki jednom zamenjuje aplikaciju. Administrator može da resetuje drugi faktor korisniku koji je izgubio i jedno i drugo.</p>
+<p>Svaki nalog mora da ima aplikaciju za autentifikaciju (TOTP). Ukradena glavna lozinka sama ne prijavljuje nikoga. Sačuvajte deset kodova za oporavak: svaki jednom zamenjuje aplikaciju. Administrator može da resetuje drugi faktor korisniku koji je izgubio i jedno i drugo; reset uklanja i sigurnosne ključeve korisnika. Novi sigurnosni ključ ponovo traži glavnu lozinku.</p>
 
 <h2 id="browser">U pregledaču</h2>
 <ul>
@@ -41,4 +41,4 @@
 </ul>
 
 <h2 id="server">Zaštita servera</h2>
-<p>Samo HTTPS, nalozi samo uz pozivnicu, blokiranje adresa posle neuspelih prijava, kratke sesije, lista dozvoljenih mreža, dnevnik revizije povezan heševima koji pokazuje svaku izmenu i kolačići koje skripte ne mogu da pročitaju niti drugi sajtovi da pošalju.</p>
+<p>Samo HTTPS, nalozi samo uz pozivnicu, blokiranje adresa posle neuspelih prijava (IPv6 po /64 mreži), kratke sesije, lista dozvoljenih mreža (iza reverse proxy-ja proverava pravog klijenta, vidite <a href="/docs/admin#network">Mreža i pristup</a>), jedinstvena prijava vezana za jedan nalog kod provajdera identiteta, dnevnik revizije povezan heševima koji pokazuje svaku izmenu i kolačići koje skripte ne mogu da pročitaju niti drugi sajtovi da pošalju.</p>

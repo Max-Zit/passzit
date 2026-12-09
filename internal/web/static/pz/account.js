@@ -114,8 +114,12 @@ import("./keys.js").then(({ keysSupported, registerKey }) => {
     return;
   }
   wire("f-key", async () => {
+    // a new second factor needs the master password again
+    const acct = await api("GET", "/api/account");
+    const auth = await authFor(acct, f.password.value);
+    f.password.value = "";
     try {
-      await registerKey(f.name.value.trim());
+      await registerKey(f.name.value.trim(), auth);
     } catch (e) {
       if (e.name === "NotAllowedError" || e.name === "AbortError") throw new Error(t("The security key did not answer, or the request was cancelled."));
       if (e.name === "InvalidStateError") throw new Error(t("This security key is registered already."));

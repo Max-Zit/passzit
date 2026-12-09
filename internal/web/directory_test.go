@@ -24,6 +24,7 @@ type fakeIdP struct {
 	nonce  string
 	email  string
 	groups []string
+	sub    string // the subject of the provider's account ("user-1" when empty)
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -39,7 +40,11 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		claims := map[string]any{"iss": f.srv.URL, "aud": "passzit", "sub": "user-1", "email": f.email, "nonce": f.nonce, "groups": f.groups,
+		sub := f.sub
+		if sub == "" {
+			sub = "user-1"
+		}
+		claims := map[string]any{"iss": f.srv.URL, "aud": "passzit", "sub": sub, "email": f.email, "nonce": f.nonce, "groups": f.groups,
 			"iat": time.Now().Unix(), "exp": time.Now().Add(5 * time.Minute).Unix()}
 		f.mu.Unlock()
 		sig, _ := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: f.key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k1"))

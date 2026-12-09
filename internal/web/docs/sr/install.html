@@ -5,7 +5,7 @@
 <ul>
   <li>Linux: Debian 12+, Ubuntu 22.04+, AlmaLinux ili Rocky Linux 9+ — x86_64 ili arm64; 1 CPU, 1 GB RAM-a, nekoliko GB diska.</li>
   <li>PostgreSQL 14 ili noviji (instalaciona skripta ga podešava na istom serveru).</li>
-  <li>Za ekstenzije pregledača i telefone: ime i sertifikat kome pregledači veruju — ekstenzije odbijaju samopotpisane sertifikate. Postavite PassZit iza svog reverse proxy-ja sa sertifikatom ili zamenite fajlove u <code>/var/lib/passzit/tls</code>.</li>
+  <li>Za ekstenzije pregledača i telefone: ime i sertifikat kome pregledači veruju — ekstenzije odbijaju samopotpisane sertifikate. Postavite PassZit iza svog reverse proxy-ja sa sertifikatom ili zamenite fajlove u <code>/var/lib/passzit/tls</code>. Iza reverse proxy-ja upišite njegovu adresu u <i>Podešavanja → Mreža i pristup → Pouzdani reverse proxy-ji</i> (127.0.0.1 na istom serveru) i neka šalje <code>X-Forwarded-For</code>; inače svaki zahtev izgleda kao da dolazi od proxy-ja, pa lista dozvoljenih i blokade prijave ne mogu da razlikuju klijente (vidite <a href="/docs/admin#network">Mreža i pristup</a>).</li>
 </ul>
 
 <h2 id="installer">Instalacija jednom komandom</h2>
