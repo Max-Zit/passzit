@@ -37,6 +37,7 @@ var DocPages = []DocPage{
 	{"cli", "Command line"},
 	{"account", "Master password, recovery key and two-factor sign-in"},
 	{"admin", "Users, invitations and settings"},
+	{"admin-api", "Admin API"},
 	{"install", "Installing the server"},
 	{"troubleshooting", "Troubleshooting and FAQ"},
 }

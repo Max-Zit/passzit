@@ -1,0 +1,52 @@
+<h1>Admin API</h1>
+<p class="lead">Centralna konzola kao što je FullZit čita stanje ovog servera preko <code>/api/v1/</code>: verziju, koliko ima korisnika i koliko njih nema prijavu u dva koraka, otvorene pozivnice, nove verzije i rezervnu kopiju konzole. Admin API nikad ne vidi podatke iz trezora.</p>
+
+<h2 id="boundary">Šta može, a šta ne</h2>
+<ul>
+  <li><b>Čita samo brojeve i stanja</b>. Admin API nema rutu do stavki, trezora, fascikli, priloga, tajnih linkova ni dnevnika revizije, i nijednu koja nešto menja.</li>
+  <li><b>Ne može da čita ni dešifruje trezor</b>. Podaci trezora se šifruju u pregledaču i ekstenziji; server nema ključ koji ih otvara, a admin API token nije prijava: nikad ne dobija sesiju ni ključ trezora.</li>
+  <li>Admin API token (<code>pza_…</code>) radi <b>samo na <code>/api/v1/</code></b>. Sve ostale rute ga odbijaju, a <code>/api/v1/</code> odbija kolačiće sesije i tokene uređaja iz ekstenzija (<code>pzd_…</code>).</li>
+  <li>Odgovori ne sadrže e-mail adrese, imena ni nazive trezora.</li>
+</ul>
+
+<h2 id="tokens">Pravljenje tokena</h2>
+<ol>
+  <li>Otvorite <b>Podešavanja → Admin API</b> (samo administratori).</li>
+  <li>Upišite naziv (na primer <i>FullZit</i>), koliko token važi (30, 90, 180 ili 365 dana) i <b>dozvoljene adrese</b>: IP adresu konzole koja ga koristi ili njenu mrežu. Zahtevi sa tokenom sa drugih adresa se odbijaju i upisuju u dnevnik revizije.</li>
+  <li>Upišite trenutni kod iz aplikacije za autentifikaciju. Samo otvoren pregledač nije dovoljan za pravljenje tokena; pogrešni kodovi se broje u blokadu prijave.</li>
+  <li>Kopirajte token: prikazuje se <b>samo jednom</b>. PassZit čuva samo njegov heš; lista prikazuje početak tokena, ko ga je napravio, do kada važi i kada i sa koje adrese je poslednji put korišćen.</li>
+</ol>
+<p>Svi administratori dobijaju e-mail kada se napravi token (ako je e-mail podešen). Pravljenje, opoziv i uklanjanje tokena su u dnevniku revizije.</p>
+<p>Token prestaje da važi kada istekne, kada se opozove (<b>Opozovi</b>, odmah) i kada administrator koji ga je napravio bude onemogućen, obrisan ili više nije administrator. Ne vraća se ako taj nalog ponovo postane administrator. Opozvani i istekli tokeni mogu da se uklone sa liste. Posle vraćanja iz rezervne kopije konzole svi admin API tokeni su opozvani: napravite novi za konzolu.</p>
+
+<h2 id="network">Mreža i blokade</h2>
+<p>Adresa konzole mora biti među <b>dozvoljenim mrežama</b> (<a href="/docs/admin#network">Mreža i pristup</a>); ostale adrese se odbijaju pre TLS-a kao za svaki zahtev.</p>
+<p>Pogrešan, istekao ili opozvan token se broji u blokadu prijave adrese kao neuspela prijava. Da zaboravljen ili istekao token nikad ne zaključa konzolu, dodajte njenu adresu pod <b>Pouzdani API klijenti</b> (<a href="/docs/admin#security">Prijava i bezbednost</a>): sa tih adresa pogrešan token dobija 401 i nikad se ne broji u blokadu; posle 20 neuspelih zahteva u minuti dobijaju 429 do kraja tog minuta. Prijave u web interfejs sa tih adresa ostaju zaštićene kao i inače. Tu se prihvataju samo pojedinačne adrese, ne mreže.</p>
+<p>Svaki token sme da pošalje 60 zahteva u minuti; preko toga dobija 429 sa <code>Retry-After</code>.</p>
+
+<h2 id="endpoints">Rute</h2>
+<p>Token se šalje kao <code>Authorization: Bearer pza_…</code>. Svi odgovori su JSON.</p>
+<p><code>GET /api/v1/zit/info</code> — šta je ovaj server:</p>
+<pre>{"product":"passzit","version":"0.9.12","api_version":1,
+ "features":["zit.info","zit.summary","error.v1","trusted_api_clients"],
+ "instance_id":"6f1c…","token":{"name":"FullZit","scopes":["read"],"expires_at":"2027-03-16T10:00:00Z"}}</pre>
+<p><code>instance_id</code> se pravi jednom po instalaciji i čuva ga rezervna kopija konzole: server vraćen iz rezervne kopije ga zadržava, nova instalacija dobija novi. Po njemu centralna konzola vidi da je server zamenjen. Dva servera vraćena iz iste rezervne kopije ga dele; rezervna kopija napravljena pre 0.9.12 ga nema, pa vraćeni server pravi novi.</p>
+<p><code>GET /api/v1/zit/summary</code> — brojevi i stanja:</p>
+<pre>{"ok":true,
+ "users":{"total":12,"disabled":1,"without_2fa":0,"admins":2,"pending_invites":1},
+ "update":{"available":false,"current":"0.9.12","latest":"0.9.12","channel":"stable","checked_at":"…"},
+ "backup":{"enabled":true,"status":"ok","last_run_at":"…","last_ok_at":"…"},
+ "tls":{"expires_at":"…","self_signed":false}}</pre>
+<p><code>backup.status</code> je <code>ok</code>, <code>failed</code> (sa <code>last_error</code>), <code>never</code> ili <code>running</code>; <code>ok</code> je false kada poslednja rezervna kopija nije uspela; <code>last_error</code> je tada <code>write_failed</code> ili <code>copy_failed</code> (detalji su na stranici Rezervna kopija konzole). <code>without_2fa</code> broji omogućene naloge koji nisu završili podešavanje prijave u dva koraka.</p>
+<p>Primer:</p>
+<pre>curl -H "Authorization: Bearer pza_…" https://vault.example.com:8443/api/v1/zit/summary</pre>
+
+<h2 id="errors">Greške</h2>
+<p>Greške imaju isti oblik kao u ostalim Zit proizvodima:</p>
+<pre>{"error":{"code":"expired_token","message":"The token has expired."}}</pre>
+<ul>
+  <li><b>401</b> <code>unauthorized</code> (nema tokena), <code>invalid_token</code> (nepoznat, opozvan, ili njegov administrator to više nije), <code>expired_token</code>, <code>address_not_allowed</code> — uz <code>WWW-Authenticate: Bearer … error="invalid_token"</code> ili <code>"expired_token"</code>. Centralna konzola treba da prestane sa upitima posle prvog 401.</li>
+  <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code> (samo GET).</li>
+  <li><b>429</b> <code>blocked</code> (adresa je blokirana posle neuspelih pokušaja) ili <code>rate_limited</code>, uz <code>Retry-After</code>.</li>
+</ul>
+<p>API trezora koji koriste web trezor i ekstenzija (<code>/api/…</code> van <code>/api/v1/</code>) zadržava svoj format.</p>

@@ -107,17 +107,19 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x := SecuritySettings{SessionHours: formInt(r, "session_hours"), IdleMinutes: formInt(r, "idle_minutes"), MaxAttempts: formInt(r, "max_attempts"),
-		WindowMinutes: formInt(r, "window_minutes"), BlockMinutes: formInt(r, "block_minutes"), InviteDays: formInt(r, "invite_days"), ExtDays: formInt(r, "ext_days"), ExtIdleDays: formInt(r, "ext_idle_days")}
+		WindowMinutes: formInt(r, "window_minutes"), BlockMinutes: formInt(r, "block_minutes"), InviteDays: formInt(r, "invite_days"), ExtDays: formInt(r, "ext_days"), ExtIdleDays: formInt(r, "ext_idle_days"),
+		TrustedAPIClients: strings.Fields(r.FormValue("trusted_api_clients"))}
 	if err := x.Validate(); err != nil {
 		s.showSecurity(w, r, http.StatusBadRequest, x, err.Error())
 		return
 	}
+	x.TrustedAPIClients, _ = parseTrustedAPIClients(x.TrustedAPIClients)
 	if err := s.store.SetSetting(r.Context(), settingSecurity, x); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "settings.security", "settings", "sessions %dh, idle %dmin; block after %d failures in %dmin for %dmin; invitations %d days",
-		x.SessionHours, x.IdleMinutes, x.MaxAttempts, x.WindowMinutes, x.BlockMinutes, x.InviteDays)
+	s.audit(r, "settings.security", "settings", "sessions %dh, idle %dmin; block after %d failures in %dmin for %dmin; invitations %d days; trusted API clients %s",
+		x.SessionHours, x.IdleMinutes, x.MaxAttempts, x.WindowMinutes, x.BlockMinutes, x.InviteDays, orDefault(strings.Join(x.TrustedAPIClients, ", "), "none"))
 	s.redirect(w, r, "/settings/security", "Saved.")
 }
 
@@ -199,9 +201,17 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 		s.showPolicy(w, r, http.StatusBadRequest, p, err.Error())
 		return
 	}
+	// the history behind the answers for unknown sign-in addresses: the
+	// settings before the change first, then the change with its time
+	if err := s.store.NoteKDFPolicy(r.Context(), s.policy(r.Context()).KDF); err != nil {
+		s.log.Warn("key derivation history", "err", err)
+	}
 	if err := s.store.SetSetting(r.Context(), settingPolicy, p); err != nil {
 		s.serverError(w, r, err)
 		return
+	}
+	if err := s.store.NoteKDFPolicy(r.Context(), p.KDF); err != nil {
+		s.log.Warn("key derivation history", "err", err)
 	}
 	s.audit(r, "settings.policy", "settings", "lock %dmin, clipboard %ds, argon2id m=%dMiB t=%d p=%d, min length %d, trash %d days, files %dMB / %dMB per user, breach check %v, shared vaults only by admins %v, no export %v, no secret links %v, four eyes %v, password history %d",
 		p.LockMinutes, p.ClipboardSeconds, p.KDF.M/1024, p.KDF.T, p.KDF.P, p.MinPasswordLength, p.TrashDays, p.MaxFileMB, p.StorageMB, p.BreachCheck, p.SharedAdminsOnly, p.NoExport, p.NoSends, p.FourEyes, p.HistoryCount)

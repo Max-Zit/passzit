@@ -57,6 +57,8 @@ type BackupSettings struct {
 	LastFile  string    `json:"last_file,omitempty"`
 	LastSize  int64     `json:"last_size,omitempty"`
 	LastCopy  string    `json:"last_copy,omitempty"` // SFTP result of the last backup
+	// LastOKAt is the start of the last backup that worked (copy included).
+	LastOKAt time.Time `json:"last_ok_at,omitzero"`
 }
 
 func (s *Server) backupSettings(ctx context.Context) BackupSettings {
@@ -142,6 +144,9 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 	}
 	fresh := s.backupSettings(ctx) // keep settings saved meanwhile
 	fresh.LastRun, fresh.LastOK, fresh.LastError, fresh.LastFile, fresh.LastSize, fresh.LastCopy = b.LastRun, b.LastOK, b.LastError, b.LastFile, b.LastSize, b.LastCopy
+	if b.LastOK {
+		fresh.LastOKAt = start
+	}
 	_ = s.store.SetSetting(ctx, settingBackup, fresh)
 	switch {
 	case err != nil:

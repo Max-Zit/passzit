@@ -36,6 +36,10 @@ func cleanValues(vals url.Values) bool {
 // or invalid UTF-8. Multipart uploads and JSON are left to their handlers.
 func (s *Server) cleanInput(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAdminAPIPath(r.URL.Path) { // reads no query or form; answers in its own format
+			next.ServeHTTP(w, r)
+			return
+		}
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err == nil && !cleanValues(q) {
 			http.Error(w, badInputMessage, http.StatusBadRequest)

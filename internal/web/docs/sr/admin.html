@@ -34,6 +34,7 @@
 
 <h2 id="security">Prijava i bezbednost</h2>
 <p>Trajanje sesije i istek zbog neaktivnosti, koliko neuspelih prijava blokira adresu i na koliko dugo (dvostruko za ponovljena blokiranja) i koliko dugo važe pozivnice. Blokirane adrese se oslobađaju ovde ili na serveru komandom <code>passzit-server --unblock-ip ADRESA</code>.</p>
+<p><b>Pouzdani API klijenti</b>: pojedinačne IP adrese centralne konzole kao što je FullZit. Pogrešan ili istekao <a href="/docs/admin-api">admin API token</a> sa ovih adresa dobija odgovor 401 i nikad ne blokira adresu, pa zaboravljen token ne može da zaključa konzolu. Prijave u web interfejs sa ovih adresa se i dalje broje i blokiraju kao sa bilo koje druge. Mreže se ovde ne prihvataju.</p>
 
 <h2 id="network">Mreža i pristup</h2>
 <p>Adresa na kojoj server sluša, mreže kojima je dozvoljeno povezivanje (ostale se odbijaju pre TLS-a) i javna adresa koja se koristi u linkovima pozivnica. Ako sebi zaključate pristup, pokrenite <code>passzit-server --reset-allowlist</code> na serveru (briše i pouzdane proxy-je).</p>

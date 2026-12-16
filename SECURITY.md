@@ -18,6 +18,10 @@ We confirm reports within a few working days, fix confirmed problems in a new re
 - Every release has a manifest signed with the PassZit release key (ed25519); the console's update and `install.sh` verify the signature and checksums before installing.
 - Release packages are built from tagged commits of this repository; the appliance images and the container image carry a written source offer (`SOURCE-CODE.txt`). The browser extension has its own version (`extension/VERSION`); the store packages are built from the tag of that extension version (for example `v0.9.4`), which can be older than the current server release when the extension did not change (the source archive is attached to the Firefox submission).
 
+## Admin API boundary
+
+The admin API (`/api/v1/`, for central consoles such as FullZit) reads counts and states only: the version, user and invitation counts, updates, the console backup and the certificate. It has no route to vault data and the server holds no key that could decrypt it. Its tokens (`pza_…`) are made by an administrator with a fresh authenticator code, stored only as a hash, expire, are bound to allowed addresses and end with their administrator's rights; every other route refuses them, and `/api/v1/` refuses sessions and extension device tokens. A test walks every route to keep it so.
+
 ## How PassZit is tested
 
 PassZit is end-to-end encrypted: the server only stores sealed data. The tests check the server, the web vault, the browser extensions and the command line separately, because a mistake in any of them could expose a vault.

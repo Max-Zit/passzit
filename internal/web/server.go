@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,6 +78,8 @@ type Server struct {
 	backups backupRunner
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
+	// apiLimits are the rate limits of the admin API (/api/v1/).
+	apiLimits windowLimits
 }
 
 // New creates the server; settings are loaded from the database.
@@ -234,6 +237,48 @@ type SecuritySettings struct {
 	// ExtIdleDays ends it earlier when it is not used.
 	ExtDays     int `json:"ext_days"`
 	ExtIdleDays int `json:"ext_idle_days"`
+	// TrustedAPIClients are single addresses (a central console such as
+	// FullZit) whose wrong or expired admin API tokens are not counted
+	// toward the address block: they get 401 and a small rate limit
+	// instead. Sign-ins from them stay guarded like from anywhere else.
+	TrustedAPIClients []string `json:"trusted_api_clients,omitempty"`
+}
+
+// maxTrustedAPIClients keeps the list for single consoles, not networks.
+const maxTrustedAPIClients = 20
+
+// parseTrustedAPIClients checks the list: single addresses only (a /32 or
+// /128 is taken as its address); it returns them normalized.
+func parseTrustedAPIClients(list []string) ([]string, error) {
+	var out []string
+	for _, v := range list {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		a, err := netip.ParseAddr(v)
+		if err != nil {
+			p, perr := netip.ParsePrefix(v)
+			if perr != nil || p.Bits() != p.Addr().BitLen() {
+				return nil, errors.New("trusted API clients: only single IP addresses, no networks")
+			}
+			a = p.Addr()
+		}
+		if a.Zone() != "" {
+			return nil, errors.New("trusted API clients: only single IP addresses, no networks")
+		}
+		a = a.Unmap()
+		if a.IsUnspecified() || a.IsMulticast() {
+			return nil, errors.New("trusted API clients: only single IP addresses, no networks")
+		}
+		if s := a.String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) > maxTrustedAPIClients {
+		return nil, errors.New("trusted API clients: at most 20 addresses")
+	}
+	return out, nil
 }
 
 // DefaultSecurity: a password manager keeps sessions short.
@@ -257,7 +302,8 @@ func (x SecuritySettings) Validate() error {
 	case x.ExtDays < 1 || x.ExtDays > 365 || x.ExtIdleDays < 1 || x.ExtIdleDays > x.ExtDays:
 		return errors.New("extensions must stay signed in 1–365 days, and the idle limit must not be longer")
 	}
-	return nil
+	_, err := parseTrustedAPIClients(x.TrustedAPIClients)
+	return err
 }
 
 func (s *Server) security(ctx context.Context) SecuritySettings {
@@ -540,9 +586,23 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /settings/security", s.handleSecurity)
 	admin("POST /settings/security", s.handleSecuritySave)
 	admin("POST /settings/security/unblock", s.handleUnblock)
+	admin("GET /settings/api", s.handleAPITokens)
+	admin("POST /settings/api", s.handleAPITokenCreate)
+	admin("POST /settings/api/{id}/revoke", s.handleAPITokenRevoke)
+	admin("POST /settings/api/{id}/delete", s.handleAPITokenDelete)
 
 	s.mux = mux
-	return s.realClient(s.secure(s.aclCheck(s.MgmtACL, s.csrf(s.cleanInput(s.loadSession(mux))))))
+	// The admin API (/api/v1/) never sees a session: it takes only admin
+	// API tokens, and those are refused on every other route.
+	v1, web := s.adminAPI(), s.loadSession(mux)
+	split := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAdminAPIPath(r.URL.Path) {
+			v1.ServeHTTP(w, r)
+			return
+		}
+		web.ServeHTTP(w, r)
+	})
+	return s.realClient(s.secure(s.aclCheck(s.MgmtACL, s.csrf(s.cleanInput(split)))))
 }
 
 // cacheStatic: files requested with the asset version (?v=…) never change
@@ -591,6 +651,10 @@ func (s *Server) aclCheck(l *netacl.List, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a, ok := netacl.AddrOf(clientIP(r))
 		if (!ok || !l.AllowsClient(a, proxiedFrom(r.Context()))) && !s.probeRequest(r) {
+			if isAdminAPIPath(r.URL.Path) {
+				writeV1Error(w, http.StatusForbidden, "forbidden", "This address may not reach the console (Settings → Network and access).", "")
+				return
+			}
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -638,7 +702,8 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if extRequest(r) {
+		// the admin API takes no cookie, only its bearer token
+		if extRequest(r) || isAdminAPIPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

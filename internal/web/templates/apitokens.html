@@ -1,0 +1,49 @@
+{{template "app" .}}
+{{define "content"}}
+<h1>{{.T "Settings"}}</h1>
+<div class="settings">
+{{template "settingstabs" .}}
+<div class="settings-body">
+{{with .Data.NewToken}}
+<section class="panel accent">
+  <h2>{{template "icon" "key"}}{{$.T "New admin API token"}}</h2>
+  <p>{{$.T "Copy the token now: it is shown only once. PassZit keeps only its hash."}}</p>
+  <pre class="token" id="apitoken">{{.}}</pre>
+  <p><button type="button" class="secondary" data-copy="#apitoken">{{template "icon" "copy"}}{{$.T "Copy"}}</button></p>
+</section>
+{{end}}
+<section class="panel">
+  <h2>{{template "icon" "key"}}{{.T "Admin API"}}</h2>
+  <p class="muted">{{.T "A central console such as FullZit reads counts and states of this server through /api/v1/ with an admin API token: the version, users without two-factor sign-in, open invitations, updates and backups. The token never opens a vault: it cannot read items, names, addresses or keys, and the vault routes refuse it."}}</p>
+  <p class="small muted">{{.T "The console's address must also be in the allowed networks (Network and access). Add it under Trusted API clients (Sign-in and security) so a wrong or expired token never blocks it."}} <a href="/docs/admin-api">{{.T "User guide"}}</a></p>
+  {{if .Data.List}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{.T "Name"}}</th><th>{{.T "Token"}}</th><th class="hide-sm">{{.T "Allowed addresses"}}</th><th class="hide-sm">{{.T "Made by"}}</th><th>{{.T "Valid until"}}</th><th class="hide-sm">{{.T "Last used"}}</th><th>{{.T "State"}}</th><th></th></tr></thead>
+    <tbody>{{range .Data.List}}<tr>
+      <td>{{.Name}}</td><td><code>{{.Prefix}}…</code></td>
+      <td class="hide-sm"><code>{{range $i, $a := .AllowedIPs}}{{if $i}}, {{end}}{{$a}}{{end}}</code></td>
+      <td class="hide-sm muted">{{.Owner}}</td>
+      <td>{{$.Time .ExpiresAt}}</td>
+      <td class="hide-sm muted">{{if .LastUsedAt}}{{$.Time .LastUsedAt}} <code>{{.LastUsedIP}}</code>{{else}}{{$.T "never"}}{{end}}</td>
+      <td>{{if .RevokedAt}}<span class="badge">{{$.T "Revoked"}}</span>{{else if .Expired $.Data.Now}}<span class="badge">{{$.T "Expired"}}</span>{{else if not .OwnerActive}}<span class="badge warn"><i></i>{{$.T "Not valid"}}</span>{{else}}<span class="badge ok"><i></i>{{$.T "Active"}}</span>{{end}}</td>
+      <td class="actions">{{if or .RevokedAt (.Expired $.Data.Now)}}<form method="post" action="/settings/api/{{.ID}}/delete" class="inline"><button class="ghost sm">{{$.T "Remove"}}</button></form>{{else}}<form method="post" action="/settings/api/{{.ID}}/revoke" class="inline" data-confirm="{{$.T "Revoke this token? Consoles that use it stop working at once."}}"><button class="ghost sm danger">{{$.T "Revoke"}}</button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">{{.T "No admin API token yet."}}</p>{{end}}
+</section>
+<section class="panel">
+  <h2>{{template "icon" "plus"}}{{.T "New admin API token"}}</h2>
+  <form method="post" action="/settings/api" class="stack" autocomplete="off">
+    <div class="cols">
+      <label>{{.T "Name"}}<input name="name" value="{{.Data.Name}}" maxlength="60" required placeholder="FullZit"></label>
+      <label>{{.T "Valid for"}}<select name="days">{{range .Data.Days}}<option value="{{.}}" {{if eq . $.Data.DaysSel}}selected{{end}}>{{$.T "%d days" .}}</option>{{end}}</select></label>
+    </div>
+    <label>{{.T "Allowed addresses"}}<textarea name="addrs" rows="2" spellcheck="false" class="mono" required placeholder="203.0.113.7">{{.Data.Addrs}}</textarea><small>{{.T "The addresses of the console that uses the token, one per line (an IP address or a network). Requests from other addresses are refused and logged."}}</small></label>
+    <label>{{.T "Authenticator code"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" required class="mono"><small>{{.T "Making a token needs a current code from your authenticator app."}}</small></label>
+    <p class="small muted">{{.T "Read only: the token can read counts and states, nothing else."}}</p>
+    <div><button class="primary">{{template "icon" "key"}}{{.T "Make token"}}</button></div>
+  </form>
+</section>
+</div>
+</div>
+{{end}}

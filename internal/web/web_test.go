@@ -1005,9 +1005,17 @@ func TestConsoleBackupRestore(t *testing.T) {
 	if b.Passphrase == "" || strings.Contains(b.Passphrase, pass) {
 		t.Fatalf("passphrase not sealed: %q", b.Passphrase)
 	}
+	// the instance identity and the admin API tokens go into the backup
+	id1, err := e.st.InstanceID(ctx)
+	if err != nil || len(id1) != 36 {
+		t.Fatalf("instance id %q %v", id1, err)
+	}
+	if _, _, err := e.st.CreateAdminToken(ctx, store.AdminToken{Name: "FullZit", Scopes: []string{"read"}, AllowedIPs: []string{"10.1.1.1"}, CreatedBy: 1, ExpiresAt: e.clock.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	e.srv.runBackup(ctx, "test")
 	b = e.srv.backupSettings(ctx)
-	if !b.LastOK || b.LastFile == "" {
+	if !b.LastOK || b.LastFile == "" || b.LastOKAt.IsZero() {
 		t.Fatalf("backup: %+v", b)
 	}
 	files := e.srv.localBackups()
@@ -1047,6 +1055,12 @@ func TestConsoleBackupRestore(t *testing.T) {
 	defer st2.Close()
 	if n, _ := st2.UserCount(ctx); n != 1 {
 		t.Fatalf("restored users: %d", n)
+	}
+	if id2, err := st2.InstanceID(ctx); err != nil || id2 != id1 {
+		t.Fatalf("instance id after restore: %q, was %q (%v)", id2, id1, err)
+	}
+	if l, err := st2.AdminTokens(ctx); err != nil || len(l) != 1 || l[0].RevokedAt == nil {
+		t.Fatalf("admin tokens after restore (kept, revoked): %+v %v", l, err)
 	}
 	var items int
 	if err := st2.Pool().QueryRow(ctx, `SELECT count(*) FROM items WHERE id=$1`, item).Scan(&items); err != nil || items != 1 {

@@ -34,6 +34,7 @@
 
 <h2 id="security">Sign-in and security</h2>
 <p>Session length and inactivity timeout, how many failed sign-ins block an address and for how long (doubling for repeated blocks), and how long invitations work. Blocked addresses can be released here or on the server with <code>passzit-server --unblock-ip ADDRESS</code>.</p>
+<p><b>Trusted API clients</b>: single IP addresses of a central console such as FullZit. A wrong or expired <a href="/docs/admin-api">admin API token</a> from these addresses is answered with 401 and never blocks the address, so a forgotten token cannot lock the console out. Sign-ins to the web interface from these addresses are still counted and blocked as from anywhere else. Networks are not accepted here.</p>
 
 <h2 id="network">Network and access</h2>
 <p>The listen address, the networks allowed to connect (others are refused before TLS) and the public address used in invitation links. If you lock yourself out, run <code>passzit-server --reset-allowlist</code> on the server (it also clears the trusted proxies).</p>

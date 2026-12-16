@@ -21,6 +21,8 @@
       <label>{{.T "Counting period (minutes)"}}<input type="number" name="window_minutes" value="{{.Data.X.WindowMinutes}}" min="1" max="1440" required></label>
       <label>{{.T "Block length (minutes)"}}<input type="number" name="block_minutes" value="{{.Data.X.BlockMinutes}}" min="1" max="10080" required><small>{{.T "Doubles for every repeated block within a day (up to 7 days)."}}</small></label>
     </div>
+    <label>{{.T "Trusted API clients"}} <small>{{.T "optional"}}</small><textarea name="trusted_api_clients" rows="2" spellcheck="false" class="mono" placeholder="203.0.113.7">{{range .Data.X.TrustedAPIClients}}{{.}}
+{{end}}</textarea><small>{{.T "Single IP addresses of a central console (for example FullZit), one per line, no networks. A wrong or expired admin API token from these addresses is answered with 401 and never blocks the address. Sign-ins to the web interface from them stay protected as usual."}}</small></label>
     <p class="small muted">{{.T "Two-factor sign-in is always required. The vault itself locks earlier (Vault policy). Sign-ins from the server itself (127.0.0.1) are never blocked."}}</p>
     <div><button class="primary">{{.T "Save"}}</button></div>
   </form>

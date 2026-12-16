@@ -1,0 +1,52 @@
+<h1>Admin API</h1>
+<p class="lead">A central console such as FullZit reads the state of this server through <code>/api/v1/</code>: the version, how many users there are and how many have no two-factor sign-in, open invitations, updates and the console backup. The admin API never sees vault data.</p>
+
+<h2 id="boundary">What it can and cannot do</h2>
+<ul>
+  <li>It <b>reads counts and states only</b>. There is no admin API route to items, vaults, folders, attachments, secret links or the audit log, and none that changes anything.</li>
+  <li>It <b>cannot read or decrypt the vault</b>. Vault data is encrypted in the browser and the extension; the server holds no key that opens it, and an admin API token is no sign-in: it never gets a session or a vault key.</li>
+  <li>An admin API token (<code>pza_…</code>) works <b>only on <code>/api/v1/</code></b>. Every other route refuses it, and <code>/api/v1/</code> refuses session cookies and the device tokens of browser extensions (<code>pzd_…</code>).</li>
+  <li>The answers contain no e-mail addresses, names or vault names.</li>
+</ul>
+
+<h2 id="tokens">Making a token</h2>
+<ol>
+  <li>Open <b>Settings → Admin API</b> (administrators only).</li>
+  <li>Enter a name (for example <i>FullZit</i>), how long the token is valid (30, 90, 180 or 365 days) and the <b>allowed addresses</b>: the IP address of the console that uses it, or its network. Requests with the token from other addresses are refused and written to the audit log.</li>
+  <li>Enter a current code from your authenticator app. An open browser alone is not enough to make a token; wrong codes count toward the sign-in block.</li>
+  <li>Copy the token: it is shown <b>only once</b>. PassZit keeps only its hash; the list shows the start of the token, who made it, until when it is valid and when and from where it was last used.</li>
+</ol>
+<p>All administrators get an e-mail when a token is made (if e-mail is set up). Making, revoking and removing tokens are in the audit log.</p>
+<p>A token ends when it expires, when it is revoked (<b>Revoke</b>, effective at once) and when the administrator who made it is disabled, deleted or no longer an administrator. It does not come back if that account becomes an administrator again. Revoked and expired tokens can be removed from the list. After a restore from a console backup every admin API token is revoked: make a new one for the console.</p>
+
+<h2 id="network">Network and blocks</h2>
+<p>The console's address must be in the <b>allowed networks</b> (<a href="/docs/admin#network">Network and access</a>); other addresses are refused before TLS as for every request.</p>
+<p>A wrong, expired or revoked token counts toward the sign-in block of the address like a failed sign-in. So that a forgotten or expired token never locks the console out, add its address under <b>Trusted API clients</b> (<a href="/docs/admin#security">Sign-in and security</a>): from those addresses a wrong token gets 401 and is never counted toward the block; after 20 failed requests in a minute they get 429 until the minute is over. Sign-ins to the web interface from these addresses stay protected as usual. Only single addresses are accepted there, no networks.</p>
+<p>Each token may make 60 requests a minute; more get 429 with <code>Retry-After</code>.</p>
+
+<h2 id="endpoints">Endpoints</h2>
+<p>Send the token as <code>Authorization: Bearer pza_…</code>. All answers are JSON.</p>
+<p><code>GET /api/v1/zit/info</code> — what this server is:</p>
+<pre>{"product":"passzit","version":"0.9.12","api_version":1,
+ "features":["zit.info","zit.summary","error.v1","trusted_api_clients"],
+ "instance_id":"6f1c…","token":{"name":"FullZit","scopes":["read"],"expires_at":"2027-03-16T10:00:00Z"}}</pre>
+<p><code>instance_id</code> is made once per installation and kept by the console backup: a server restored from a backup keeps it, a new installation gets a new one. A central console can tell from it that a server was replaced. Two servers restored from the same backup share it; a backup made before 0.9.12 has none, so the restored server makes a new one.</p>
+<p><code>GET /api/v1/zit/summary</code> — counts and states:</p>
+<pre>{"ok":true,
+ "users":{"total":12,"disabled":1,"without_2fa":0,"admins":2,"pending_invites":1},
+ "update":{"available":false,"current":"0.9.12","latest":"0.9.12","channel":"stable","checked_at":"…"},
+ "backup":{"enabled":true,"status":"ok","last_run_at":"…","last_ok_at":"…"},
+ "tls":{"expires_at":"…","self_signed":false}}</pre>
+<p><code>backup.status</code> is <code>ok</code>, <code>failed</code> (with <code>last_error</code>), <code>never</code> or <code>running</code>; <code>ok</code> is false when the last backup failed; <code>last_error</code> is then <code>write_failed</code> or <code>copy_failed</code> (the details are on the Console backup page). <code>without_2fa</code> counts enabled accounts that have not finished setting up two-factor sign-in.</p>
+<p>Example:</p>
+<pre>curl -H "Authorization: Bearer pza_…" https://vault.example.com:8443/api/v1/zit/summary</pre>
+
+<h2 id="errors">Errors</h2>
+<p>Errors have the same form as in the other Zit products:</p>
+<pre>{"error":{"code":"expired_token","message":"The token has expired."}}</pre>
+<ul>
+  <li><b>401</b> <code>unauthorized</code> (no token), <code>invalid_token</code> (unknown, revoked, or its administrator is no longer one), <code>expired_token</code>, <code>address_not_allowed</code> — with <code>WWW-Authenticate: Bearer … error="invalid_token"</code> or <code>"expired_token"</code>. A central console should stop polling on the first 401.</li>
+  <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code> (only GET).</li>
+  <li><b>429</b> <code>blocked</code> (the address is blocked after failed attempts) or <code>rate_limited</code>, with <code>Retry-After</code>.</li>
+</ul>
+<p>The vault API used by the web vault and the extension (<code>/api/…</code> outside <code>/api/v1/</code>) keeps its own format.</p>

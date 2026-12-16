@@ -322,6 +322,12 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 				}
 			}
 		case frameDone:
+			// admin API tokens do not come back from a backup: one revoked
+			// after the backup was made must stay revoked, and a restored
+			// server is a new place for a central console to trust
+			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.admin_tokens') IS NOT NULL THEN UPDATE public.admin_tokens SET revoked_at = now() WHERE revoked_at IS NULL; END IF; END $$`); err != nil {
+				return fmt.Errorf("revoking admin API tokens: %w", err)
+			}
 			return tx.Commit(ctx)
 		default:
 			return fmt.Errorf("database dump: unexpected frame %q", typ)
