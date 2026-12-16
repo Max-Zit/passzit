@@ -11,6 +11,7 @@
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 [![CI](https://github.com/Max-Zit/passzit/actions/workflows/ci.yml/badge.svg)](https://github.com/Max-Zit/passzit/actions/workflows/ci.yml)
 [![Security scan](https://github.com/Max-Zit/passzit/actions/workflows/security.yml/badge.svg)](https://github.com/Max-Zit/passzit/actions/workflows/security.yml)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18235/badge)](https://www.bestpractices.dev/projects/18235)
 
 **Free, open-source, self-hosted password manager** for people and teams — your own server, end-to-end encrypted vaults, and browser extensions for Chrome, Edge, Firefox, Opera, Brave and Vivaldi.
 
