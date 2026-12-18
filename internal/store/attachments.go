@@ -27,12 +27,10 @@ func (s *Store) itemAccess(ctx context.Context, userID int64, itemID string) (bo
 
 // storageUsedSQL is what a user stores: files of items and secret links.
 // Files of a deleted user stay on shared items without an owner (migration
-// 011) and count toward nobody. Files in a vault the user is no longer in
-// (left it, removed, the item moved away) count toward nobody either: the
-// user can no longer delete them.
-const storageUsedSQL = `SELECT COALESCE((SELECT sum(a.size) FROM attachments a JOIN items i ON i.id=a.item_id
-		WHERE a.owner_id=$1 AND EXISTS (SELECT 1 FROM vault_members m WHERE m.vault_id=i.vault_id AND m.user_id=$1)), 0)
-	+ COALESCE((SELECT sum(length(data)) FROM sends WHERE owner_id=$1), 0)`
+// 011) and count toward nobody. Files the user uploaded to a vault they
+// left still count: otherwise leaving would free the quota again and again
+// (a manager of that vault can delete them).
+const storageUsedSQL = `SELECT COALESCE((SELECT sum(size) FROM attachments WHERE owner_id=$1), 0) + COALESCE((SELECT sum(length(data)) FROM sends WHERE owner_id=$1), 0)`
 
 // lockStorage serialises the changes of one user's storage (the check of
 // the limit and the insert), so parallel uploads cannot pass it together.

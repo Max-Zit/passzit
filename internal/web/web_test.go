@@ -675,6 +675,21 @@ func TestPolicyAndPrefs(t *testing.T) {
 	if pre.KDF != a.PolicyKDF {
 		t.Fatalf("kdf after upgrade %+v", pre.KDF)
 	}
+	// a policy with less memory (more passes) is no upgrade, even when an
+	// old web vault tab asks for it
+	if code, _ := admin.form("/settings/policy", url.Values{"lock_minutes": {"10"}, "clipboard_seconds": {"20"}, "min_password_length": {"14"}, "trash_days": {"7"}, "max_file_mb": {"1"}, "storage_mb": {"2"},
+		"kdf_m": {"19"}, "kdf_t": {"8"}, "kdf_p": {"2"}, "history_count": {"20"}}); code != http.StatusSeeOther {
+		t.Fatalf("policy: %d", code)
+	}
+	admin.must("GET", "/api/account", nil, &a)
+	cur, _ = admin.authKey(admin.email, admin.pw)
+	salt = vaultcrypto.Random(16)
+	mk, _ = vaultcrypto.MasterKey(admin.pw, salt, a.PolicyKDF)
+	wa, _ = vaultcrypto.Seal(vaultcrypto.Derive(mk, vaultcrypto.InfoWrap), admin.keys.account, vaultcrypto.AADAccountKey())
+	down := store.Keys{KDF: a.PolicyKDF, Salt: b64(salt), Auth: b64(vaultcrypto.Derive(mk, vaultcrypto.InfoAuth)), WrappedAccountKey: wa}
+	if code, _ := admin.do("POST", "/api/account/kdf", changePasswordReq{CurrentAuth: cur, Keys: down}, nil); code != http.StatusBadRequest {
+		t.Fatalf("upgrade to less memory: %d", code)
+	}
 }
 
 func TestDevNo2FA(t *testing.T) {

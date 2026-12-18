@@ -1408,7 +1408,9 @@ const handlers = {
     const res = await connectItem(id);
     if (!res.copy) return { ok: true };
     const copiedOK = await writeClipboard(res.value || "");
-    return { copy: res.copy, copied: copiedOK, clip: S.clipSeconds };
+    // not under "copy": a web vault of 0.9.12 or older would copy the
+    // missing value over the password; it shows "Opening …" instead
+    return { onClipboard: res.copy, copied: copiedOK, clip: S.clipSeconds };
   },
   async sync() { await sync(true); return { ok: true, count: S.items.size }; },
   // "Open with" on a MaxZit console the user added: answers at once whether

@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -69,37 +70,56 @@ func resetSchema(ctx context.Context, dbURL string, before map[string]bool) erro
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var stmts []string
+	var views, tabs, seqs []string
 	if before != nil {
 		known := []string{}
 		for n := range before {
 			known = append(known, n)
 		}
-		rows, err := tx.Query(ctx, `SELECT format('DROP %s IF EXISTS %I.%I',
-				CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END,
-				n.nspname, c.relname)
+		rows, err := tx.Query(ctx, `SELECT c.relkind::text, c.relname::text
 			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
 				AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
 				AND NOT (c.relname = ANY($1))
-			ORDER BY c.relkind IN ('v', 'm') DESC, c.relkind = 'S', c.relname`, known)
+			ORDER BY c.relname`, known)
 		if err != nil {
 			return err
 		}
-		if stmts, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		for rows.Next() {
+			var kind, name string
+			if err := rows.Scan(&kind, &name); err != nil {
+				rows.Close()
+				return err
+			}
+			q := "public." + pgx.Identifier{name}.Sanitize()
+			switch kind {
+			case "v":
+				views = append(views, "DROP VIEW IF EXISTS "+q)
+			case "m":
+				views = append(views, "DROP MATERIALIZED VIEW IF EXISTS "+q)
+			case "S":
+				seqs = append(seqs, q)
+			default:
+				tabs = append(tabs, q)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
 	}
-	tables := ""
-	for i, t := range store.Tables() {
-		if i > 0 {
-			tables += ", "
-		}
-		tables += "public." + pgx.Identifier{t}.Sanitize()
+	for _, t := range store.Tables() {
+		tabs = append(tabs, "public."+pgx.Identifier{t}.Sanitize())
 	}
-	stmts = append(stmts, "DROP TABLE IF EXISTS "+tables)
 	for _, s := range store.Sequences() {
-		stmts = append(stmts, "DROP SEQUENCE IF EXISTS public."+pgx.Identifier{s}.Sanitize())
+		seqs = append(seqs, "public."+pgx.Identifier{s}.Sanitize())
+	}
+	// new and own tables in one statement, then the sequences in one: a
+	// new table that an old one points to (or a new sequence an old column
+	// uses) goes together with it, still without CASCADE
+	stmts := append(views, "DROP TABLE IF EXISTS "+strings.Join(tabs, ", "))
+	if len(seqs) > 0 {
+		stmts = append(stmts, "DROP SEQUENCE IF EXISTS "+strings.Join(seqs, ", "))
 	}
 	for _, s := range stmts {
 		if _, err := tx.Exec(ctx, s); err != nil {

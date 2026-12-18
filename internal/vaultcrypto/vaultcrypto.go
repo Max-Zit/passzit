@@ -315,3 +315,10 @@ func ParseRecoveryKey(s string) ([]byte, error) {
 	}
 	return raw, nil
 }
+
+// Upgrades reports whether an account on have re-keys to want (kdfWeaker
+// in static/pz/common.js): only to settings that are stronger somewhere
+// and weaker nowhere, memory and passes each.
+func Upgrades(have, want KDF) bool {
+	return want.Validate() == nil && want.Stronger(have) && !have.Stronger(want)
+}

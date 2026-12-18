@@ -404,28 +404,38 @@ func (s *Store) changeKDFHistory(ctx context.Context, def vaultcrypto.KDF, note 
 	return h.Epochs, tx.Commit(ctx)
 }
 
-// cutKDFHistory drops dated changes that no longer change any answer:
-// every address has had time to pass both a change and the one after it,
-// and leaving the change out gives each starting setting the same result.
-// The starting settings always stay, so nothing ever moves back.
+// cutKDFHistory drops dated changes that no longer change any answer. Only
+// changes every address has passed count: the change and all before it are
+// older than fakeUpgradeSpread, so each address has walked all of them and
+// leaving one out must give each starting setting the same result there.
+// Later changes, still being walked, are never looked at. The starting
+// settings always stay, so nothing ever moves back.
 func cutKDFHistory(h []kdfEpoch, now time.Time) []kdfEpoch {
-	for i := 0; i < len(h)-1; i++ {
-		if h[i].Since.IsZero() || now.Before(h[i+1].Since.Add(fakeUpgradeSpread)) {
+	done := 0 // h[:done] is walked by every address
+	for done < len(h) && (h[done].Since.IsZero() || !now.Before(h[done].Since.Add(fakeUpgradeSpread))) {
+		done++
+	}
+	for i := 0; i < done; i++ {
+		if h[i].Since.IsZero() {
 			continue
 		}
-		without := append(slices.Clone(h[:i]), h[i+1:]...)
+		without := append(slices.Clone(h[:i]), h[i+1:done]...)
 		same := true
 		for _, b := range h {
 			if !b.Since.IsZero() {
 				break
 			}
-			if walkKDF(b.KDF, h, now, 0) != walkKDF(b.KDF, without, now, 0) {
+			// the answer and since when it holds (the salt) must both stay
+			k1, s1 := walkKDFSince(b.KDF, time.Time{}, h[:done], now, 0)
+			k2, s2 := walkKDFSince(b.KDF, time.Time{}, without, now, 0)
+			if k1 != k2 || !s1.Equal(s2) {
 				same = false
 				break
 			}
 		}
 		if same {
-			h = without
+			h = append(h[:i:i], h[i+1:]...)
+			done--
 			i--
 		}
 	}
@@ -439,20 +449,12 @@ func (s *Store) NoteKDFPolicy(ctx context.Context, def vaultcrypto.KDF) error {
 	return err
 }
 
-// upgrades reports whether a client on have re-keys to want after an
-// unlock (kdfWeaker in static/pz/common.js): only to settings that are
-// stronger somewhere and weaker nowhere (memory and passes each).
-func upgrades(have, want vaultcrypto.KDF) bool {
-	return want.Validate() == nil && want.Stronger(have) && !have.Stronger(want)
-}
+// upgrades: a client re-keys only where vaultcrypto.Upgrades says so.
+var upgrades = vaultcrypto.Upgrades
 
-// walkKDF follows the dated changes from k like an account whose owner
-// signs in delay after each change: it moves only where the client would.
-func walkKDF(k vaultcrypto.KDF, h []kdfEpoch, now time.Time, delay time.Duration) vaultcrypto.KDF {
-	k2, _ := walkKDFSince(k, time.Time{}, h, now, delay)
-	return k2
-}
-
+// walkKDFSince follows the dated changes from k like an account whose
+// owner signs in delay after each change: it moves only where the client
+// would, and returns since when the result holds.
 func walkKDFSince(k vaultcrypto.KDF, since time.Time, h []kdfEpoch, now time.Time, delay time.Duration) (vaultcrypto.KDF, time.Time) {
 	for _, e := range h {
 		if e.Since.IsZero() || now.Before(e.Since.Add(delay)) {

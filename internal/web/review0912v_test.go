@@ -286,9 +286,9 @@ func TestRotationBodyLimits(t *testing.T) {
 	}
 }
 
-// Files count toward their uploader only while the uploader is in the
-// vault (after leaving, the uploader can no longer delete them).
-func TestStorageOnlyOwnVaults(t *testing.T) {
+// Files keep counting toward their uploader after leaving the vault, so
+// leaving cannot free the quota again and again.
+func TestStorageKeptAfterLeaving(t *testing.T) {
 	e := newEnv(t)
 	admin := e.setupAdmin()
 	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
@@ -309,8 +309,8 @@ func TestStorageOnlyOwnVaults(t *testing.T) {
 	}
 	bob.must("DELETE", fmt.Sprintf("/api/vaults/%s/members/%d", vid, bobID), nil, nil)
 	bob.must("GET", "/api/storage", nil, &st)
-	if st["used"] != 0 {
-		t.Fatalf("storage after leaving %v", st)
+	if st["used"] != int64(len(blob)) {
+		t.Fatalf("leaving a vault must not free the quota: %v", st)
 	}
 }
 

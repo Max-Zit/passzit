@@ -214,7 +214,7 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   const connYes = inPage(connectIn, [probeDev.id]);
   const cq2 = await answerAsk("pageConnect", true);
   const cy = await connYes;
-  step("vault page: no password comes back to the page", cq2 && cy && cy !== "timeout" && !("value" in cy) && !JSON.stringify(cy).includes("Device-Pass-1"), JSON.stringify(cy));
+  step("vault page: no password comes back to the page", cq2 && cy && cy !== "timeout" && !("value" in cy) && !("copy" in cy) && !JSON.stringify(cy).includes("Device-Pass-1"), JSON.stringify(cy));
   // a vault tab the popup opens gets them at once (one unlock)
   await bg("openVault");
   const g = (await api.storage.session.get("pzVaultTab").catch(() => ({}))).pzVaultTab;

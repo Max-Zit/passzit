@@ -124,10 +124,21 @@ func (s *Server) apiUpgradeKDF(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", "Only the key derivation of the policy is accepted.")
 		return
 	}
+	u := userFrom(r)
+	// only to settings that are stronger somewhere and weaker nowhere (an
+	// old web vault tab still compares the product of memory and passes)
+	cur, err := s.store.AccountKeysOf(r.Context(), u.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !vaultcrypto.Upgrades(cur.KDF, p.KDF) {
+		apiError(w, http.StatusBadRequest, "invalid", "The key derivation of the policy is not stronger than the account's.")
+		return
+	}
 	if !s.checkCurrent(w, r, q.CurrentAuth) {
 		return
 	}
-	u := userFrom(r)
 	if err := s.store.SetMasterKeys(r.Context(), u.ID, q.Keys, sessionFrom(r).Hash); err != nil {
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
 		return

@@ -21,7 +21,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # The Debian CD signing key (https://www.debian.org/CD/verify), pinned by
 # its full fingerprint: SHA256SUMS must carry its signature.
-DEBIAN_CD_KEY=DF9B9C49EAA9298432589D76DA87E80D6294BE9B
+DEBIAN_CD_KEY=DF9B9C49EAA9298432589D76DA87E80D6294BE9B # public key fingerprint, not a secret  gitleaks:allow
 
 # fetch_netinst downloads the current Debian netinst ISO (kept in a cache)
 # and checks it, also when it comes from the cache, against Debian's

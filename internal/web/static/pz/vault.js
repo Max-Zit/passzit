@@ -702,12 +702,14 @@ async function connectItem(it) {
     setTimeout(() => { if (extWaits.delete(it.id)) resolve({ ok: false, error: t("The PassZit extension does not answer. Is it unlocked?") }); }, 130000);
   });
   if (!r.ok) { toast(r.error || t("The connection could not be opened."), true); return; }
-  if (r.copy) {
+  // extension 0.9.7 and later answer onClipboard, 0.9.6 and older copy + value
+  const what = r.onClipboard || r.copy;
+  if (what) {
     // the extension puts the password on the clipboard itself (the page
     // never gets it from there); where it could not, this tab copies its own
     const d = it.data || {};
-    if (!r.copied) await copy(r.copy === "password" ? (d.login && d.login.password) || "" : (d.ssh && d.ssh.passphrase) || "", true);
-    toast(r.copy === "password" ? t("The password is on the clipboard for the login prompt (cleared in %d seconds).", Math.max(r.clip || 30, 30)) : t("The key's passphrase is on the clipboard (cleared in %d seconds).", Math.max(r.clip || 30, 30)));
+    if (!r.copied) await copy(what === "password" ? (d.login && d.login.password) || "" : (d.ssh && d.ssh.passphrase) || "", true);
+    toast(what === "password" ? t("The password is on the clipboard for the login prompt (cleared in %d seconds).", Math.max(r.clip || 30, 30)) : t("The key's passphrase is on the clipboard (cleared in %d seconds).", Math.max(r.clip || 30, 30)));
   } else {
     toast(t("Opening %s…", (it.data.connect || {}).host || itemName(it)));
   }
