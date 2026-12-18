@@ -7,7 +7,8 @@
 #
 # OUT=file chooses the output, IMAGE=1 makes the variant build-images.sh
 # installs into a VM (it powers off at the end instead of restarting).
-# Needs xorriso, isolinux, cpio, gzip and wget (Debian / Proxmox host).
+# Needs xorriso, isolinux, cpio, gzip, wget, gpg and gpgv (Debian /
+# Proxmox host).
 set -eu
 
 pkg=$(readlink -f "${1:?usage: build-iso.sh passzit-server_X_amd64.deb [debian-netinst.iso]}")
@@ -18,23 +19,66 @@ out=${OUT:-$PWD/passzit-appliance-$ver.iso}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# fetch_netinst downloads the current Debian netinst ISO once (cached) and
-# checks it against Debian's SHA256SUMS.
+# The Debian CD signing key (https://www.debian.org/CD/verify), pinned by
+# its full fingerprint: SHA256SUMS must carry its signature.
+DEBIAN_CD_KEY=DF9B9C49EAA9298432589D76DA87E80D6294BE9B
+
+# fetch_netinst downloads the current Debian netinst ISO (kept in a cache)
+# and checks it, also when it comes from the cache, against Debian's
+# SHA256SUMS, whose signature by the Debian CD signing key is checked first.
 fetch_netinst() {
-    cache=/var/cache/passzit-appliance/debian-netinst.iso
+    dir=/var/cache/passzit-appliance
+    mkdir -p "$dir"
+    rm -f "$dir/debian-netinst.iso" # the cache name before 0.9.13
+    mirror=https://cdimage.debian.org/debian-cd/current/amd64/iso-cd
+    # (set -e does not hold inside $(...) || exit: every step returns)
+    wget -q -O "$tmp/sums" "$mirror/SHA256SUMS" || return 1
+    wget -q -O "$tmp/sums.sign" "$mirror/SHA256SUMS.sign" || return 1
+    keyring=$dir/debian-cd-signing-key.gpg
+    if [ ! -s "$keyring" ]; then
+        mkdir -m 700 "$tmp/gnupg" || return 1
+        # from Debian's key server, else from the page above; whatever
+        # comes, only the pinned key is exported and trusted
+        gpg --homedir "$tmp/gnupg" --batch --quiet --keyserver hkps://keyring.debian.org --recv-keys "$DEBIAN_CD_KEY" >&2 ||
+            { wget -q -O "$tmp/cd-key.txt" "https://www.debian.org/CD/key-${DEBIAN_CD_KEY#????????????????????????}.txt" &&
+                gpg --homedir "$tmp/gnupg" --batch --quiet --import "$tmp/cd-key.txt" >&2; }
+        gpg --homedir "$tmp/gnupg" --batch --list-keys "$DEBIAN_CD_KEY" >/dev/null || {
+            echo "cannot get the Debian CD signing key $DEBIAN_CD_KEY" >&2
+            return 1
+        }
+        gpg --homedir "$tmp/gnupg" --batch --export "$DEBIAN_CD_KEY" > "$keyring.part" &&
+            mv "$keyring.part" "$keyring" || return 1
+    fi
+    # gpgv accepts any key of the keyring: the signer must be the pinned key
+    if ! gpgv --keyring "$keyring" --status-fd 3 "$tmp/sums.sign" "$tmp/sums" 3>"$tmp/status" 2>/dev/null ||
+        ! grep -q "^\[GNUPG:\] VALIDSIG .* $DEBIAN_CD_KEY\$" "$tmp/status"; then
+        echo "SHA256SUMS of the Debian ISO is not signed by the Debian CD signing key" >&2
+        return 1
+    fi
+    name=$(awk '$2 ~ /netinst\.iso$/ && $2 !~ /edu|mac/ { print $2; exit }' "$tmp/sums")
+    case "$name" in "" | */* | .*) echo "no netinst ISO in SHA256SUMS" >&2; return 1 ;; esac
+    sum=$(awk -v n="$name" '$2 == n { print $1; exit }' "$tmp/sums")
+    cache=$dir/$name
+    if [ -f "$cache" ] && ! printf '%s  %s\n' "$sum" "$cache" | sha256sum -c - >/dev/null 2>&1; then
+        rm -f "$cache"
+    fi
     if [ ! -f "$cache" ]; then
-        mkdir -p "$(dirname "$cache")"
-        mirror=https://cdimage.debian.org/debian-cd/current/amd64/iso-cd
-        wget -q -O "$tmp/sums" "$mirror/SHA256SUMS"
-        name=$(awk '$2 ~ /netinst\.iso$/ && $2 !~ /edu|mac/ { print $2; exit }' "$tmp/sums")
         wget -q -O "$cache.part" "$mirror/$name"
-        (cd "$(dirname "$cache")" && awk -v n="$name" -v f="$(basename "$cache").part" '$2 == n { print $1 "  " f }' "$tmp/sums" | sha256sum -c - >/dev/null)
+        if ! printf '%s  %s\n' "$sum" "$cache.part" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "$cache.part"
+            echo "$name does not match the signed SHA256SUMS" >&2
+            return 1
+        fi
         mv "$cache.part" "$cache"
     fi
     echo "$cache"
 }
 
-netinst=${2:-$(fetch_netinst)}
+if [ -n "${2:-}" ]; then
+    netinst=$2
+else
+    netinst=$(fetch_netinst) || exit 1
+fi
 xorriso -osirrox on -indev "$netinst" -extract / "$tmp/cd" >/dev/null 2>&1
 chmod -R u+w "$tmp/cd"
 

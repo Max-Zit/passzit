@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/backup"
@@ -78,6 +81,7 @@ func run() error {
 	runHelper := flag.Bool("helper", false, "root helper: handle a request of the console (updates, time zone, network) and exit; started by passzit-helper.service")
 	restoreFile := flag.String("restore", "", "restore this backup file (database and data files) and exit; stop the server first")
 	restorePass := flag.String("restore-passphrase-file", "", "file with the passphrase of the backup (or set PASSZIT_BACKUP_PASSPHRASE)")
+	allowPlain := flag.Bool("allow-unencrypted", false, "with --restore: also restore a backup that is not encrypted (the console writes only encrypted ones; give no passphrase)")
 	healthcheck := flag.Bool("healthcheck", false, "check that the console of this data directory answers and exit (the container's HEALTHCHECK)")
 	setupToken := flag.Bool("setup-token", false, "print the setup token of a new server and exit")
 	flag.Parse()
@@ -136,7 +140,7 @@ func run() error {
 		return errors.New("database URL required (--db or PASSZIT_DB)")
 	}
 	if *restoreFile != "" {
-		return restoreBackup(ctx, *restoreFile, *restorePass, *dataDir, *dbURL)
+		return restoreBackup(ctx, *restoreFile, *restorePass, *dataDir, *dbURL, *allowPlain)
 	}
 	st, err := store.Open(ctx, *dbURL)
 	if err != nil {
@@ -287,10 +291,28 @@ func env(k, def string) string {
 }
 
 // startEmbeddedDB runs PostgreSQL from the data directory on a fixed
-// loopback port (development, tests and demos only).
+// loopback port (development, tests and demos only). Its superuser has a
+// random password kept in the data directory (pgpassword, 0600): other
+// users of the machine can reach the loopback port too.
 func startEmbeddedDB(dir string) (*embeddedpostgres.EmbeddedPostgres, string, error) {
 	const port = 54349
-	pg := embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().Port(port).
+	pass, saved, err := embeddedDBPassword(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	// A database folder made before the password file had "postgres": it
+	// starts with that once and gets the new password.
+	_, verr := os.Stat(filepath.Join(dir, "pgdata", "PG_VERSION"))
+	old := !saved && verr == nil
+	start := pass
+	if old {
+		start = "postgres"
+	} else if !saved {
+		if err := saveEmbeddedDBPassword(dir, pass); err != nil {
+			return nil, "", err
+		}
+	}
+	pg := embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().Port(port).Password(start).
 		DataPath(filepath.Join(dir, "pgdata")).RuntimePath(filepath.Join(dir, "pgrt")).
 		BinariesPath(filepath.Join(dir, "pgbin")).Database("passzit").Logger(io.Discard))
 	// A server that was killed (not stopped) leaves its PostgreSQL running;
@@ -305,13 +327,64 @@ func startEmbeddedDB(dir string) (*embeddedpostgres.EmbeddedPostgres, string, er
 	if err := pg.Start(); err != nil {
 		return nil, "", err
 	}
-	return pg, fmt.Sprintf("postgres://postgres:postgres@127.0.0.1:%d/passzit?sslmode=disable", port), nil
+	url := func(p string) string {
+		return fmt.Sprintf("postgres://postgres:%s@127.0.0.1:%d/passzit?sslmode=disable", p, port)
+	}
+	if old {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		c, err := pgx.Connect(ctx, url(start))
+		if err == nil {
+			// the password is hex: nothing to quote
+			_, err = c.Exec(ctx, "ALTER USER postgres PASSWORD '"+pass+"'")
+			_ = c.Close(ctx)
+		}
+		if err == nil {
+			err = saveEmbeddedDBPassword(dir, pass)
+		}
+		if err != nil {
+			_ = pg.Stop()
+			return nil, "", fmt.Errorf("setting a password: %w", err)
+		}
+	}
+	return pg, url(pass), nil
+}
+
+// embeddedDBPassword reads the embedded database's password, or makes a
+// new one (saved false).
+func embeddedDBPassword(dir string) (pass string, saved bool, err error) {
+	b, err := os.ReadFile(filepath.Join(dir, "pgpassword")) // #nosec G304 -- our data directory
+	switch {
+	case err == nil:
+		if p := strings.TrimSpace(string(b)); p != "" && strings.Trim(p, "0123456789abcdef") == "" {
+			return p, true, nil
+		}
+		return "", false, errors.New("pgpassword in the data directory is not a password of this server")
+	case !errors.Is(err, os.ErrNotExist):
+		return "", false, err
+	}
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return "", false, err
+	}
+	return hex.EncodeToString(raw), false, nil
+}
+
+func saveEmbeddedDBPassword(dir, pass string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "pgpassword.tmp")
+	if err := os.WriteFile(tmp, []byte(pass+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, "pgpassword"))
 }
 
 // restoreBackup puts a backup back (server stopped): the whole file is
 // read and checked first, then the database in one transaction, then the
 // data files. The server migrates to its own version when it starts.
-func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string) error {
+func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string, allowPlain bool) error {
 	pass := os.Getenv("PASSZIT_BACKUP_PASSPHRASE")
 	if passFile != "" {
 		b, err := os.ReadFile(passFile) // #nosec G304 -- the administrator names the file
@@ -325,6 +398,17 @@ func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string) e
 		return err
 	}
 	defer f.Close()
+	// The console writes only encrypted backups: an unencrypted file is
+	// restored only when asked for by name (someone who can write to the
+	// backups folder could have put it there).
+	head := make([]byte, 16)
+	n, _ := io.ReadFull(f, head)
+	if !backup.IsEncrypted(head[:n]) && pass == "" && !allowPlain {
+		return errors.New("restore: this backup is not encrypted; restore it only if you made it yourself, with --allow-unencrypted")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
 	m, err := backup.Restore(ctx, f, pass, dataDir, func(ctx context.Context, r io.Reader) error {
 		return store.RestoreDump(ctx, dbURL, r)
 	})

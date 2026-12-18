@@ -1,14 +1,18 @@
 package backup
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeDB string
@@ -143,5 +147,95 @@ func TestSafeRel(t *testing.T) {
 		if safeRel(p) != ok {
 			t.Errorf("safeRel(%q) = %v", p, !ok)
 		}
+	}
+}
+
+// An unencrypted backup is not restored with a passphrase: the console
+// writes only encrypted ones, so it is another file in its place.
+func TestUnencryptedWithPassphraseRefused(t *testing.T) {
+	src := t.TempDir()
+	_ = os.WriteFile(filepath.Join(src, "secret.key"), []byte("KEY"), 0o600)
+	var buf bytes.Buffer
+	if _, err := Create(context.Background(), fakeDB("rows"), src, t.TempDir(), "0.9.13", "", &buf); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	_, err := Restore(context.Background(), bytes.NewReader(buf.Bytes()), "the passphrase", t.TempDir(), func(context.Context, io.Reader) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, ErrNotEncrypted) || called {
+		t.Fatalf("err %v, database restored %v", err, called)
+	}
+}
+
+// A backup with two entries for one file is refused before the database
+// is restored (the second rename failed only after it).
+func TestDuplicateEntryRefused(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	now := time.Now()
+	raw, _ := json.Marshal(Manifest{Format: 1, Product: "PassZit", Files: []string{"secret.key"}})
+	for _, e := range []struct{ name, body string }{{manifestName, string(raw)}, {databaseName, "rows"}, {"files/secret.key", "ONE"}, {"files/secret.key", "TWO"}} {
+		if err := addBytes(tw, e.name, []byte(e.body), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	dst := t.TempDir()
+	called := false
+	_, err := Restore(context.Background(), &buf, "", dst, func(context.Context, io.Reader) error {
+		called = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "twice") || called {
+		t.Fatalf("err %v, database restored %v", err, called)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dst, "*.restore")); len(left) > 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// secret.key and the certificates may be links to mounted secrets (Docker,
+// Kubernetes): the backup holds the files they point to; a broken link
+// fails the backup instead of leaving the file out.
+func TestLinkedDataFiles(t *testing.T) {
+	secrets := t.TempDir()
+	_ = os.WriteFile(filepath.Join(secrets, "key"), []byte("KEY"), 0o600)
+	_ = os.MkdirAll(filepath.Join(secrets, "..2026_12_18", "x"), 0o700)
+	_ = os.WriteFile(filepath.Join(secrets, "..2026_12_18", "console.crt"), []byte("CRT"), 0o600)
+	src := t.TempDir()
+	if err := os.Symlink(filepath.Join(secrets, "key"), filepath.Join(src, "secret.key")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	// Kubernetes: tls/console.crt -> ..data/console.crt -> ..2026_12_18/
+	_ = os.MkdirAll(filepath.Join(src, "tls"), 0o700)
+	_ = os.Rename(filepath.Join(secrets, "..2026_12_18"), filepath.Join(src, "tls", "..2026_12_18"))
+	if err := os.Symlink("..2026_12_18", filepath.Join(src, "tls", "..data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..data", "console.crt"), filepath.Join(src, "tls", "console.crt")); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	m, err := Create(context.Background(), fakeDB("rows"), src, t.TempDir(), "0.9.13", "", &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(m.Files, ",") != "secret.key,tls/console.crt" {
+		t.Fatalf("files %v", m.Files)
+	}
+	dst := t.TempDir()
+	if _, err := Restore(context.Background(), &buf, "", dst, func(context.Context, io.Reader) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "tls", "console.crt")); string(b) != "CRT" {
+		t.Fatalf("certificate %q", b)
+	}
+	_ = os.Remove(filepath.Join(secrets, "key"))
+	if _, err := Create(context.Background(), fakeDB("rows"), src, t.TempDir(), "0.9.13", "", io.Discard); err == nil {
+		t.Fatal("a broken link was left out silently")
 	}
 }

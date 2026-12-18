@@ -4,7 +4,9 @@ name: Container image
 # release and publishes it to ghcr.io/max-zit/passzit:
 #   release candidate (pre-release)  -> :<version> and :testing
 #   official release                 -> :<version> and :latest
-# When a candidate is promoted, the same image is tagged :latest (no rebuild).
+# When a candidate is promoted, the same image is tagged :latest (no rebuild)
+# when its label shows it was built from the final signed package (the
+# SHA-256 of the package that relsign verified); otherwise it is rebuilt.
 
 on:
   release:
@@ -48,7 +50,6 @@ jobs:
         id: v
         env:
           EVENT: ${{ github.event_name }}
-          ACTION: ${{ github.event.action }}
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
           IN_VERSION: ${{ inputs.version }}
@@ -64,22 +65,19 @@ jobs:
           case "$channel" in testing|latest|none) ;; *) echo "bad channel $channel"; exit 1;; esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          # A promoted candidate already has its image: only the tag moves.
-          if [ "$ACTION" = released ] && docker manifest inspect "$IMAGE:$version" >/dev/null 2>&1; then
-            echo "retag=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ steps.v.outputs.version }}
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.v.outputs.retag != 'true'
         with:
           go-version-file: go.mod
 
+      # Always, also for a promotion: the image must match the package the
+      # release signs now.
       - name: Download and verify the signed server package
-        if: steps.v.outputs.retag != 'true'
+        id: pkg
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
@@ -87,14 +85,34 @@ jobs:
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -D packaging/docker \
             -p manifest.json -p manifest.json.sig -p "$deb"
           go run ./tools/relsign verify -dir packaging/docker -file "$deb"
+          echo "sha256=$(sha256sum "packaging/docker/$deb" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # A promoted candidate already has its image: only the tag moves, if
+      # the image was built from this very package (its label says so).
+      - name: Existing image
+        id: existing
+        env:
+          ACTION: ${{ github.event.action }}
+          VERSION: ${{ steps.v.outputs.version }}
+          SHA: ${{ steps.pkg.outputs.sha256 }}
+        run: |
+          if [ "$ACTION" = released ] && docker pull -q "$IMAGE:$VERSION" >/dev/null 2>&1; then
+            label=$(docker inspect --format '{{ index .Config.Labels "com.maxzit.passzit.package-sha256" }}' "$IMAGE:$VERSION")
+            if [ "$label" = "$SHA" ]; then
+              echo "retag=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "the image $IMAGE:$VERSION was not built from the signed package (label '$label'); building it again"
+            fi
+          fi
 
       - name: Build and push
-        if: steps.v.outputs.retag != 'true'
+        if: steps.existing.outputs.retag != 'true'
         env:
           VERSION: ${{ steps.v.outputs.version }}
           CHANNEL: ${{ steps.v.outputs.channel }}
+          SHA: ${{ steps.pkg.outputs.sha256 }}
         run: |
-          docker build --pull --build-arg VERSION="$VERSION" -t "$IMAGE:$VERSION" packaging/docker
+          docker build --pull --build-arg VERSION="$VERSION" --label "com.maxzit.passzit.package-sha256=$SHA" -t "$IMAGE:$VERSION" packaging/docker
           docker push "$IMAGE:$VERSION"
           if [ "$CHANNEL" != none ]; then
             docker tag "$IMAGE:$VERSION" "$IMAGE:$CHANNEL"
@@ -102,7 +120,7 @@ jobs:
           fi
 
       - name: Tag the existing image
-        if: steps.v.outputs.retag == 'true'
+        if: steps.existing.outputs.retag == 'true'
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"

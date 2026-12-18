@@ -18,8 +18,15 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 mkdir -p /usr/share/doc/passzit
 install -m 0644 SOURCE-CODE.txt /usr/share/doc/passzit/SOURCE-CODE.txt
 dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/doc/passzit/debian-packages.txt
-# The administrator chooses its own password at the first sign-in.
+# The administrator chooses its own password at the first sign-in. The
+# installer's fixed password is locked here; the first start gives the
+# account a random first password shown only on the console screen
+# (passzit-appliance-boot first-password), so nobody on the network can
+# sign in over SSH before the owner. pzadmin stays in the sudo group: root
+# has no password, so sudo with the owner's own password is the way to
+# maintain the appliance; the menu itself needs no password (sudoers).
 chage -d 0 pzadmin
+usermod -L pzadmin
 usermod -aG sudo pzadmin
 # systemd-networkd with DHCP on whatever adapter the machine has, and DNS
 # from the lease (systemd-resolved): the same on a server and in every copy

@@ -8,3 +8,13 @@ Type=oneshot
 # and the program, installs, and rolls back if the console does not start.
 ExecStart=/usr/bin/passzit-server --helper --data-dir /var/lib/passzit
 TimeoutStartSec=30min
+# Only what cannot get in the way of apt/dpkg/dnf, their package scripts
+# (sysctl, systemctl), networkctl, timedatectl and hostnamectl: home
+# folders read-only, its own /tmp, no cgroup changes, native system calls.
+# Not ProtectKernelTunables (the package script applies sysctl settings)
+# nor ProtectKernelModules (package scripts of dependencies may need
+# /lib/modules, e.g. initramfs).
+ProtectHome=read-only
+PrivateTmp=true
+ProtectControlGroups=true
+SystemCallArchitectures=native

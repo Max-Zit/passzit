@@ -2,7 +2,9 @@
 # Runs at every start of the PassZit appliance (as root):
 #  - grows the root file system when the VM disk was enlarged,
 #  - writes the text of the login screen (/etc/issue).
-# "passzit-appliance-boot issue" only rewrites the screen text.
+# "passzit-appliance-boot issue" only rewrites the screen text;
+# "passzit-appliance-boot first-password" gives pzadmin its random first
+# password (the first start, and appliances updated from before 0.9.13).
 
 log() { echo "passzit-appliance-boot: $*"; }
 
@@ -68,6 +70,54 @@ setup_token() {
     [ ${#t} -le 64 ] && printf '%s' "$t"
 }
 
+# pzadmin's first password is random, made on this machine and shown only
+# on its own screen (/etc/issue is not shown over SSH): with a fixed
+# first password anyone on the network could sign in over SSH before the
+# owner, choose the password and become root with sudo. It stays until
+# pzadmin chooses its own password at the first sign-in (the password is
+# expired, so it must); /etc/passzit is root's.
+FIRST_PW=/etc/passzit/first-password
+
+# first_pw_pending: pzadmin has not chosen its own password yet (the last
+# change is day 0, set by chage -d 0).
+first_pw_pending() {
+    [ "$(getent shadow pzadmin | cut -d: -f3)" = 0 ]
+}
+
+# first_password makes the random first password once; when pzadmin has
+# its own password, the file goes.
+first_password() {
+    getent passwd pzadmin >/dev/null || return 0
+    if ! first_pw_pending; then
+        rm -f "$FIRST_PW"
+        return 0
+    fi
+    [ -f "$FIRST_PW" ] && [ ! -L "$FIRST_PW" ] && [ -s "$FIRST_PW" ] && return 0
+    # 12 letters and digits without look-alikes (about 59 bits), easy to
+    # type on a VM console: xxxx-xxxx-xxxx
+    pw=$(head -c 2048 /dev/urandom | tr -dc 'abcdefghjkmnpqrstuvwxyz23456789' | head -c 12)
+    [ ${#pw} -eq 12 ] || return 1
+    pw=$(printf '%s' "$pw" | sed 's/^\(....\)\(....\)/\1-\2-/')
+    mkdir -p /etc/passzit
+    rm -f "$FIRST_PW.tmp"
+    (umask 077 && printf '%s\n' "$pw" > "$FIRST_PW.tmp") || return 1
+    # chpasswd reads it from its input (never on a command line); the
+    # password is expired again right after, so it must be changed
+    printf 'pzadmin:%s\n' "$pw" | chpasswd || { rm -f "$FIRST_PW.tmp"; return 1; }
+    chage -d 0 pzadmin || return 1
+    mv -f "$FIRST_PW.tmp" "$FIRST_PW"
+    log "pzadmin has a new random first password (shown on the console screen)"
+}
+
+# first_password_text is the first password while it is still valid.
+first_password_text() {
+    first_pw_pending || return 0
+    [ -f "$FIRST_PW" ] && [ ! -L "$FIRST_PW" ] || return 0
+    p=$(head -c 40 "$FIRST_PW")
+    case "$p" in "" | *[!a-z0-9-]*) return 0 ;; esac
+    printf '%s' "$p"
+}
+
 # write_issue shows the console's address and, until the first
 # administrator exists, the setup token.
 write_issue() {
@@ -80,23 +130,45 @@ write_issue() {
     else
         setup="Sign in with your PassZit account."
     fi
+    pw=$(first_password_text)
+    first=""
+    if [ -n "$pw" ]; then
+        first="                 First password: $pw
+                 (you choose your own at the first sign-in)
+"
+    fi
     # \4 is the current IPv4 address, filled in by the login prompt.
-    cat > /etc/issue <<ISSUE
+    # Readable by root only (agetty runs as root): the first password must
+    # not be readable by the console user. A new file, then renamed, so it
+    # is never readable while it is written.
+    rm -f /etc/issue.tmp
+    (umask 077 && cat > /etc/issue.tmp) <<ISSUE
 PassZit appliance - \n
 
   Web vault:     https://\4$suffix
   $setup
 
-  Setup menu:    sign in here as pzadmin (first password: passzit,
-                 must be changed) - network, time zone, restore.
-
+  Setup menu:    sign in here as pzadmin - network, time zone, restore.
+$first
 ISSUE
+    mv -f /etc/issue.tmp /etc/issue
 }
 
+# One at a time (the first start, the boot script and a package update
+# may meet).
+if command -v flock >/dev/null 2>&1; then
+    exec 9>/run/passzit-appliance-boot.lock && flock 9
+fi
+
 case "${1:-}" in
-issue) write_issue ;;
+issue)
+    first_password || log "could not make the first password"
+    write_issue
+    ;;
+first-password) first_password ;;
 *)
     grow_root || log "could not grow the root file system"
+    first_password || log "could not make the first password"
     write_issue
     ;;
 esac

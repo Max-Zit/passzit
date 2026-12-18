@@ -99,6 +99,9 @@ type Helper struct {
 	// after checking it, so a swapped directory or link cannot redirect
 	// what root reads and writes.
 	hdir *os.Root
+	// before lists the relations in the database's public schema when an
+	// update began (see resetSchema).
+	before map[string]bool
 }
 
 // RunCommand runs a program (the real Run).
