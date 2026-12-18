@@ -32,13 +32,16 @@ export function parseCSV(text) {
 }
 
 // A cell that starts like a formula (= + - @, tab, CR) gets an apostrophe,
-// so a spreadsheet shows it as text instead of running it; the import
-// takes the apostrophe away again.
+// so a spreadsheet shows it as text instead of running it. A value that
+// already starts with apostrophes before such a character gets one more,
+// so the import of a PassZit CSV (and only of one: other programs do not
+// add them) takes exactly one away and gets the value back as it was.
 const FORMULA = /^[=+\-@\t\r]/;
+const ESCAPED = /^'+[=+\-@\t\r]/;
 
 function csvField(v) {
   let s = v === undefined || v === null ? "" : String(v);
-  if (FORMULA.test(s)) s = "'" + s;
+  if (FORMULA.test(s) || ESCAPED.test(s)) s = "'" + s;
   return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
@@ -87,15 +90,46 @@ function columns(header) {
   return map;
 }
 
+// The columns of PassZit's own CSV export. Newer exports add
+// "passzit_fields" (the fields as JSON, with their hidden flag) and escape
+// leading apostrophes (ESCAPED); older ones have only these ten.
+const OWN_HEADER = ["folder", "favorite", "type", "name", "url", "username", "password", "totp", "notes", "fields"];
+const OWN_FIELDS = "passzit_fields";
+
+// ownCSV tells PassZit's own export apart: 0 not ours, 1 an older export, 2 a current one.
+function ownCSV(header) {
+  const h = header.map((x) => x.trim().toLowerCase());
+  if (!OWN_HEADER.every((x, i) => h[i] === x)) return 0;
+  return h[OWN_HEADER.length] === OWN_FIELDS ? 2 : 1;
+}
+
+// ownFields reads the JSON column of a current export (null: none or damaged).
+function ownFields(v) {
+  if (!v) return null;
+  let list;
+  try { list = JSON.parse(v); } catch (e) { return null; }
+  if (!Array.isArray(list)) return null;
+  return list.filter((f) => f && typeof f === "object").map((f) => ({ name: String(f.name ?? ""), value: String(f.value ?? ""), hidden: !!f.hidden }));
+}
+
 export function fromCSV(text) {
   const rows = parseCSV(text);
   if (rows.length < 1) throw new Error("empty");
   const col = columns(rows[0]);
   if (col.password === undefined && col.notes === undefined) throw new Error("unknown");
-  const get = (r, k) => {
-    const v = col[k] !== undefined ? r[col[k]] || "" : "";
-    return v[0] === "'" && FORMULA.test(v.slice(1)) ? v.slice(1) : v;
+  // Only PassZit adds an apostrophe before formula characters: in files of
+  // other programs a leading apostrophe is part of the value (a password
+  // like '-x9). A current PassZit export escapes real leading apostrophes,
+  // so one comes off; an older one did not, so one comes off before a
+  // formula character only (as those versions did).
+  const own = ownCSV(rows[0]);
+  const unescape = (v) => {
+    if (own === 2) return ESCAPED.test(v) ? v.slice(1) : v;
+    if (own === 1) return v[0] === "'" && FORMULA.test(v.slice(1)) ? v.slice(1) : v;
+    return v;
   };
+  const get = (r, k) => unescape(col[k] !== undefined ? r[col[k]] || "" : "");
+  const jsonCol = own === 2 ? OWN_HEADER.length : -1;
   const items = [];
   for (const r of rows.slice(1)) {
     if (r.every((x) => !x)) continue;
@@ -111,9 +145,13 @@ export function fromCSV(text) {
     it.login.password = get(r, "password");
     it.login.totp = get(r, "totp");
     it.login.urls = lastpassNote ? [] : url.split(/[\n,]+/);
-    for (const line of get(r, "fields").split("\n")) {
-      const m = line.match(/^([^:]+):\s?(.*)$/);
-      if (m) it.fields.push({ name: m[1], value: m[2], hidden: false });
+    const exact = jsonCol >= 0 ? ownFields(unescape(r[jsonCol] || "")) : null;
+    if (exact) it.fields = exact;
+    else {
+      for (const line of get(r, "fields").split("\n")) {
+        const m = line.match(/^([^:]+):\s?(.*)$/);
+        if (m) it.fields.push({ name: m[1], value: m[2], hidden: false });
+      }
     }
     items.push(finish(it));
   }
@@ -124,25 +162,28 @@ export function fromCSV(text) {
 
 export function fromBitwarden(data) {
   if (data.encrypted) throw new Error("bitwarden-encrypted");
-  const folders = {};
-  for (const f of data.folders || []) folders[f.id] = f.name;
+  // the file comes from outside: lists that are not lists and values that
+  // are not text are taken as empty, not as a reason to fail the import
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
+  const s = (v) => (v == null || typeof v === "object" ? "" : String(v));
+  const folders = new Map();
+  for (const f of list(data.folders)) folders.set(f.id, s(f.name));
   const items = [];
-  for (const b of data.items || []) {
+  for (const b of list(data.items)) {
     // 1 login, 2 secure note, 3 card, 4 identity, 5 SSH key
     const type = { 1: "login", 2: "note", 3: "card", 4: "identity", 5: "sshkey" }[b.type];
     if (!type) continue;
     const it = blankItem(type);
-    it.name = b.name || "";
-    it.notes = b.notes || "";
+    it.name = s(b.name);
+    it.notes = s(b.notes);
     it.favorite = !!b.favorite;
-    it.folder = folders[b.folderId] || "";
-    if (b.login) {
-      it.login.username = b.login.username || "";
-      it.login.password = b.login.password || "";
-      it.login.totp = b.login.totp || "";
-      it.login.urls = (b.login.uris || []).map((u) => u.uri || "").filter(Boolean);
+    it.folder = folders.get(b.folderId) || "";
+    if (b.login && typeof b.login === "object") {
+      it.login.username = s(b.login.username);
+      it.login.password = s(b.login.password);
+      it.login.totp = s(b.login.totp);
+      it.login.urls = list(b.login.uris).map((u) => s(u.uri)).filter(Boolean);
     }
-    const s = (v) => (v == null ? "" : String(v));
     if (type === "card" && b.card) {
       const c = b.card;
       it.card = { holder: s(c.cardholderName), number: s(c.number), expMonth: s(c.expMonth), expYear: s(c.expYear), code: s(c.code), brand: s(c.brand) };
@@ -156,7 +197,7 @@ export function fromBitwarden(data) {
       const k = b.sshKey;
       it.ssh = { privateKey: s(k.privateKey), publicKey: s(k.publicKey), passphrase: "", fingerprint: s(k.keyFingerprint) };
     }
-    for (const f of b.fields || []) it.fields.push({ name: f.name || "", value: f.value || "", hidden: f.type === 1 });
+    for (const f of list(b.fields)) it.fields.push({ name: s(f.name), value: s(f.value), hidden: f.type === 1 });
     items.push(finish(it));
   }
   return { format: "Bitwarden", items };
@@ -222,13 +263,17 @@ export async function importEncrypted(file, password) {
   }
 }
 
-// exportCSV writes items (with folder names) as PassZit CSV.
+// exportCSV writes items (with folder names) as PassZit CSV. "fields" is
+// readable by people and other programs; "passzit_fields" keeps them
+// exactly (hidden flag, line breaks, ":" in names) for PassZit's import.
 export function exportCSV(items) {
-  const rows = [["folder", "favorite", "type", "name", "url", "username", "password", "totp", "notes", "fields"]];
+  const rows = [[...OWN_HEADER, OWN_FIELDS]];
   for (const d of items) {
     const l = d.login || {};
+    const fields = d.fields || [];
     rows.push([d.folderName || "", d.favorite ? "1" : "", d.type || "login", d.name || "", (l.urls || []).join("\n"), l.username || "", l.password || "",
-      l.totp || "", d.notes || "", (d.fields || []).map((f) => f.name + ": " + f.value).join("\n")]);
+      l.totp || "", d.notes || "", fields.map((f) => f.name + ": " + f.value).join("\n"),
+      fields.length ? JSON.stringify(fields.map((f) => ({ name: f.name || "", value: f.value || "", hidden: !!f.hidden }))) : ""]);
   }
   return toCSV(rows);
 }
