@@ -2,8 +2,10 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/max-zit/passzit/internal/store"
@@ -18,6 +20,10 @@ func (s *Server) sharingErr(w http.ResponseWriter, r *http.Request, err error) {
 		apiError(w, http.StatusConflict, "last_manager", s.msg(r, "A vault needs at least one manager."))
 	case errors.Is(err, store.ErrOwnMembership):
 		apiError(w, http.StatusForbidden, "own", s.msg(r, err.Error()))
+	case errors.Is(err, store.ErrLimitedManager):
+		apiError(w, http.StatusForbidden, "limited_manager", s.msg(r, err.Error()))
+	case errors.Is(err, store.ErrGroupMembership):
+		apiError(w, http.StatusConflict, "group_member", s.msg(r, err.Error()))
 	case errors.Is(err, store.ErrConflict):
 		apiError(w, http.StatusConflict, "exists", s.msg(r, "The name is already used."))
 	default:
@@ -62,13 +68,19 @@ type vaultDataReq struct {
 	Data string `json:"data"`
 }
 
+type renameVaultReq struct {
+	Data string `json:"data"`
+	// KeyVersion is the vault key the name is sealed with
+	KeyVersion *int `json:"key_version"`
+}
+
 func (s *Server) apiRenameVault(w http.ResponseWriter, r *http.Request) {
-	var q vaultDataReq
+	var q renameVaultReq
 	if !readJSON(w, r, 4<<10, &q) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.store.RenameVault(r.Context(), userFrom(r).ID, id, q.Data); err != nil {
+	if err := s.store.RenameVault(r.Context(), userFrom(r).ID, id, q.Data, q.KeyVersion); err != nil {
 		s.sharingErr(w, r, err)
 		return
 	}
@@ -114,20 +126,33 @@ func (s *Server) apiPutMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	added, err := s.store.PutMember(r.Context(), u.ID, u.Email, id, q)
+	res, err := s.store.PutMember(r.Context(), u.ID, u.Email, id, q)
 	if err != nil {
 		s.sharingErr(w, r, err)
 		return
 	}
-	what := "rights of user %d set to %s"
-	if added {
-		what = "user %d added with rights %s"
-	}
-	if q.ExpiresAt != nil {
-		s.audit(r, "vault.member", "vault:"+id, what+" until %s", q.UserID, q.Rights, q.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
+	// the rights as stored, not as asked: through a group they come from
+	// the group, temporary rights may stay, a limited manager's grants end
+	const at = "2006-01-02 15:04 UTC"
+	var b strings.Builder
+	if res.Added {
+		fmt.Fprintf(&b, "user %d added with rights %s", q.UserID, res.Rights)
 	} else {
-		s.audit(r, "vault.member", "vault:"+id, what, q.UserID, q.Rights)
+		fmt.Fprintf(&b, "rights of user %d set to %s", q.UserID, res.Rights)
 	}
+	if res.RightsUntil != nil {
+		fmt.Fprintf(&b, " until %s, then %s", res.RightsUntil.UTC().Format(at), res.BaseRights)
+	}
+	if q.GroupID != nil {
+		fmt.Fprintf(&b, " through group %d", *q.GroupID)
+	}
+	if res.ExpiresAt != nil {
+		fmt.Fprintf(&b, "; access until %s", res.ExpiresAt.UTC().Format(at))
+	}
+	if res.TemporaryEnded {
+		b.WriteString("; temporary rights ended")
+	}
+	s.audit(r, "vault.member", "vault:"+id, "%s", b.String())
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -151,6 +176,40 @@ func (s *Server) apiRemoveMember(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// Requests that may carry large bodies (a key rotation of a large vault,
+// an import batch) are read a few at a time across the whole server: each
+// may hold many megabytes in memory.
+const (
+	bigBodySize  = 8 << 20
+	bigBodySlots = 4
+)
+
+var (
+	bigBodies = make(chan struct{}, bigBodySlots)
+	// bigBodyWait is how long a request waits for a slot (tests shorten it)
+	bigBodyWait = 30 * time.Second
+)
+
+// bigBody takes a slot for a request body of up to limit bytes (small ones
+// need none). It answers 503 when no slot frees up in time; release must
+// be called when ok.
+func (s *Server) bigBody(w http.ResponseWriter, r *http.Request, limit int64) (release func(), ok bool) {
+	if limit < bigBodySize {
+		return func() {}, true
+	}
+	t := time.NewTimer(bigBodyWait)
+	defer t.Stop()
+	select {
+	case bigBodies <- struct{}{}:
+		return func() { <-bigBodies }, true
+	case <-r.Context().Done():
+	case <-t.C:
+	}
+	w.Header().Set("Retry-After", "30")
+	apiError(w, http.StatusServiceUnavailable, "busy", s.msg(r, "The server is busy with other large requests. Try again in a minute."))
+	return nil, false
+}
+
 func (s *Server) apiRotateVault(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// The request holds every item of the vault sealed again: its limit
@@ -160,6 +219,11 @@ func (s *Server) apiRotateVault(w http.ResponseWriter, r *http.Request) {
 		s.sharingErr(w, r, err)
 		return
 	}
+	release, ok := s.bigBody(w, r, limit)
+	if !ok {
+		return
+	}
+	defer release()
 	// a large vault takes longer than the server's usual read time
 	rc := http.NewResponseController(w)
 	d := time.Minute + time.Duration(limit>>20)*time.Second // about 1 MB/s
@@ -269,10 +333,20 @@ func (s *Server) apiMoveItem(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, store.MaxItemData+1024, &q) {
 		return
 	}
-	rev, err := s.store.MoveItem(r.Context(), userFrom(r).ID, r.PathValue("id"), q.VaultID, q.Data, q.Revision, q.KeyVersion)
+	id := r.PathValue("id")
+	rev, mv, err := s.store.MoveItem(r.Context(), userFrom(r).ID, id, q.VaultID, q.Data, q.Revision, q.KeyVersion)
 	if err != nil {
 		s.vaultErr(w, r, err)
 		return
+	}
+	// items leaving or entering a shared vault are in its log (the other
+	// members lose or gain them)
+	if mv.From != mv.To && (mv.FromShared || mv.ToShared) {
+		target := "vault:" + mv.From
+		if !mv.FromShared {
+			target = "vault:" + mv.To
+		}
+		s.audit(r, "item.move", target, "item %s moved from vault %s to vault %s", id, mv.From, mv.To)
 	}
 	writeJSON(w, http.StatusOK, revResp{Revision: rev})
 }

@@ -559,7 +559,12 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 	}
 	defer tx.Rollback(ctx)
 	if disabled {
-		// disabled users do not count as managers
+		// disabled users do not count as managers; the vaults they manage
+		// are locked first (vault rows before user rows, as everywhere),
+		// so two managers disabled at once cannot both pass the check
+		if err := lockManagedVaults(ctx, tx, id); err != nil {
+			return err
+		}
 		var was bool
 		if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&was); err != nil {
 			return notFound(err)
@@ -668,6 +673,10 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// locked before the count, as in UpdateUser
+	if err := lockManagedVaults(ctx, tx, id); err != nil {
+		return err
+	}
 	if n, err := lastManagerOf(ctx, tx, id); err != nil {
 		return err
 	} else if n > 0 {

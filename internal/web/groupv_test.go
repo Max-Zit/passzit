@@ -211,7 +211,7 @@ func TestItemKeyVersion(t *testing.T) {
 	admin.must("POST", "/api/items/"+p+"/move", moveReq{VaultID: vid, Data: admin.sealItem(vid, p, map[string]any{"name": "p"}), Revision: pr.Revision, KeyVersion: &v2}, nil)
 	admin.must("POST", "/api/items", batchReq{Items: []store.NewItem{{ID: c, VaultID: vid, Data: admin.sealItem(vid, c, map[string]any{"name": "c"}), KeyVersion: &v2}}}, nil)
 	// the re-key request limit: for managers only
-	if l, err := e.st.RotationLimit(ctx, adminID, vid); err != nil || l < 64<<20 {
+	if l, err := e.st.RotationLimit(ctx, adminID, vid); err != nil || l < 1<<20 || l >= 64<<20 {
 		t.Fatalf("limit %d %v", l, err)
 	}
 	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
