@@ -93,8 +93,12 @@ func TestFakeKDFWeakerPolicy(t *testing.T) {
 		if got := fakeAt([]kdfEpoch{{KDF: strong}, {KDF: weak, Since: t0}}, picks(i), later); got != strong {
 			t.Fatalf("moved to a weaker policy: %+v", got)
 		}
-		if got := fakeAt([]kdfEpoch{{KDF: pb}, {KDF: pb2, Since: t0}}, picks(i), later); got != pb {
-			t.Fatalf("PBKDF2 to PBKDF2 is no re-key in the client: %+v", got)
+		if got := fakeAt([]kdfEpoch{{KDF: pb2}, {KDF: pb, Since: t0}}, picks(i), later); got != pb2 {
+			t.Fatalf("fewer PBKDF2 passes are no re-key in the client: %+v", got)
+		}
+		// less memory but more passes: weaker somewhere, so no re-key
+		if got := fakeAt([]kdfEpoch{{KDF: weak}, {KDF: vaultcrypto.KDF{Alg: "argon2id", M: 32768, T: 10, P: 4}, Since: t0}}, picks(i), later); got != weak {
+			t.Fatalf("moved to less memory: %+v", got)
 		}
 		if got := fakeAt([]kdfEpoch{{KDF: weak}, {KDF: strong, Since: t0}, {KDF: weak, Since: t0.Add(time.Hour)}}, picks(i), later); got != weak && got != strong {
 			t.Fatalf("unexpected %+v", got)
@@ -108,7 +112,7 @@ func TestFakeKDFWeakerPolicy(t *testing.T) {
 			t.Fatalf("a weaker step moved address %d: %+v → %+v", i, before, got)
 		}
 	}
-	if !upgrades(pb, weak) || upgrades(weak, pb) || upgrades(strong, weak) || !upgrades(weak, strong) {
+	if !upgrades(pb, weak) || upgrades(weak, pb) || upgrades(strong, weak) || !upgrades(weak, strong) || !upgrades(pb, pb2) {
 		t.Fatal("upgrades does not follow the client")
 	}
 }

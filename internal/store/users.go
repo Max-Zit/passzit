@@ -440,16 +440,10 @@ func (s *Store) NoteKDFPolicy(ctx context.Context, def vaultcrypto.KDF) error {
 }
 
 // upgrades reports whether a client on have re-keys to want after an
-// unlock (kdfWeaker in static/pz/common.js): only to stronger settings,
-// and never between two PBKDF2 settings.
+// unlock (kdfWeaker in static/pz/common.js): only to settings that are
+// stronger somewhere and weaker nowhere (memory and passes each).
 func upgrades(have, want vaultcrypto.KDF) bool {
-	if have.Alg != want.Alg {
-		return want.Alg == "argon2id"
-	}
-	if have.Alg != "argon2id" {
-		return false
-	}
-	return want.Stronger(have)
+	return want.Validate() == nil && want.Stronger(have) && !have.Stronger(want)
 }
 
 // walkKDF follows the dated changes from k like an account whose owner
