@@ -100,7 +100,7 @@ func main() {
 		err = fmt.Errorf("unknown command %q (passzit help)", cmd)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "passzit:", err)
+		fmt.Fprintln(os.Stderr, "passzit:", safe(err.Error(), true))
 		os.Exit(1)
 	}
 }
@@ -587,25 +587,49 @@ func cmdList(args []string) error {
 	q := strings.Join(args, " ")
 	for _, it := range items {
 		if q == "" || it.matches(q) {
-			fmt.Printf("%s  %-30s  %-28s  %s\n", safe(it.ID[:8], false), safe(it.Data.Name, false), safe(it.user(), false), safe(it.where(), false))
+			fmt.Printf("%s  %-30s  %-28s  %s\n", safe(shortID(it.ID), false), safe(it.Data.Name, false), safe(it.user(), false), safe(it.where(), false))
 		}
 	}
 	return nil
 }
 
-// find picks one item by id (or its first 8 characters), exact name, or a
-// single match.
+// shortID is the id as the list shows it: its first 8 characters (ids come
+// from the server, which could send a shorter one).
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// find picks one item by id (or at least its first 8 characters, if only
+// one item starts with them), exact name, or a single match.
 func find(items []item, q string) (item, error) {
-	var exact, part []item
+	var exact, part, prefix []item
 	for _, it := range items {
-		if it.ID == q || (len(q) >= 8 && strings.HasPrefix(it.ID, q)) {
+		if it.ID == q {
 			return it, nil
+		}
+		if len(q) >= 8 && strings.HasPrefix(it.ID, q) {
+			prefix = append(prefix, it)
+			continue
 		}
 		if strings.EqualFold(it.Data.Name, q) {
 			exact = append(exact, it)
 		} else if it.matches(q) {
 			part = append(part, it)
 		}
+	}
+	switch {
+	case len(prefix) == 1:
+		return prefix[0], nil
+	case len(prefix) > 1:
+		// the start of an id is not enough: never pick one of them
+		var ids []string
+		for _, it := range prefix {
+			ids = append(ids, safe(it.ID+" "+it.Data.Name, false))
+		}
+		return item{}, fmt.Errorf("%d items have ids starting with %q; use more of the id:\n  %s", len(prefix), q, strings.Join(ids, "\n  "))
 	}
 	if len(exact) == 1 {
 		return exact[0], nil
@@ -619,7 +643,7 @@ func find(items []item, q string) (item, error) {
 	}
 	var names []string
 	for _, it := range cand {
-		names = append(names, safe(it.ID[:8]+" "+it.Data.Name, false))
+		names = append(names, safe(shortID(it.ID)+" "+it.Data.Name, false))
 	}
 	return item{}, fmt.Errorf("%d items match %q; use the id:\n  %s", len(cand), q, strings.Join(names, "\n  "))
 }

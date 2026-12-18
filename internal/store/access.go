@@ -228,19 +228,32 @@ func (s *Store) AddEmergency(ctx context.Context, grantor, grantee int64, sealed
 	if !SealedToOK(sealed, 512) || waitDays < 0 || waitDays > 90 || (kind != EmergencyKeyAccount && kind != EmergencyKeyVault) {
 		return errors.New("invalid emergency contact")
 	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// the grantor's row is locked: two adds at once cannot both pass the limit
+	var id int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, grantor).Scan(&id); err != nil {
+		return notFound(err)
+	}
 	var n int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM emergency_contacts WHERE grantor_id=$1`, grantor).Scan(&n); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM emergency_contacts WHERE grantor_id=$1`, grantor).Scan(&n); err != nil {
 		return err
 	}
 	if n >= 5 {
 		return errors.New("at most 5 emergency contacts")
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO emergency_contacts(grantor_id, grantee_id, sealed_key, wait_days, created_at, key_kind) SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS(SELECT 1 FROM users WHERE id=$2 AND NOT disabled)`,
+	_, err = tx.Exec(ctx, `INSERT INTO emergency_contacts(grantor_id, grantee_id, sealed_key, wait_days, created_at, key_kind) SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS(SELECT 1 FROM users WHERE id=$2 AND NOT disabled)`,
 		grantor, grantee, sealed, waitDays, s.now(), kind)
 	if isUnique(err) {
 		return ErrConflict
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ResealEmergency replaces the sealed account key of an old grant with the

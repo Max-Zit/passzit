@@ -89,26 +89,63 @@ func (e *OrphanError) Error() string {
 	return fmt.Sprintf("the change would leave %d shared vault(s) without a manager", e.Vaults)
 }
 
-// requireManage checks that a user manages a shared vault (at the time now).
-func requireManage(ctx context.Context, tx pgx.Tx, vaultID string, userID int64, now time.Time) error {
+// ErrLimitedManager is returned when a manager whose rights end (temporary
+// rights of a request, or access until a date) tries what only a
+// permanent manager may do: otherwise one hour of manage rights could be
+// turned into lasting power over the vault.
+var ErrLimitedManager = errors.New("your rights to manage this vault are temporary or end on a date; only a permanent manager may do this")
+
+// ErrGroupMembership is returned when a membership that comes through a
+// group is removed directly: the group would give it back at once.
+var ErrGroupMembership = errors.New("this access comes through a group; an administrator changes the group, or a manager takes the group's access to the vault away")
+
+// requireManage checks that a user manages a shared vault (at the time now)
+// and locks the vault row. It returns when the manage rights end: nil for a
+// permanent manager, else the end of the temporary rights or of the access,
+// whichever comes first. Such a limited manager may not give manage
+// rights, change other managers, delete the vault, or give access beyond
+// that end.
+func requireManage(ctx context.Context, tx pgx.Tx, vaultID string, userID int64, now time.Time) (*time.Time, error) {
 	if !ValidID(vaultID) {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	var kind string
 	if err := tx.QueryRow(ctx, `SELECT kind FROM vaults WHERE id=$1 FOR UPDATE`, vaultID).Scan(&kind); err != nil {
-		return notFound(err)
+		return nil, notFound(err)
 	}
-	r, err := memberRights(ctx, tx, vaultID, userID, now)
-	if errors.Is(err, ErrForbidden) {
-		return ErrNotFound
+	var rights string
+	var base *string
+	var until, expires *time.Time
+	err := tx.QueryRow(ctx, `SELECT rights, base_rights, rights_until, expires_at FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, userID).Scan(&rights, &base, &until, &expires)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
+	}
+	r, err := effectiveRights(rights, base, until, expires, now)
+	if errors.Is(err, ErrForbidden) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 	if kind != "shared" || r != "manage" {
-		return ErrForbidden
+		return nil, ErrForbidden
 	}
-	return nil
+	end := expires
+	if until != nil && until.After(now) && (base == nil || *base != "manage") && (end == nil || until.Before(*end)) {
+		end = until
+	}
+	return end, nil
+}
+
+// laterOf returns the later of two times.
+func laterOf(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // permanentManagers counts the managers of a vault whose rights are
@@ -135,6 +172,33 @@ func keepManager(ctx context.Context, tx pgx.Tx, vaultID string, before int) err
 		return ErrLastManager
 	}
 	return nil
+}
+
+// lockVaults locks vault rows FOR UPDATE in the order of their ids (the
+// same order everywhere, so two changes cannot wait for each other).
+func lockVaults(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `SELECT 1 FROM vaults WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`, ids)
+	return err
+}
+
+// lockManagedVaults locks the shared vaults a user manages for good, before
+// lastManagerOf counts their other managers: a second change running at
+// the same time (another manager disabled, a membership changed) then
+// waits and sees this one.
+func lockManagedVaults(ctx context.Context, tx pgx.Tx, userID int64) error {
+	rows, err := tx.Query(ctx, `SELECT m.vault_id::text FROM vault_members m JOIN vaults v ON v.id=m.vault_id AND v.kind='shared'
+		WHERE m.user_id=$1 AND m.rights='manage' AND m.rights_until IS NULL AND m.expires_at IS NULL`, userID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	return lockVaults(ctx, tx, ids)
 }
 
 // lastManagerOf counts the shared vaults with other members in which the
@@ -194,17 +258,26 @@ func (s *Store) CreateVault(ctx context.Context, userID int64, id, data, wrapped
 	return tx.Commit(ctx)
 }
 
-// RenameVault replaces the sealed name of a shared vault.
-func (s *Store) RenameVault(ctx context.Context, userID int64, id, data string) error {
+// RenameVault replaces the sealed name of a shared vault. keyVersion is the
+// vault key the name is sealed with: a name sealed with an older key could
+// not be opened any more (and a later key rotation would refuse the vault).
+func (s *Store) RenameVault(ctx context.Context, userID int64, id, data string, keyVersion *int) error {
 	if !SealedOK(data, MaxVaultName) {
 		return errors.New("invalid vault data")
+	}
+	if keyVersion == nil {
+		return errors.New("the key version of the vault is missing")
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := requireManage(ctx, tx, id, userID, s.now()); err != nil {
+	// requireManage locks the vault row: the key cannot change before the commit
+	if _, err := requireManage(ctx, tx, id, userID, s.now()); err != nil {
+		return err
+	}
+	if err := checkKeyVersion(ctx, tx, id, keyVersion); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE vaults SET data=$2, revision=nextval('revisions') WHERE id=$1`, id, data); err != nil {
@@ -227,8 +300,12 @@ func (s *Store) DeleteVault(ctx context.Context, userID int64, id string) error 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := requireManage(ctx, tx, id, userID, s.now()); err != nil {
+	end, err := requireManage(ctx, tx, id, userID, s.now())
+	if err != nil {
 		return err
+	}
+	if end != nil {
+		return ErrLimitedManager
 	}
 	ids, err := vaultMemberIDs(ctx, tx, id)
 	if err != nil {
@@ -292,83 +369,173 @@ func (s *Store) VaultMembers(ctx context.Context, userID int64, vaultID string) 
 
 // MemberChange adds a member or changes one. WrappedKey is needed for a
 // new member (the vault key sealed to the member's public key).
+//
+// For a member with temporary rights (an approved request), Rights are the
+// rights that come back at the end: the temporary rights stay until then.
+// Rights equal to the temporary rights (what older clients send) keep them
+// as they are too. EndTemporary ends them now and sets Rights for good.
 type MemberChange struct {
-	UserID     int64      `json:"user_id"`
-	WrappedKey string     `json:"wrapped_key,omitempty"`
-	Rights     string     `json:"rights"`
-	GroupID    *int64     `json:"group_id,omitempty"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	UserID       int64      `json:"user_id"`
+	WrappedKey   string     `json:"wrapped_key,omitempty"`
+	Rights       string     `json:"rights"`
+	GroupID      *int64     `json:"group_id,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	EndTemporary bool       `json:"end_temporary,omitempty"`
+}
+
+// MemberResult is a membership as PutMember left it (for the audit log).
+type MemberResult struct {
+	Added bool
+	// Rights are the rights in effect now; with RightsUntil, BaseRights
+	// come back then.
+	Rights      string
+	BaseRights  string
+	RightsUntil *time.Time
+	ExpiresAt   *time.Time
+	// TemporaryEnded: the member had temporary rights and the change
+	// ended them.
+	TemporaryEnded bool
 }
 
 // PutMember adds a member to a shared vault or changes the rights or end
 // of a membership. Through a group, the rights come from the group's grant.
-func (s *Store) PutMember(ctx context.Context, actor int64, actorName, vaultID string, c MemberChange) (bool, error) {
+func (s *Store) PutMember(ctx context.Context, actor int64, actorName, vaultID string, c MemberChange) (MemberResult, error) {
+	var res MemberResult
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	defer tx.Rollback(ctx)
-	if err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
-		return false, err
+	now := s.now()
+	end, err := requireManage(ctx, tx, vaultID, actor, now)
+	if err != nil {
+		return res, err
 	}
 	if c.UserID == actor {
-		return false, ErrOwnMembership
+		return res, ErrOwnMembership
 	}
 	before, err := permanentManagers(ctx, tx, vaultID)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	var disabled bool
 	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1`, c.UserID).Scan(&disabled); err != nil {
-		return false, notFound(err)
+		return res, notFound(err)
 	}
 	if c.GroupID != nil {
 		err := tx.QueryRow(ctx, `SELECT vg.rights FROM vault_groups vg JOIN group_members gm ON gm.group_id=vg.group_id AND gm.user_id=$3
 			WHERE vg.vault_id=$1 AND vg.group_id=$2`, vaultID, *c.GroupID, c.UserID).Scan(&c.Rights)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, errors.New("the user is not in a group of this vault")
+			return res, errors.New("the user is not in a group of this vault")
 		}
 		if err != nil {
-			return false, err
+			return res, err
 		}
 	}
 	if !ValidRights(c.Rights) {
-		return false, errors.New("unknown rights")
+		return res, errors.New("unknown rights")
 	}
-	if c.ExpiresAt != nil && !c.ExpiresAt.After(s.now()) {
-		return false, errors.New("the end of the access must be in the future")
+	if c.ExpiresAt != nil && !c.ExpiresAt.After(now) {
+		return res, errors.New("the end of the access must be in the future")
+	}
+	if end != nil && c.Rights == "manage" {
+		return res, ErrLimitedManager
 	}
 	var cur string
-	err = tx.QueryRow(ctx, `SELECT rights FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, c.UserID).Scan(&cur)
-	added := false
+	var base *string
+	var until, expires *time.Time
+	err = tx.QueryRow(ctx, `SELECT rights, base_rights, rights_until, expires_at FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, c.UserID).Scan(&cur, &base, &until, &expires)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if disabled {
-			return false, errors.New("the user is disabled")
+			return res, errors.New("the user is disabled")
 		}
 		if !SealedToOK(c.WrappedKey, 512) {
-			return false, errors.New("the vault key for the new member is missing")
+			return res, errors.New("the vault key for the new member is missing")
+		}
+		// a limited manager gives access only until their own rights end
+		exp := c.ExpiresAt
+		if end != nil && (exp == nil || exp.After(*end)) {
+			exp = end
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO vault_members(vault_id, user_id, wrapped_key, rights, group_id, expires_at, added_by) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-			vaultID, c.UserID, c.WrappedKey, c.Rights, c.GroupID, c.ExpiresAt, actorName)
-		added = true
+			vaultID, c.UserID, c.WrappedKey, c.Rights, c.GroupID, exp, actorName)
+		res = MemberResult{Added: true, Rights: c.Rights, ExpiresAt: exp}
 	case err != nil:
-		return false, err
+		return res, err
 	default:
-		_, err = tx.Exec(ctx, `UPDATE vault_members SET rights=$3, expires_at=$4, base_rights=NULL, rights_until=NULL, revision=nextval('revisions') WHERE vault_id=$1 AND user_id=$2`,
-			vaultID, c.UserID, c.Rights, c.ExpiresAt)
+		res, err = s.changeMember(ctx, tx, vaultID, c, end, cur, base, until, expires)
 	}
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	// fewer rights or an end for the last permanent manager
 	if err := keepManager(ctx, tx, vaultID, before); err != nil {
-		return false, err
+		return res, err
 	}
 	if err := touchUsers(ctx, tx, []int64{c.UserID}); err != nil {
-		return false, err
+		return res, err
 	}
-	return added, tx.Commit(ctx)
+	return res, tx.Commit(ctx)
+}
+
+// changeMember applies a MemberChange to an existing membership (cur, base,
+// until, expires: its row). end is the end of the actor's manage rights
+// (nil: a permanent manager).
+func (s *Store) changeMember(ctx context.Context, tx pgx.Tx, vaultID string, c MemberChange, end *time.Time, cur string, base *string, until, expires *time.Time) (MemberResult, error) {
+	now := s.now()
+	temp := until != nil && base != nil && until.After(now)
+	perm := cur // the rights without temporary ones
+	if until != nil && base != nil {
+		perm = *base
+	}
+	if end != nil && (cur == "manage" || perm == "manage") {
+		// a limited manager does not change other managers
+		return MemberResult{}, ErrLimitedManager
+	}
+	// the end of the access: a limited manager does not make it later than
+	// it was or than their own end
+	exp := c.ExpiresAt
+	if end != nil && expires != nil {
+		if latest := laterOf(*expires, *end); exp == nil || exp.After(latest) {
+			exp = &latest
+		}
+	}
+	rights, newBase, newUntil := c.Rights, (*string)(nil), (*time.Time)(nil)
+	ended := false
+	switch {
+	case temp && !c.EndTemporary && c.Rights == cur:
+		// the rights in effect now: the temporary rights stay
+		rights, newBase, newUntil = cur, base, until
+	case temp && !c.EndTemporary && rightsRank(c.Rights) < rightsRank(cur):
+		// new rights for after the end of the temporary ones
+		b := c.Rights
+		rights, newBase, newUntil = cur, &b, until
+	case temp:
+		ended = true
+	}
+	if end != nil {
+		after := rights
+		if newBase != nil {
+			after = *newBase
+		}
+		if rightsRank(after) > rightsRank(perm) {
+			if newBase != nil {
+				// the rights after the temporary ones would outlive this manager
+				return MemberResult{}, ErrLimitedManager
+			}
+			// more rights from a limited manager last only until their end
+			p := perm
+			rights, newBase, newUntil = c.Rights, &p, end
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE vault_members SET rights=$3, base_rights=$4, rights_until=$5, expires_at=$6, revision=nextval('revisions') WHERE vault_id=$1 AND user_id=$2`,
+		vaultID, c.UserID, rights, newBase, newUntil, exp)
+	res := MemberResult{Rights: rights, RightsUntil: newUntil, ExpiresAt: exp, TemporaryEnded: ended}
+	if newBase != nil {
+		res.BaseRights = *newBase
+	}
+	return res, err
 }
 
 // RemoveMember takes a member out of a shared vault (a member may also
@@ -379,19 +546,41 @@ func (s *Store) RemoveMember(ctx context.Context, actor int64, vaultID string, u
 		return err
 	}
 	defer tx.Rollback(ctx)
+	var end *time.Time
 	if actor != userID {
-		if err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
+		if end, err = requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
 			return err
 		}
 	} else if !ValidID(vaultID) {
 		return ErrNotFound
 	}
+	// the vault row is locked (requireManage does it too): two managers who
+	// leave at once cannot both pass the last-manager check below
 	var kind string
-	if err := tx.QueryRow(ctx, `SELECT kind FROM vaults WHERE id=$1`, vaultID).Scan(&kind); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT kind FROM vaults WHERE id=$1 FOR UPDATE`, vaultID).Scan(&kind); err != nil {
 		return notFound(err)
 	}
 	if kind != "shared" {
 		return ErrForbidden
+	}
+	var group *int64
+	var rights string
+	var base *string
+	var until, expires *time.Time
+	err = tx.QueryRow(ctx, `SELECT group_id, rights, base_rights, rights_until, expires_at FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, userID).Scan(&group, &rights, &base, &until, &expires)
+	if err != nil {
+		return notFound(err)
+	}
+	if group != nil {
+		// the group would list it as pending again and a manager's
+		// browser would seal the vault key once more
+		return ErrGroupMembership
+	}
+	if end != nil {
+		// a limited manager does not take other managers out
+		if r, err := effectiveRights(rights, base, until, expires, s.now()); err == nil && r == "manage" {
+			return ErrLimitedManager
+		}
 	}
 	before, err := permanentManagers(ctx, tx, vaultID)
 	if err != nil {
@@ -462,7 +651,7 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 	// it FOR SHARE before they touch an item, so none commits with the old
 	// key while the items are counted and re-sealed, and the lock order
 	// (vault, then items) is the same everywhere.
-	if err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
+	if _, err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
 		return 0, err
 	}
 	var ver int
@@ -535,22 +724,20 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 	return rev, tx.Commit(ctx)
 }
 
-// Limits of a rotation request: never below the former fixed limit, never
-// above what one request may hold in memory.
-const (
-	minRotationRequest = 64 << 20
-	maxRotationRequest = 512 << 20
-)
+// The largest rotation request: what one request may hold in memory.
+const maxRotationRequest = 512 << 20
 
 // rotationLimit is the size a rotation request of a vault may have: every
 // item sealed again (about as large as now, at most MaxItemData) and the
-// key of every member, with room for JSON.
+// key of every member, with room for JSON. It follows the real vault with
+// no fixed floor: anyone may make a vault, and an empty one must not let
+// them post large bodies.
 func rotationLimit(items int, dataBytes int64, members int) int64 {
 	n := int64(items)
 	worst := n * (MaxItemData + 256)
 	expected := dataBytes + dataBytes/4 + n*1024
 	limit := int64(1<<20) + int64(members)*1024 + min(worst, expected)
-	return max(minRotationRequest, min(limit, maxRotationRequest))
+	return min(limit, maxRotationRequest)
 }
 
 // RotationLimit returns the largest rotation request of a vault the user
@@ -738,6 +925,12 @@ func dropGroupAccess(ctx context.Context, tx pgx.Tx, groupID int64, users []int6
 	if err != nil {
 		return nil, err
 	}
+	// the vault rows are locked before their managers are counted, so a
+	// change to the same vaults at the same time (another group, a user
+	// disabled) waits and counts after this one
+	if err := lockVaults(ctx, tx, affected); err != nil {
+		return nil, err
+	}
 	for _, v := range affected {
 		n, err := permanentManagers(ctx, tx, v)
 		if err != nil {
@@ -915,8 +1108,24 @@ func (s *Store) PutVaultGroup(ctx context.Context, actor int64, vaultID string, 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
+	end, err := requireManage(ctx, tx, vaultID, actor, s.now())
+	if err != nil {
 		return err
+	}
+	if end != nil {
+		// a limited manager neither gives a group manage rights nor
+		// changes a group whose members manage (their managers)
+		if rights == "manage" {
+			return ErrLimitedManager
+		}
+		var cur string
+		err := tx.QueryRow(ctx, `SELECT rights FROM vault_groups WHERE vault_id=$1 AND group_id=$2`, vaultID, groupID).Scan(&cur)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if cur == "manage" {
+			return ErrLimitedManager
+		}
 	}
 	// with temporary rights, the rights of the own group would become the
 	// rights that come back at their end; with temporary or time-limited
@@ -966,19 +1175,22 @@ func (s *Store) RemoveVaultGroup(ctx context.Context, actor int64, vaultID strin
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := requireManage(ctx, tx, vaultID, actor, s.now()); err != nil {
+	end, err := requireManage(ctx, tx, vaultID, actor, s.now())
+	if err != nil {
 		return err
 	}
 	before, err := permanentManagers(ctx, tx, vaultID)
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM vault_groups WHERE vault_id=$1 AND group_id=$2`, vaultID, groupID)
+	var cur string
+	err = tx.QueryRow(ctx, `DELETE FROM vault_groups WHERE vault_id=$1 AND group_id=$2 RETURNING rights`, vaultID, groupID).Scan(&cur)
 	if err != nil {
-		return err
+		return notFound(err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	if end != nil && cur == "manage" {
+		// the group's members manage: a limited manager does not take that away
+		return ErrLimitedManager
 	}
 	if _, err := dropGroupAccess(ctx, tx, groupID, nil, vaultID, false); err != nil {
 		return err
@@ -989,23 +1201,31 @@ func (s *Store) RemoveVaultGroup(ctx context.Context, actor int64, vaultID strin
 	return tx.Commit(ctx)
 }
 
+// ItemMove tells where an item was moved (for the audit log of shared
+// vaults).
+type ItemMove struct {
+	From, To             string
+	FromShared, ToShared bool
+}
+
 // MoveItem moves an item to another vault, sealed again with that vault's
 // key; its files go with it. The user needs edit rights in both vaults.
-func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data string, base int64, keyVersion *int) (int64, error) {
+func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data string, base int64, keyVersion *int) (int64, ItemMove, error) {
+	mv := ItemMove{To: toVault}
 	if !ValidID(id) || !ValidID(toVault) {
-		return 0, ErrNotFound
+		return 0, mv, ErrNotFound
 	}
 	if !SealedOK(data, MaxItemData) {
-		return 0, errors.New("invalid or too large item")
+		return 0, mv, errors.New("invalid or too large item")
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, mv, err
 	}
 	defer tx.Rollback(ctx)
 	var from string
 	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1`, id).Scan(&from); err != nil {
-		return 0, notFound(err)
+		return 0, mv, notFound(err)
 	}
 	// Lock order of every change: vault rows first, then items (a key
 	// rotation locks its vault and then re-seals the items). Both vaults,
@@ -1019,48 +1239,62 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 			break
 		}
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM vaults WHERE id=$1 FOR SHARE`, v); err != nil {
-			return 0, err
+			return 0, mv, err
 		}
 	}
 	var cur string
 	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&cur); err != nil {
-		return 0, notFound(err)
+		return 0, mv, notFound(err)
 	}
 	if cur != from {
-		return 0, ErrStale
+		return 0, mv, ErrStale
 	}
 	for _, v := range []string{from, toVault} {
 		r, err := memberRights(ctx, tx, v, userID, s.now())
 		if errors.Is(err, ErrForbidden) && v == from {
-			return 0, ErrNotFound
+			return 0, mv, ErrNotFound
 		}
 		if err != nil {
-			return 0, err
+			return 0, mv, err
 		}
 		if !canEdit(r) {
-			return 0, ErrForbidden
+			return 0, mv, ErrForbidden
 		}
 	}
 	// sealed with the target vault's key: the one it has now
 	if err := checkKeyVersion(ctx, tx, toVault, keyVersion); err != nil {
-		return 0, err
+		return 0, mv, err
+	}
+	mv.From = from
+	if err := tx.QueryRow(ctx, `SELECT (SELECT kind='shared' FROM vaults WHERE id=$1), (SELECT kind='shared' FROM vaults WHERE id=$2)`, from, toVault).Scan(&mv.FromShared, &mv.ToShared); err != nil {
+		return 0, mv, err
+	}
+	if toVault != from {
+		// the same limit as for a new item in the target vault (PutItem)
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM items WHERE vault_id=$1`, toVault).Scan(&n); err != nil {
+			return 0, mv, err
+		}
+		if n >= MaxItems {
+			return 0, mv, errors.New("the vault is full")
+		}
 	}
 	// Members of the old vault learn that the item is gone from it. The
 	// removal comes before the moved item (a smaller revision), so members
 	// of both vaults remove it and get it back in the same sync.
 	if _, err := tx.Exec(ctx, `INSERT INTO tombstones(id, kind, vault_id, revision) VALUES($1,'item',$2,nextval('revisions')) ON CONFLICT (id) DO UPDATE SET vault_id=EXCLUDED.vault_id, revision=EXCLUDED.revision, at=now()`, id, from); err != nil {
-		return 0, err
+		return 0, mv, err
 	}
 	var rev int64
 	err = tx.QueryRow(ctx, `UPDATE items SET vault_id=$2, data=$3, revision=nextval('revisions'), updated_at=$4 WHERE id=$1 AND revision=$5 RETURNING revision`,
 		id, toVault, data, s.now(), base).Scan(&rev)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrStale
+		return 0, mv, ErrStale
 	}
 	if err != nil {
-		return 0, err
+		return 0, mv, err
 	}
-	return rev, tx.Commit(ctx)
+	return rev, mv, tx.Commit(ctx)
 }
 
 // KnownKeys returns the sealed list of confirmed member keys.

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -282,22 +283,31 @@ func (s *Server) itemOp(w http.ResponseWriter, r *http.Request, op func(*Server,
 	writeJSON(w, http.StatusOK, revResp{Revision: rev})
 }
 
+// itemChange runs a trash, restore or purge; in a shared vault the change
+// goes to the audit log (other members lose or get back the item).
+func (s *Server) itemChange(w http.ResponseWriter, r *http.Request, action, what string, op func(context.Context, int64, string) (int64, store.ItemPlace, error)) {
+	id := r.PathValue("id")
+	rev, place, err := op(r.Context(), userFrom(r).ID, id)
+	if err != nil {
+		s.vaultErr(w, r, err)
+		return
+	}
+	if place.Shared {
+		s.audit(r, action, "vault:"+place.VaultID, "item %s %s", id, what)
+	}
+	writeJSON(w, http.StatusOK, revResp{Revision: rev})
+}
+
 func (s *Server) apiTrashItem(w http.ResponseWriter, r *http.Request) {
-	s.itemOp(w, r, func(s *Server, r *http.Request, u int64, id string) (int64, error) {
-		return s.store.TrashItem(r.Context(), u, id)
-	})
+	s.itemChange(w, r, "item.trash", "moved to the trash", s.store.TrashItem)
 }
 
 func (s *Server) apiRestoreItem(w http.ResponseWriter, r *http.Request) {
-	s.itemOp(w, r, func(s *Server, r *http.Request, u int64, id string) (int64, error) {
-		return s.store.RestoreItem(r.Context(), u, id)
-	})
+	s.itemChange(w, r, "item.restore", "restored from the trash", s.store.RestoreItem)
 }
 
 func (s *Server) apiPurgeItem(w http.ResponseWriter, r *http.Request) {
-	s.itemOp(w, r, func(s *Server, r *http.Request, u int64, id string) (int64, error) {
-		return s.store.PurgeItem(r.Context(), u, id)
-	})
+	s.itemChange(w, r, "item.purge", "deleted for good", s.store.PurgeItem)
 }
 
 type putFolderReq struct {
@@ -330,8 +340,14 @@ type batchReq struct {
 
 // apiPutItems creates many items at once (import).
 func (s *Server) apiPutItems(w http.ResponseWriter, r *http.Request) {
+	const limit = 16 << 20
+	release, ok := s.bigBody(w, r, limit)
+	if !ok {
+		return
+	}
+	defer release()
 	var q batchReq
-	if !readJSON(w, r, 16<<20, &q) {
+	if !readJSON(w, r, limit, &q) {
 		return
 	}
 	rev, err := s.store.PutItems(r.Context(), userFrom(r).ID, q.Items)

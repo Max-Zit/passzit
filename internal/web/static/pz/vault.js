@@ -18,6 +18,9 @@ import { initRequests, openRequests, refreshCount as refreshRequests } from "./r
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 
+// The largest sealed item the server takes (store.MaxItemData).
+const MAX_ITEM_DATA = 96 << 10;
+
 const root = document.getElementById("pz-vault");
 const S = {
   keys: null,         // accountKey, privateKey, publicKey
@@ -1675,7 +1678,8 @@ function openImport() {
       }
       const n = await runImport(parsed.items, skip.checked, into.value, (msg) => { summary.replaceChildren(el("p", { text: msg })); });
       d.close();
-      toast(t("%d items imported.", n) + (parsed.dropped ? " " + t("Files and documentation were not imported.") : ""));
+      toast(t("%d items imported.", n.done) + (parsed.dropped ? " " + t("Files and documentation were not imported.") : "") +
+        (n.tooLarge ? " " + t("%d items were too large and were not imported.", n.tooLarge) : ""), n.tooLarge > 0);
       render();
     } catch (e) {
       fail(e);
@@ -1709,22 +1713,26 @@ async function runImport(items, skipDupes, into, progress) {
   };
   const common = into === "new" ? await folderID(t("Import %s", today())) : "";
   const { key, keyVersion } = S.vaults.get(vaultID);
-  let done = 0;
+  let done = 0, tooLarge = 0;
   for (let i = 0; i < todo.length; i += 200) {
     const batch = [];
     for (const d of todo.slice(i, i + 200)) {
       const data = Object.assign({}, d, { folder: await folderID(d.folder, common) });
       delete data.folderName;
       const id = pz.uuid();
-      batch.push({ id, vault_id: vaultID, data: await pz.sealJSON(key, data, pz.AAD.item(vaultID, id)), key_version: keyVersion });
+      const sealed = await pz.sealJSON(key, data, pz.AAD.item(vaultID, id));
+      // the server refuses a whole batch for one item over its limit: such
+      // an item is left out here and counted instead
+      if (sealed.length > MAX_ITEM_DATA) { tooLarge++; continue; }
+      batch.push({ id, vault_id: vaultID, data: sealed, key_version: keyVersion });
     }
-    await api("POST", "/api/items", { items: batch });
+    if (batch.length) await api("POST", "/api/items", { items: batch });
     done += batch.length;
     progress(t("Imported %d of %d…", done, todo.length));
   }
   await api("POST", "/api/account/event", { event: "import", count: done }).catch(() => {});
   await sync(S.revision);
-  return done;
+  return { done, tooLarge };
 }
 
 function openExport() {

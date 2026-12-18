@@ -29,6 +29,8 @@ func (s *Server) requestErr(w http.ResponseWriter, r *http.Request, err error) {
 		apiError(w, http.StatusConflict, "conflict", s.msg(r, err.Error()))
 	case errors.Is(err, store.ErrForbidden):
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "You may not decide this request."))
+	case errors.Is(err, store.ErrLimitedManager):
+		apiError(w, http.StatusForbidden, "limited_manager", s.msg(r, err.Error()))
 	default:
 		s.vaultErr(w, r, err)
 	}

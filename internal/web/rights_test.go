@@ -173,19 +173,22 @@ func TestPermanentManager(t *testing.T) {
 	addMember(t, admin, vid, vkey, "bob@example.com", "view", nil)
 	addMember(t, admin, vid, vkey, "carol@example.com", "view", nil)
 	adminID, _ := admin.directoryKey("admin@example.com")
-	// a temporary manager cannot remove the only permanent one
+	// a temporary manager cannot remove the only permanent one (nor any
+	// other manager)
 	grantTemporary(t, bob, admin, vid, "manage", 2)
-	if code, _ := bob.do("DELETE", fmt.Sprintf("/api/vaults/%s/members/%d", vid, adminID), nil, nil); code != http.StatusConflict {
+	if code, _ := bob.do("DELETE", fmt.Sprintf("/api/vaults/%s/members/%d", vid, adminID), nil, nil); code != http.StatusForbidden {
 		t.Fatalf("removing the last permanent manager: %d", code)
 	}
 	// time-limited managers do not count
 	until := e.clock.Add(48 * time.Hour)
 	daveID := addMember(t, admin, vid, vkey, "dave@example.com", "manage", nil)
 	dave.must("PUT", "/api/vaults/"+vid+"/members", store.MemberChange{UserID: adminID, Rights: "manage", ExpiresAt: &until}, nil)
-	if code, _ := admin.do("PUT", "/api/vaults/"+vid+"/members", store.MemberChange{UserID: daveID, Rights: "manage", ExpiresAt: &until}, nil); code != http.StatusConflict {
+	// admin now manages only until a date: changing the last permanent
+	// manager is refused (a limited manager changes no manager at all)
+	if code, _ := admin.do("PUT", "/api/vaults/"+vid+"/members", store.MemberChange{UserID: daveID, Rights: "manage", ExpiresAt: &until}, nil); code != http.StatusForbidden {
 		t.Fatalf("an end for the last permanent manager: %d", code)
 	}
-	if code, _ := admin.do("PUT", "/api/vaults/"+vid+"/members", store.MemberChange{UserID: daveID, Rights: "edit"}, nil); code != http.StatusConflict {
+	if code, _ := admin.do("PUT", "/api/vaults/"+vid+"/members", store.MemberChange{UserID: daveID, Rights: "edit"}, nil); code != http.StatusForbidden {
 		t.Fatalf("fewer rights for the last permanent manager: %d", code)
 	}
 	// others may leave, temporary managers too

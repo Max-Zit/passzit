@@ -100,6 +100,24 @@ try {
   const csv = tr.exportCSV([{ type: "login", name: "Q, \"quoted\"", folderName: "F", favorite: true, notes: "line1\nline2", login: { username: "u", password: "p\"w", urls: ["https://q.com", "https://r.com"], totp: "T" }, fields: [] }]);
   r = tr.detect(csv);
   expect("csv round trip", r.items.length === 1 && r.items[0].name === 'Q, "quoted"' && r.items[0].login.password === 'p"w' && r.items[0].login.urls.length === 2 && r.items[0].notes === "line1\nline2" && r.items[0].folder === "F" && r.items[0].login.totp === "T", r.items);
+  // own export: leading apostrophes and formula characters come back exactly,
+  // fields keep line breaks, ":" in names and the hidden flag
+  const tricky = ["'-x9", "-x9", "=1+1", "''=x", "'plain", "@home", "+381"];
+  const own = tr.exportCSV(tricky.map((p, i) => ({ type: "login", name: "T" + i, login: { username: p, password: p, urls: [], totp: "" },
+    fields: [{ name: "a:b", value: "line1\nline2", hidden: true }, { name: "PIN", value: p, hidden: false }] })));
+  r = tr.detect(own);
+  expect("csv apostrophes", r.items.length === tricky.length && r.items.every((it, i) => it.login.password === tricky[i] && it.login.username === tricky[i]), r.items.map((i) => i.login));
+  expect("csv fields", r.items[0].fields.length === 2 && r.items[0].fields[0].name === "a:b" && r.items[0].fields[0].value === "line1\nline2" && r.items[0].fields[0].hidden && !r.items[0].fields[1].hidden && r.items[0].fields[1].value === "'-x9", r.items[0].fields);
+  expect("csv formula guard", own.includes(",'-x9,") && own.includes(",'''=x,") && own.includes(",'=1+1,"), own);
+  // other programs' CSV: an apostrophe is part of the value
+  r = tr.detect("name,url,username,password\nA,https://a.com,u,'-x9\n");
+  expect("foreign apostrophe", r.items[0].login.password === "'-x9", r.items);
+  // an export of an older PassZit (ten columns): one apostrophe before a formula character comes off
+  r = tr.detect("folder,favorite,type,name,url,username,password,totp,notes,fields\n,,login,O,,u,'-x9,,,PIN: 1\n");
+  expect("older export", r.items[0].login.password === "-x9" && r.items[0].fields[0].name === "PIN" && r.items[0].fields[0].value === "1", r.items);
+  // Bitwarden files with lists that are not lists
+  r = tr.detect(JSON.stringify({ encrypted: false, folders: { a: 1 }, items: [{ type: 1, name: 5, folderId: "__proto__", login: { username: "u", uris: "https://x.com" }, fields: { name: "x" } }, null] }));
+  expect("bitwarden shapes", r.items.length === 1 && r.items[0].name === "5" && r.items[0].login.urls.length === 0 && r.items[0].fields.length === 0 && r.items[0].folder === "", r.items);
   const enc = await tr.exportEncrypted({ version: 1, items: [{ name: "x" }] }, "export-password-1", { alg: "argon2id", m: 19456, t: 2, p: 1 });
   const det = tr.detect(enc);
   const back = await tr.importEncrypted(det.encrypted, "export-password-1");

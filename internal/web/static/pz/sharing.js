@@ -280,9 +280,11 @@ function rightsSelect(cur, disabled) {
   return box;
 }
 
+// tempRights shows temporary rights (of an approved request); the boxes
+// beside them show the rights that come back at their end.
 function tempRights(m) {
   if (!m.rights_until || !m.base_rights) return null;
-  return el("small", { class: "badge", text: t("until %s, then %s", new Date(m.rights_until).toLocaleString(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" }), rightsLabel(m.base_rights)) });
+  return el("small", { class: "badge", text: t("now %s until %s", rightsLabel(m.rights), new Date(m.rights_until).toLocaleString(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" })) });
 }
 
 async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
@@ -306,7 +308,7 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
       button(t("Rename"), { class: "ghost sm", icon: "edit", onclick: guard(async () => {
         const name = await C.prompt1(t("Rename the vault"), t("Name"), v.name || "");
         if (!name || name === v.name) return;
-        await api("PUT", "/api/vaults/" + vaultID, { data: await pz.seal(v.key, pz.utf8(name), pz.AAD.vaultName(vaultID)) });
+        await api("PUT", "/api/vaults/" + vaultID, { data: await pz.seal(v.key, pz.utf8(name), pz.AAD.vaultName(vaultID)), key_version: v.keyVersion });
         await C.sync(0); dlg.close(); C.render();
       }) })));
   }
@@ -316,7 +318,10 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
     const fp = await pz.fingerprint(pz.unb64u(m.public_key));
     const self = m.email === me;
     const viaGroup = m.group_id != null;
-    const r = rightsSelect(m.rights, !manage || viaGroup);
+    // with temporary rights the boxes hold the rights that come back at
+    // their end: saving keeps the temporary ones, "End now" ends them
+    const temp = !!(m.rights_until && m.base_rights);
+    const r = rightsSelect(temp ? m.base_rights : m.rights, !manage || viaGroup);
     const until = dateInput(m.expires_at);
     until.disabled = !manage || viaGroup;
     const save = async () => {
@@ -326,10 +331,16 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
     };
     r.addEventListener("change", guard(save));
     until.addEventListener("change", guard(save));
+    const endTemp = temp && manage && !viaGroup && !self ? button(t("End now"), { class: "ghost sm", title: t("End the temporary rights now"), onclick: guard(async () => {
+      if (!(await confirmBox(t("End the temporary rights of %s now? The person keeps: %s.", m.email, rightsLabel(r.value)), t("End now"), true))) return;
+      await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: m.user_id, rights: r.value, expires_at: endOfDay(until), end_temporary: true });
+      toast(t("Saved."));
+      await C.sync(0); C.render(); await refresh();
+    }) }) : null;
     rows.push(el("tr", null,
       el("td", null, el("b", { text: m.email }), self ? el("small", { class: "muted", text: " (" + t("you") + ")" }) : null, m.disabled ? el("small", { class: "badge", text: t("disabled") }) : null,
         el("br"), el("small", { class: "muted mono", title: t("Fingerprint of the public key"), text: fp })),
-      el("td", null, r, viaGroup ? el("small", { class: "muted", text: " " + t("through %s", m.group_name) }) : null, tempRights(m)),
+      el("td", null, r, viaGroup ? el("small", { class: "muted", text: " " + t("through %s", m.group_name) }) : null, tempRights(m), endTemp),
       el("td", { class: "hide-sm" }, until),
       el("td", { class: "actions" }, manage && !self && !viaGroup ? button("", { class: "ghost sm", icon: "trash", aria: t("Remove"), title: t("Remove"), onclick: guard(async () => {
         if (!(await confirmBox(t("Remove %s from this vault? The vault then gets a new key.", m.email), t("Remove"), true))) return;
@@ -396,7 +407,11 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
   }
   // leave or delete
   const foot = el("div", { class: "row vactions" });
-  foot.append(button(t("Leave the vault"), { class: "ghost", icon: "back", onclick: guard(async () => {
+  const mine = data.members.find((m) => m.email === me);
+  // access through a group ends with the group (the server refuses to
+  // take it away alone: the group would give it back)
+  if (mine && mine.group_id != null) foot.append(el("small", { class: "muted", text: t("You have this vault through the group %s; an administrator can take you out of the group.", mine.group_name) }));
+  else foot.append(button(t("Leave the vault"), { class: "ghost", icon: "back", onclick: guard(async () => {
     if (!(await confirmBox(t("Leave the vault %s? You lose access to its items.", vaultLabel(vaultID)), t("Leave"), true))) return;
     const myID = (data.members.find((m) => m.email === me) || {}).user_id;
     if (myID == null) throw new Error(t("Your membership was not found in this vault. Reload the page and try again."));

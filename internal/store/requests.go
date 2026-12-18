@@ -237,10 +237,14 @@ func (s *Store) DecideAccessRequest(ctx context.Context, actor *User, id int64, 
 	until := now.Add(time.Duration(q.hours) * time.Hour)
 	switch {
 	case q.vault != nil:
-		if err := requireManage(ctx, tx, *q.vault, actor.ID, now); err != nil {
+		end, err := requireManage(ctx, tx, *q.vault, actor.ID, now)
+		if err != nil {
 			return AccessRequest{}, err
 		}
 		if approve {
+			if until, err = limitGrant(end, q.rights, until); err != nil {
+				return AccessRequest{}, err
+			}
 			cur, err := memberRights(ctx, tx, *q.vault, q.user, now)
 			if errors.Is(err, ErrForbidden) {
 				return AccessRequest{}, ErrNotFound // not a member any more
@@ -260,7 +264,11 @@ func (s *Store) DecideAccessRequest(ctx context.Context, actor *User, id int64, 
 		}
 	case q.asked != nil && *q.asked == actor.ID:
 		if approve {
-			if err := requireManage(ctx, tx, vaultID, actor.ID, now); err != nil {
+			end, err := requireManage(ctx, tx, vaultID, actor.ID, now)
+			if err != nil {
+				return AccessRequest{}, err
+			}
+			if until, err = limitGrant(end, q.rights, until); err != nil {
 				return AccessRequest{}, err
 			}
 			var ends *time.Time
@@ -302,6 +310,22 @@ func (s *Store) DecideAccessRequest(ctx context.Context, actor *User, id int64, 
 		return AccessRequest{}, err
 	}
 	return s.AccessRequest(ctx, id)
+}
+
+// limitGrant applies the limits of a manager whose manage rights end (end;
+// nil: a permanent manager) to approved rights: no manage rights, and no
+// longer than the manager's own.
+func limitGrant(end *time.Time, rights string, until time.Time) (time.Time, error) {
+	if end == nil {
+		return until, nil
+	}
+	if rights == "manage" {
+		return until, ErrLimitedManager
+	}
+	if until.After(*end) {
+		until = *end
+	}
+	return until, nil
 }
 
 // CancelAccessRequest withdraws the user's own open request.

@@ -299,53 +299,63 @@ func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data str
 	return rev, tx.Commit(ctx)
 }
 
+// ItemPlace tells where a changed item is (for the audit log of shared
+// vaults).
+type ItemPlace struct {
+	VaultID string
+	Shared  bool
+}
+
 // itemAction runs a change on one item the user may edit.
-func (s *Store) itemAction(ctx context.Context, userID int64, id, q string, args ...any) (int64, error) {
+func (s *Store) itemAction(ctx context.Context, userID int64, id, q string, args ...any) (int64, ItemPlace, error) {
+	var place ItemPlace
 	if !ValidID(id) {
-		return 0, ErrNotFound
+		return 0, place, ErrNotFound
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return 0, err
+		return 0, place, err
 	}
 	defer tx.Rollback(ctx)
-	var vaultID string
-	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&vaultID); err != nil {
-		return 0, notFound(err)
+	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&place.VaultID); err != nil {
+		return 0, place, notFound(err)
 	}
-	r, err := memberRights(ctx, tx, vaultID, userID, s.now())
+	r, err := memberRights(ctx, tx, place.VaultID, userID, s.now())
 	if errors.Is(err, ErrForbidden) {
-		return 0, ErrNotFound // do not tell that the item exists
+		return 0, ItemPlace{}, ErrNotFound // do not tell that the item exists
 	}
 	if err != nil {
-		return 0, err
+		return 0, place, err
 	}
 	if !canEdit(r) {
-		return 0, ErrForbidden
+		return 0, place, ErrForbidden
+	}
+	if err := tx.QueryRow(ctx, `SELECT kind='shared' FROM vaults WHERE id=$1`, place.VaultID).Scan(&place.Shared); err != nil {
+		return 0, place, err
 	}
 	var rev int64
 	err = tx.QueryRow(ctx, q, append([]any{id, s.now()}, args...)...).Scan(&rev)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrStale
+		return 0, place, ErrStale
 	}
 	if err != nil {
-		return 0, err
+		return 0, place, err
 	}
-	return rev, tx.Commit(ctx)
+	return rev, place, tx.Commit(ctx)
 }
 
 // TrashItem moves an item to the trash.
-func (s *Store) TrashItem(ctx context.Context, userID int64, id string) (int64, error) {
+func (s *Store) TrashItem(ctx context.Context, userID int64, id string) (int64, ItemPlace, error) {
 	return s.itemAction(ctx, userID, id, `UPDATE items SET deleted_at=$2, revision=nextval('revisions') WHERE id=$1 AND deleted_at IS NULL RETURNING revision`)
 }
 
 // RestoreItem takes an item back from the trash.
-func (s *Store) RestoreItem(ctx context.Context, userID int64, id string) (int64, error) {
+func (s *Store) RestoreItem(ctx context.Context, userID int64, id string) (int64, ItemPlace, error) {
 	return s.itemAction(ctx, userID, id, `UPDATE items SET deleted_at=NULL, updated_at=$2, revision=nextval('revisions') WHERE id=$1 AND deleted_at IS NOT NULL RETURNING revision`)
 }
 
 // PurgeItem deletes an item from the trash for good.
-func (s *Store) PurgeItem(ctx context.Context, userID int64, id string) (int64, error) {
+func (s *Store) PurgeItem(ctx context.Context, userID int64, id string) (int64, ItemPlace, error) {
 	return s.itemAction(ctx, userID, id, `WITH d AS (DELETE FROM items WHERE id=$1 AND deleted_at IS NOT NULL AND $2::timestamptz IS NOT NULL RETURNING id, vault_id)
 		INSERT INTO tombstones(id, kind, vault_id, revision) SELECT id, 'item', vault_id, nextval('revisions') FROM d
 		ON CONFLICT (id) DO UPDATE SET vault_id=EXCLUDED.vault_id, revision=EXCLUDED.revision, at=now() RETURNING revision`)

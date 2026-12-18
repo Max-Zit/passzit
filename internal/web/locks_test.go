@@ -30,7 +30,7 @@ func TestMoveItemLockOrder(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.st.MoveItem(ctx, u.ID, id, vid, admin.sealItem(vid, id, map[string]any{"name": "moved"}), rev.Revision, nil)
+		_, _, err := e.st.MoveItem(ctx, u.ID, id, vid, admin.sealItem(vid, id, map[string]any{"name": "moved"}), rev.Revision, nil)
 		done <- err
 	}()
 	time.Sleep(300 * time.Millisecond)
