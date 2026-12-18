@@ -34,6 +34,7 @@
 <h2 id="limits">Honest limits</h2>
 <ul>
   <li>Sharing trusts the server for the list of people: PassZit shows a person's key fingerprint when you add them and warns when a confirmed key changes, but people who join through a group get access without a confirmation by the manager.</li>
+  <li>A server under someone else's control could also add a shared vault for you, since your public key is no secret. PassZit never saves anything new into it (new logins, codes and passkeys go only into your own vault, which opens with your account key), but its logins appear like those of other shared vaults. A step where you accept each new shared vault once is planned.</li>
   <li>Other browser extensions that may read the vault page can see what the page sees, including the keys it shares with the PassZit extension. Install only extensions you trust.</li>
   <li>The web vault's JavaScript comes from your server. Someone who fully controls the server could serve changed code and catch master passwords typed afterwards. Protect the server like any other critical system; the browser extensions bring their own code, which the server cannot change.</li>
   <li>Malware on your own computer can read what you type and what the browser shows. Keep your devices updated.</li>

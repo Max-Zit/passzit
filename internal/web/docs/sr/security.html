@@ -34,6 +34,7 @@
 <h2 id="limits">Iskrene granice</h2>
 <ul>
   <li>Deljenje se oslanja na server za spisak osoba: PassZit prikazuje otisak ključa osobe kada je dodajete i upozorava kada se potvrđeni ključ promeni, ali osobe koje stižu preko grupe dobijaju pristup bez potvrde upravnika.</li>
+  <li>Server pod tuđom kontrolom mogao bi i da vam doda deljeni trezor, jer vaš javni ključ nije tajna. PassZit u njega nikad ne čuva ništa novo (nove prijave, kodovi i passkey-evi idu samo u vaš trezor, koji se otvara vašim ključem naloga), ali se njegove prijave prikazuju kao prijave drugih deljenih trezora. Planiran je korak u kome svaki novi deljeni trezor jednom prihvatite.</li>
   <li>Druge ekstenzije pregledača koje smeju da čitaju stranicu trezora vide ono što vidi i stranica, uključujući ključeve koje deli sa PassZit ekstenzijom. Instalirajte samo ekstenzije kojima verujete.</li>
   <li>JavaScript web trezora dolazi sa vašeg servera. Neko ko potpuno kontroliše server mogao bi da pošalje izmenjen kod i uhvati glavne lozinke koje se posle toga unesu. Štitite server kao svaki drugi kritičan sistem; ekstenzije pregledača donose sopstveni kod koji server ne može da menja.</li>
   <li>Zlonamerni softver na vašem računaru može da pročita šta kucate i šta pregledač prikazuje. Održavajte uređaje ažurnim.</li>
