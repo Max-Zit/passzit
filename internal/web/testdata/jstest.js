@@ -44,12 +44,20 @@ try {
   try { await pz.unlockAccount(keys.wrap, Object.assign({}, acc, { public_key: c.pub })); out.otherPublicKey = "opened"; } catch (e) { out.otherPublicKey = "refused"; }
   // key derivation order: nothing moves an account to weaker settings unnoticed
   const a64 = { alg: "argon2id", m: 65536, t: 3, p: 4 }, a19 = { alg: "argon2id", m: 19456, t: 2, p: 1 }, pb = { alg: "pbkdf2-sha256", t: 600000 };
+  const a19t11 = { alg: "argon2id", m: 19456, t: 11, p: 1 };
   // decrypted files: a page type never becomes a blob: page on this origin
-  const { safeFileType } = await import("/static/pz/common.js");
+  const { safeFileType, kdfWeaker } = await import("/static/pz/common.js");
   out.safeTypes = ["text/html", "image/svg+xml", "application/xhtml+xml", "text/xml", "", "image/png", "Application/PDF; x=1"].map(safeFileType).join(",") ===
     "application/octet-stream,application/octet-stream,application/octet-stream,application/octet-stream,application/octet-stream,image/png,application/pdf";
   out.kdfOrder =pz.kdfBelow(a19, a64) && !pz.kdfBelow(a64, a19) && !pz.kdfBelow(a64, a64) && pz.kdfBelow(pb, a19) && !pz.kdfBelow(a19, pb) &&
-    pz.kdfBelow(pb, { alg: "pbkdf2-sha256", t: 900000 }) && !pz.kdfBelow({ alg: "argon2id", m: 1, t: 1, p: 1 }, a64);
+    pz.kdfBelow(pb, { alg: "pbkdf2-sha256", t: 900000 }) && !pz.kdfBelow({ alg: "argon2id", m: 1, t: 1, p: 1 }, a64) &&
+    // more passes do not make up for less memory (nor the other way round),
+    // and the web vault never re-wraps to such a policy by itself
+    pz.kdfBelow(a19t11, a64) && pz.kdfBelow(a64, a19t11) && !kdfWeaker(a64, a19t11) && !kdfWeaker(a19t11, a64) &&
+    kdfWeaker(a19, a64) && !kdfWeaker(a64, a19) && !kdfWeaker(a64, a64) && kdfWeaker(pb, a19) && !kdfWeaker(a19, pb) &&
+    kdfWeaker(a64, { alg: "argon2id", m: 65536, t: 4, p: 1 }) && !kdfWeaker(a64, { alg: "argon2id", m: 131072, t: 2, p: 4 });
+  // a salt from the server shorter than 16 bytes is refused
+  try { await pz.keysFromPassword("x", new Uint8Array(15), a19); out.shortSalt = "derived"; } catch (e) { out.shortSalt = e.message; }
   // generator
   const pw = password({ length: 32, lower: true, upper: true, digits: true, symbols: true });
   out.genPassword = pw.length === 32 && /[a-z]/.test(pw) && /[A-Z]/.test(pw) && /[0-9]/.test(pw) && /[^A-Za-z0-9]/.test(pw) && !/[lIO01]/.test(pw);

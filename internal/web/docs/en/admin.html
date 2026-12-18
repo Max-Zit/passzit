@@ -29,7 +29,7 @@
   <li><b>Files:</b> the largest attached file (10 MB) and the storage for files per user (500 MB). Files are encrypted in the browser; the server cannot read them.</li>
   <li><b>Sharing and export:</b> only administrators make shared vaults; no exports (the web vault and the extension offer none — anyone who can open an item can still copy it).</li>
   <li><b>Breach check</b> (off by default): lets users compare their passwords with the Have I Been Pwned list. The server then asks api.pwnedpasswords.com with a five-character hash prefix and padding — it needs internet access for it, and neither side learns a password.</li>
-  <li><b>Key derivation (Argon2id):</b> memory, passes and lanes. Stronger settings make stolen data harder to attack but every unlock slower; accounts move to new settings at their next unlock.</li>
+  <li><b>Key derivation (Argon2id):</b> memory, passes and lanes. Stronger settings make stolen data harder to attack but every unlock slower; accounts move to new settings at their next unlock — but only when the new settings have at least the memory and at least the passes an account uses now. Less of either one (even with more of the other) never lowers an existing account by itself.</li>
 </ul>
 
 <h2 id="security">Sign-in and security</h2>

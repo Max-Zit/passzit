@@ -117,6 +117,30 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 		_, _ = io.WriteString(w, `<!doctype html><title>vault probe</title>`)
 	})
 	mux.HandleFunc("/testsite/done", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })
+	// a server turned against its users: it swaps the kinds of the own
+	// vault and the shared one (on=1, back with on=0) and touches an item,
+	// so the extension's next sync is a small one with a vault it holds the
+	// key of now called personal
+	var evil struct{ own, team, item string }
+	mux.HandleFunc("/harness-evil", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		db := e.st.Pool()
+		from, to := evil.own, evil.team
+		if r.FormValue("on") != "1" {
+			from, to = evil.team, evil.own
+		}
+		for _, q := range []struct{ sql, id string }{
+			{`UPDATE vaults SET kind='shared' WHERE id=$1`, from},
+			{`UPDATE vaults SET kind='personal' WHERE id=$1`, to},
+			{`UPDATE items SET revision=nextval('revisions') WHERE id=$1`, evil.item},
+		} {
+			if _, err := db.Exec(ctx, q.sql, q.id); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
 	mux.HandleFunc("/harness-result", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		select {
@@ -131,14 +155,24 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 		f.ts = httptest.NewServer(mux)
 	}
 	t.Cleanup(f.ts.Close)
-	site := f.ts.URL + "/testsite/login"
-	other := strings.Replace(f.ts.URL, "127.0.0.1", "localhost", 1) + "/testsite/login"
+	// the test site runs on a port of its own: the PassZit server's own
+	// origin is never a website whose sign-in PassZit offers to save
+	var siteTS *httptest.Server
+	if useTLS {
+		siteTS = httptest.NewTLSServer(mux)
+	} else {
+		siteTS = httptest.NewServer(mux)
+	}
+	t.Cleanup(siteTS.Close)
+	site := siteTS.URL + "/testsite/login"
+	other := strings.Replace(siteTS.URL, "127.0.0.1", "localhost", 1) + "/testsite/login"
 	vid := c.personal()
 	id := newUUID()
 	c.must("PUT", "/api/items/"+id, putItemReq{VaultID: vid, Data: c.sealItem(vid, id, map[string]any{"type": "login", "name": "Test site",
 		"login": map[string]any{"username": "alice@example.com", "password": "S3cret-For-Test!", "urls": []string{site}, "totp": "JBSWY3DPEHPK3PXP"}})}, nil)
 	id2 := newUUID()
 	c.must("PUT", "/api/items/"+id2, putItemReq{VaultID: vid, Data: c.sealItem(vid, id2, map[string]any{"type": "note", "name": "Wi-Fi", "notes": "x"})}, nil)
+	evil.own, evil.item = vid, id2
 	// a device login: "Open with" of a MaxZit console finds it by address and tool
 	id3 := newUUID()
 	c.must("PUT", "/api/items/"+id3, putItemReq{VaultID: vid, Data: c.sealItem(vid, id3, map[string]any{"type": "login", "name": "Probe server",
@@ -159,12 +193,13 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 	tname, _ := vaultcrypto.Seal(tkey, []byte("Team"), vaultcrypto.AADVaultName(tv))
 	tself, _ := vaultcrypto.SealTo(c.keys.public, tkey, vaultcrypto.AADVaultKey(tv))
 	c.must("POST", "/api/vaults", createVaultReq{ID: tv, Data: tname, WrappedKey: tself}, nil)
+	evil.team = tv
 	c.sync(0)
 	t1, t2 := newUUID(), newUUID()
 	c.must("PUT", "/api/items/"+t1, putItemReq{VaultID: tv, Data: c.sealItem(tv, t1, map[string]any{"type": "login", "name": "Team probe login",
 		"login": map[string]any{"username": "alice@probe", "password": "", "urls": []string{strings.Replace(f.ts.URL, "127.0.0.1", "localhost", 1) + "/passkey-probe"}}})}, nil)
 	c.must("PUT", "/api/items/"+t2, putItemReq{VaultID: tv, Data: c.sealItem(tv, t2, map[string]any{"type": "login", "name": "Team signup",
-		"login": map[string]any{"username": "bob@example.com", "password": "Team-Bob-1", "urls": []string{f.ts.URL + "/testsite/signup"}}})}, nil)
+		"login": map[string]any{"username": "bob@example.com", "password": "Team-Bob-1", "urls": []string{siteTS.URL + "/testsite/signup"}}})}, nil)
 	f.query = url.Values{"server": {f.ts.URL}, "email": {"alice@example.com"}, "pw": {"Alice-Master-Password-9"}, "site": {site}, "other": {other}, "extra": {"4"}, "siteextra": {"1"}}
 	// a device token for "Connect with the web vault", made by the web session
 	var link extLoginResp

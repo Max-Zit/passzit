@@ -80,12 +80,14 @@ async function start() {
   if (!st.unlocked) return showUnlock(st);
   if (passkeyRequest) return showPasskey(passkeyRequest);
   // the window that opened for "Open with" of a MaxZit console closes after
-  // the unlock; the connection opens by itself
-  if (openRequest) { await bg("openPending").catch(() => {}); window.close(); return; }
+  // the unlock; PassZit then shows the login it would use and asks (unless
+  // the user chose not to be asked for that device)
+  if (openRequest) { await bg("openPending", { id: openId }).catch(() => {}); window.close(); return; }
   return showMain(st);
 }
 
 const openRequest = new URLSearchParams(location.search).get("unlock") === "open";
+const openId = new URLSearchParams(location.search).get("open") || ""; // which "Open with" this window is for
 const passkeyRequest = new URLSearchParams(location.search).get("passkey") || "";
 const askRequest = new URLSearchParams(location.search).get("ask") || "";
 
@@ -125,6 +127,14 @@ async function showAsk(id) {
       el("p", { class: "small", text: t("The MaxZit console %s wants to open %s with %s, with the saved login %s.", i.origin, dev, TOOLS[i.tool] || i.tool, (i.name || "?") + (i.user ? " (" + i.user + ")" : "")) }),
       el("label", { class: "check" }, remember, t("Do not ask again for this device on this console")),
       el("button", { type: "button", class: "primary", onclick: () => answer(true, remember.checked) }, icon("terminal"), t("Open")), no));
+    return;
+  }
+  if (q.kind === "pageConnect") {
+    app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Open a connection") }), err,
+      el("p", { class: "small", text: t("The web vault wants to open %s with %s, with the saved login %s.", i.host, TOOLS[i.tool] || i.tool, (i.name || "?") + (i.user ? " (" + i.user + ")" : "")) }),
+      el("code", { class: "cmd", text: i.origin }),
+      el("p", { class: "small muted", text: t("Allow it only if you opened this item in the web vault just now.") }),
+      el("button", { type: "button", class: "primary", onclick: () => answer(true) }, icon("terminal"), t("Open")), no));
     return;
   }
   app.replaceChildren(el("div", { class: "err", text: t("This request is no longer open.") }));
@@ -248,12 +258,12 @@ function showUnlock(st) {
   const pw = el("input", { type: "password", required: true, autocomplete: "current-password" });
   const go = el("button", { class: "primary", type: "submit" }, icon("lock"), t("Unlock"));
   // "Open with" of a MaxZit console: which console and which device
-  const why = openRequest ? el("p", { class: "small", text: t("A MaxZit console wants to open a connection with a saved login. Unlock PassZit and it opens.") }) : "";
+  const why = openRequest ? el("p", { class: "small", text: t("A MaxZit console wants to open a connection with a saved login. Unlock PassZit, then confirm the login it uses.") }) : "";
   if (why) {
-    bg("openPendingInfo").then((o) => {
+    bg("openPendingInfo", { id: openId }).then((o) => {
       if (!o) return;
       const dev = o.device && o.device !== o.host ? o.device + " (" + o.host + ")" : o.host;
-      why.textContent = t("The MaxZit console %s wants to open %s with a saved login. Unlock PassZit and it opens.", o.origin, dev);
+      why.textContent = t("The MaxZit console %s wants to open %s with a saved login. Unlock PassZit, then confirm the login it uses.", o.origin, dev);
     }).catch(() => {});
   }
   const form = el("form", {}, el("h1", { text: t("The vault is locked") }), why,

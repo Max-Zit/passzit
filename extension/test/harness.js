@@ -197,6 +197,24 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   const keys = ((await allowed) || {}).keys;
   step("page gets the keys of the unlocked extension after a yes", keys && keys.a && keys.p && keys.u, keys ? "keys" : keys);
   step("no keys for another account", (await inPage(ask, ["bob@example.com"])) === null);
+  // a connection opened from the vault page: PassZit asks in its own window
+  // first (any script on the page could ask), and the page never gets a
+  // password back
+  const probeDev = (await bg("search", { q: "Probe server" })).items[0];
+  const connectIn = (id) => new Promise((res) => {
+    addEventListener("message", (e) => { if (e.data && e.data.type === "pz-connect-result" && e.data.id === id) res(e.data); });
+    postMessage({ type: "pz-connect", id }, location.origin);
+    setTimeout(() => res("timeout"), 15000);
+  });
+  const connNo = inPage(connectIn, [probeDev.id]);
+  const cq = await answerAsk("pageConnect", false);
+  const cn = await connNo;
+  step("vault page: PassZit asks before it opens a connection", cq && cq.info && cq.info.name === "Probe server" && cq.info.host === "10.20.30.40" && cq.info.user === "root", JSON.stringify(cq));
+  step("vault page: a no opens nothing", cn && cn.ok === false, JSON.stringify(cn));
+  const connYes = inPage(connectIn, [probeDev.id]);
+  const cq2 = await answerAsk("pageConnect", true);
+  const cy = await connYes;
+  step("vault page: no password comes back to the page", cq2 && cy && cy !== "timeout" && !("value" in cy) && !JSON.stringify(cy).includes("Device-Pass-1"), JSON.stringify(cy));
   // a vault tab the popup opens gets them at once (one unlock)
   await bg("openVault");
   const g = (await api.storage.session.get("pzVaultTab").catch(() => ({}))).pzVaultTab;
@@ -271,12 +289,27 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   }
   step("console: locked PassZit takes it", lockedAnswer === "taken", lockedAnswer);
   await sleep(500);
-  const wins = await api.windows.getAll({ populate: true });
-  const uw = wins.find((w) => (w.tabs || []).some((tb) => (tb.url || "").includes("popup.html?unlock=open")));
-  step("console: an unlock window opens", !!uw, wins.length);
-  const po = await bg("openPendingInfo").catch((e) => ({ error: e.message }));
+  const unlockWins = async () => (await api.windows.getAll({ populate: true })).filter((w) => (w.tabs || []).some((tb) => (tb.url || "").includes("popup.html?unlock=open")));
+  const uws = await unlockWins();
+  const uw = uws[0];
+  const openId = uw ? ((/[?&]open=([^&]+)/.exec(uw.tabs.map((tb) => tb.url || "").join(" ")) || [])[1] || "") : "";
+  step("console: an unlock window opens, bound to this request", uws.length === 1 && !!openId, uws.length + " " + openId);
+  const po = await bg("openPendingInfo", { id: openId }).catch((e) => ({ error: e.message }));
   step("console: the unlock window names the console and the device", po && po.origin === new URL(consoleSite).origin && po.host === "10.20.30.40" && po.device === "probe", JSON.stringify(po));
+  step("console: another window id gets nothing", (await bg("openPendingInfo", { id: "other" })) === null);
+  // a second "Open with" while one waits: dropped (no other device, no new window)
+  let second = "";
+  for (let i = 0; i < 30; i++) {
+    try { second = (await api.scripting.executeScript({ target: { tabId: cp2.id }, world: "MAIN", func: openWith, args: ["ssh", "10.20.30.99"] }))[0].result; break; } catch (e) { await sleep(200); }
+  }
+  await sleep(500);
+  const po2 = await bg("openPendingInfo", { id: openId }).catch(() => null);
+  step("console: a later request while one waits is dropped", second === "taken" && (await unlockWins()).length === 1 && po2 && po2.host === "10.20.30.40", second + " " + JSON.stringify(po2));
   await unlock(pw);
+  // after the unlock in that window PassZit shows the login it would use and asks
+  const ran = await bg("openPending", { id: openId }).catch((e) => ({ error: e.message }));
+  const aq = await answerAsk("consoleOpen", false);
+  step("console: after the unlock PassZit names the login and asks", ran && ran.ok && aq && aq.info && aq.info.name === "Probe server" && aq.info.user === "root", JSON.stringify([ran, aq]));
   if (uw) await api.windows.remove(uw.id).catch(() => {});
   await api.tabs.remove(cp2.id).catch(() => {});
   await saveSettings({ consoles: [] });
@@ -355,6 +388,33 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("saved as an update, not a second login", bobs.items.length === 2, bobs.items.length);
   step("the update went to the own vault, not the shared one", (await teamPw()) === "Team-Bob-1");
   step("all logins still there", (await bg("search", { q: "" })).items.length === 4 + extra);
+  // the PassZit server's own pages (sign-in, unlock: the master password)
+  // never become a save offer
+  const own = await openTab(server + "/vault-probe");
+  await sleep(500);
+  await api.scripting.executeScript({ target: { tabId: own.id }, func: () => {
+    document.body.insertAdjacentHTML("beforeend", '<form onsubmit="return false"><input name="email" type="email" value="alice@example.com"><input name="pw" type="password" value="Master-Typed-Here-1"><button>Unlock</button></form>');
+    document.querySelector("button").click();
+  } });
+  await sleep(1000);
+  step("no save offer from the PassZit server's own pages", (await bg("status")).pending === 0, (await bg("status")).pending);
+  await api.tabs.remove(own.id).catch(() => {});
+  // waiting offers end with the lock
+  step("an offer is waiting", (await submit("carol@example.com", "Carol-Pass-79")) === 1);
+  await bg("lock");
+  step("locking drops the waiting offers", (await bg("status")).pending === 0, (await bg("status")).pending);
+  await unlock(pw);
+  // a server that later calls a vault personal whose key it could know (it
+  // was shared with us, sealed to our public key) does not get new logins
+  // there: the key is opened again, with the account key, and fails
+  step("an offer for the own vault", (await submit("dave@example.com", "Dave-Pass-80")) === 1);
+  await fetch(server + "/harness-evil?on=1");
+  await bg("page").catch(() => {}); // the next small sync
+  const evilSave = await bg("pending", { index: 0, action: "new" }).then(() => "saved", (e) => e.message);
+  await fetch(server + "/harness-evil?on=0");
+  await bg("sync");
+  step("a vault the server only calls personal takes no new login", evilSave !== "saved" && (await bg("search", { q: "dave@example.com" })).items.length === 0, evilSave);
+  step("the own vault is back after a full sync", (await bg("search", { q: "" })).items.length === 4 + extra);
   // cards and addresses: the identity fills the address fields, the card
   // the payment fields; nothing else is touched
   const co = await openTab(site.replace("/login", "/checkout"));

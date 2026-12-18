@@ -373,11 +373,14 @@ export async function authFor(acct, password) {
   return pz.b64u(auth);
 }
 
-// kdfWeaker reports an account whose key derivation is below the policy.
+// kdfWeaker reports an account whose key derivation the policy raises: the
+// policy is above it somewhere (pz.kdfBelow) and below it nowhere. Only
+// then is the account key wrapped again on unlock; a policy with less
+// memory or fewer passes (even with more of the other) never lowers an
+// account by itself.
 export function kdfWeaker(have, want) {
-  if (!want || !have) return false;
-  if (have.alg !== want.alg) return want.alg === "argon2id";
-  return have.m * have.t < want.m * want.t || (want.t > have.t && want.m >= have.m);
+  if (!pz.validKDF(want) || !pz.validKDF(have)) return false;
+  return pz.kdfBelow(have, want) && !pz.kdfBelow(want, have);
 }
 
 // safeFileType is the type a decrypted file gets as a blob: URL on this

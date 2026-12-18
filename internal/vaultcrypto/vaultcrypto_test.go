@@ -132,6 +132,16 @@ func TestKDF(t *testing.T) {
 	if !DefaultKDF.Stronger(KDF{Alg: "argon2id", M: 19 * 1024, T: 2, P: 1}) || DefaultKDF.Stronger(DefaultKDF) {
 		t.Fatal("Stronger")
 	}
+	// more passes do not make up for less memory: 19 MiB × 11 passes is
+	// below 64 MiB × 3 (and the other way round too: fewer passes)
+	low := KDF{Alg: "argon2id", M: 19 * 1024, T: 11, P: 1}
+	if !DefaultKDF.Stronger(low) || !low.Stronger(DefaultKDF) {
+		t.Fatal("Stronger: memory and passes count each on their own")
+	}
+	pb := KDF{Alg: "pbkdf2-sha256", T: 2_000_000}
+	if !DefaultKDF.Stronger(pb) || pb.Stronger(DefaultKDF) || !pb.Stronger(KDF{Alg: "pbkdf2-sha256", T: 600_000}) {
+		t.Fatal("Stronger: Argon2id above PBKDF2, then iterations")
+	}
 	if _, err := MasterKey("x", []byte("salt"), KDF{Alg: "argon2id", M: 64, T: 1, P: 1}); err == nil {
 		t.Fatal("weak parameters accepted")
 	}

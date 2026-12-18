@@ -35,8 +35,11 @@ export async function kdfUsed(server, email, kdf) {
   if (!pz.validKDF(kdf)) return;
   const { kdfSeen } = await api.storage.local.get({ kdfSeen: {} });
   const k = kdfKey(server, email);
-  if (kdfSeen[k] && !pz.kdfBelow(kdfSeen[k], kdf)) return;
-  kdfSeen[k] = { alg: kdf.alg, m: kdf.m, t: kdf.t, p: kdf.p };
+  const seen = kdfSeen[k];
+  if (seen && !pz.kdfBelow(seen, kdf)) return;
+  // the floor only rises: memory and passes each keep their highest value
+  const same = seen && seen.alg === kdf.alg && pz.validKDF(seen);
+  kdfSeen[k] = { alg: kdf.alg, m: same && kdf.alg === "argon2id" ? Math.max(seen.m, kdf.m) : kdf.m, t: same ? Math.max(seen.t, kdf.t) : kdf.t, p: kdf.p };
   await api.storage.local.set({ kdfSeen });
 }
 
