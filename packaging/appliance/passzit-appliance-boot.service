@@ -1,6 +1,6 @@
 [Unit]
 Description=PassZit appliance start (disk size, login screen)
-After=local-fs.target passzit-server.service
+After=local-fs.target passzit-server.service passzit-firstboot.service
 Before=getty@tty1.service
 
 [Service]

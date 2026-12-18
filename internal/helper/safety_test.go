@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/max-zit/passzit/internal/store"
 	"github.com/max-zit/passzit/internal/testdb"
 	"github.com/max-zit/passzit/internal/tlsutil"
 	"github.com/max-zit/passzit/internal/update"
@@ -185,59 +186,98 @@ func TestApplianceMarker(t *testing.T) {
 }
 
 // resetSchema leaves nothing of a failed newer version behind, so the
-// rollback's restore does not stop at "already exists" later.
+// rollback's restore does not stop at "already exists" later; tables of
+// another program in the same database stay.
 func TestResetSchema(t *testing.T) {
 	ctx := context.Background()
 	dbURL := testdb.URL(t)
+	s, err := store.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
 	c, err := pgx.Connect(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close(ctx)
-	count := func(c *pgx.Conn) int {
+	tables := func() string {
 		t.Helper()
-		var n int
-		if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace WHERE n.nspname = 'public' AND r.relkind IN ('r','v','S')`).Scan(&n); err != nil {
+		rows, _ := c.Query(ctx, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r','v','S') ORDER BY 1`)
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		return strings.Join(names, ",")
 	}
-	if _, err := c.Exec(ctx, `CREATE TABLE schema_migrations(version int); CREATE TABLE from_new_version(id serial PRIMARY KEY); CREATE VIEW v AS SELECT 1 AS one`); err != nil {
+	if _, err := c.Exec(ctx, `CREATE TABLE other_app(id int); CREATE SEQUENCE other_seq`); err != nil {
 		t.Fatal(err)
 	}
-	if err := resetSchema(ctx, dbURL); err != nil {
+	before, err := publicRelations(ctx, dbURL)
+	if err != nil || !before["users"] || !before["other_app"] {
+		t.Fatalf("before: %v %v", before, err)
+	}
+	// what a failed newer version created
+	if _, err := c.Exec(ctx, `CREATE TABLE from_new_version(id serial PRIMARY KEY, user_id bigint REFERENCES users(id)); CREATE VIEW v AS SELECT count(*) FROM users`); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(c); n != 0 {
-		t.Fatalf("%d objects left in public", n)
+	if err := resetSchema(ctx, dbURL, before); err != nil {
+		t.Fatal(err)
+	}
+	if got := tables(); got != "other_app,other_seq" {
+		t.Fatalf("left in public: %s", got)
 	}
 	if _, err := c.Exec(ctx, `CREATE TABLE from_new_version(id int)`); err != nil {
 		t.Fatalf("the schema cannot be used again: %v", err)
 	}
 
-	// A user that does not own the schema: its own tables go, others stay.
+	// another program's view on a PassZit table: the reset stops and
+	// changes nothing (no CASCADE into other programs' objects)
+	s, err = store.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := c.Exec(ctx, `DROP TABLE from_new_version; CREATE VIEW other_view AS SELECT count(*) FROM users`); err != nil {
+		t.Fatal(err)
+	}
+	full := tables()
+	before, _ = publicRelations(ctx, dbURL)
+	if err := resetSchema(ctx, dbURL, before); err == nil {
+		t.Fatal("dropped a table another program's view depends on")
+	}
+	if got := tables(); got != full {
+		t.Fatalf("a failed reset changed the schema: %s", got)
+	}
+	if _, err := c.Exec(ctx, `DROP VIEW other_view`); err != nil {
+		t.Fatal(err)
+	}
+
+	// What another database user created during the update is not the
+	// console's: it stays.
 	u, _ := url.Parse(dbURL)
 	role := "r" + strings.TrimPrefix(u.Path, "/")
-	if _, err := c.Exec(ctx, `CREATE ROLE `+role+` LOGIN PASSWORD 'pw-of-role'; GRANT CREATE, USAGE ON SCHEMA public TO `+role+`; CREATE TABLE not_mine(id int)`); err != nil {
+	if _, err := c.Exec(ctx, `CREATE ROLE `+role+` LOGIN PASSWORD 'pw-of-role'; GRANT CREATE, USAGE ON SCHEMA public TO `+role); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = c.Exec(ctx, `DROP OWNED BY `+role+`; DROP ROLE `+role) }()
+	before, _ = publicRelations(ctx, dbURL)
 	u.User = url.UserPassword(role, "pw-of-role")
 	rc, err := pgx.Connect(ctx, u.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rc.Exec(ctx, `CREATE TABLE mine(id serial PRIMARY KEY); CREATE TABLE mine2(id int)`); err != nil {
+	if _, err := rc.Exec(ctx, `CREATE TABLE theirs(id serial PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
 	_ = rc.Close(ctx)
-	if err := resetSchema(ctx, u.String()); err != nil {
+	if _, err := c.Exec(ctx, `CREATE TABLE from_new_version(id int)`); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	rows, _ := c.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`)
-	names, _ = pgx.CollectRows(rows, pgx.RowTo[string])
-	if strings.Join(names, ",") != "from_new_version,not_mine" {
-		t.Fatalf("tables after the reset by a non-owner: %v", names)
+	if err := resetSchema(ctx, dbURL, before); err != nil {
+		t.Fatal(err)
+	}
+	if got := tables(); got != "other_app,other_seq,theirs,theirs_id_seq" {
+		t.Fatalf("left in public: %s", got)
 	}
 }

@@ -117,8 +117,14 @@ func Create(ctx context.Context, db Dumper, dataDir, tmpDir, serverVersion, pass
 	return m, nil
 }
 
-// dataFiles lists the regular files of DataFiles (slash paths relative to
-// the data directory).
+// dataFiles lists the files of DataFiles (slash paths relative to the data
+// directory). Links are followed on purpose: in a container secret.key and
+// the certificates are often links to mounted secrets (Docker, Kubernetes),
+// and a backup without them would restore a server that cannot read its
+// stored secrets. Anything that is not a file or a folder after that (a
+// broken link, a socket) fails the backup instead of being left out.
+// Kubernetes' own entries of a mounted secret (..data, ..2024_…) are not
+// files of the server.
 func dataFiles(dataDir string) ([]string, error) {
 	var out []string
 	for _, top := range DataFiles {
@@ -126,18 +132,51 @@ func dataFiles(dataDir string) ([]string, error) {
 		if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		st, err := os.Stat(root)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", top, err)
+		}
+		if st.Mode().IsRegular() {
+			out = append(out, top)
+			continue
+		}
+		if !st.IsDir() {
+			return nil, fmt.Errorf("%s is neither a file nor a folder", top)
+		}
+		dir, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, err
+		}
+		err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if !d.Type().IsRegular() {
-				return nil // directories are implied; links are not followed
+			if p != dir && strings.HasPrefix(d.Name(), "..") {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-			rel, err := filepath.Rel(dataDir, p)
+			if d.IsDir() {
+				return nil // directories are implied
+			}
+			rel, err := filepath.Rel(dir, p)
 			if err != nil {
 				return err
 			}
-			out = append(out, filepath.ToSlash(rel))
+			name := top + "/" + filepath.ToSlash(rel)
+			if d.Type()&fs.ModeSymlink != 0 {
+				fi, err := os.Stat(p)
+				if err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				if !fi.Mode().IsRegular() {
+					return fmt.Errorf("%s is a link to something other than a file", name)
+				}
+			} else if !d.Type().IsRegular() {
+				return fmt.Errorf("%s is not a regular file", name)
+			}
+			out = append(out, name)
 			return nil
 		})
 		if err != nil {
@@ -169,30 +208,31 @@ func addFile(tw *tar.Writer, name string, f *os.File) error {
 
 // open returns the tar reader of a backup, decrypting it when needed, and
 // the decompressed stream under it (read to its end, it checks the gzip
-// checksum and the last encrypted chunk).
-func open(r io.Reader, passphrase string) (*tar.Reader, io.Reader, error) {
+// checksum and the last encrypted chunk), and whether it was encrypted.
+func open(r io.Reader, passphrase string) (*tar.Reader, io.Reader, bool, error) {
 	br := bufio.NewReader(r)
 	head, _ := br.Peek(len(encMagic))
 	var in io.Reader = br
-	if string(head) == encMagic {
+	enc := string(head) == encMagic
+	if enc {
 		if passphrase == "" {
-			return nil, nil, errors.New("this backup is encrypted; give its passphrase")
+			return nil, nil, enc, errors.New("this backup is encrypted; give its passphrase")
 		}
 		_, _ = br.Discard(len(encMagic))
 		dr, err := newDecReader(br, passphrase)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, enc, err
 		}
 		in = dr
 	}
 	gz, err := gzip.NewReader(in)
 	if err != nil {
 		if errors.Is(err, ErrPassphrase) {
-			return nil, nil, err
+			return nil, nil, enc, err
 		}
-		return nil, nil, errors.New("not a PassZit backup")
+		return nil, nil, enc, errors.New("not a PassZit backup")
 	}
-	return tar.NewReader(gz), gz, nil
+	return tar.NewReader(gz), gz, enc, nil
 }
 
 // readManifest reads the first entry.
@@ -216,12 +256,15 @@ func readManifest(tr *tar.Reader) (*Manifest, error) {
 
 // Inspect reads the manifest of a backup (and checks the passphrase).
 func Inspect(r io.Reader, passphrase string) (*Manifest, error) {
-	tr, _, err := open(r, passphrase)
+	tr, _, _, err := open(r, passphrase)
 	if err != nil {
 		return nil, err
 	}
 	return readManifest(tr)
 }
+
+// ErrNotEncrypted is a restore of an unencrypted backup with a passphrase.
+var ErrNotEncrypted = errors.New("this backup is not encrypted, although a passphrase was given: it is not a backup the console wrote; restore it only if you made it yourself, without a passphrase and with --allow-unencrypted")
 
 // RestoreDB restores a database dump (store.RestoreDump).
 type RestoreDB func(ctx context.Context, r io.Reader) error
@@ -231,10 +274,17 @@ type RestoreDB func(ctx context.Context, r io.Reader) error
 // *.restore), so a damaged or cut backup changes nothing; then the database
 // is restored (one transaction) and the files are renamed into place. The
 // server must not run meanwhile.
+//
+// An unencrypted backup given with a passphrase is refused: the console
+// writes only encrypted backups, so it is not the backup the administrator
+// means (another one, put in its place by someone who can write there).
 func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, restoreDB RestoreDB) (*Manifest, error) {
-	tr, stream, err := open(r, passphrase)
+	tr, stream, enc, err := open(r, passphrase)
 	if err != nil {
 		return nil, err
+	}
+	if !enc && passphrase != "" {
+		return nil, ErrNotEncrypted
 	}
 	m, err := readManifest(tr)
 	if err != nil {
@@ -275,6 +325,11 @@ func Restore(ctx context.Context, r io.Reader, passphrase, dataDir string, resto
 			dst = filepath.Join(dataDir, filepath.FromSlash(rel))
 			if inside, rerr := filepath.Rel(dataDir, dst); !ok || h.Typeflag != tar.TypeReg || !safeRel(rel) || rerr != nil || strings.HasPrefix(inside, "..") {
 				err = fmt.Errorf("the backup holds an unexpected entry %q", h.Name)
+			}
+			// a second entry for one file would be staged twice and fail
+			// only at its rename, after the database was restored
+			if err == nil && got[rel] {
+				err = fmt.Errorf("the backup holds %q twice", h.Name)
 			}
 			got[rel] = true
 		}

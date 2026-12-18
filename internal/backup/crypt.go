@@ -196,4 +196,6 @@ func (d *decReader) Read(p []byte) (int, error) {
 
 // IsEncrypted reports whether a file starting with head is an encrypted
 // backup.
-func IsEncrypted(head []byte) bool { return string(head) == encMagic }
+func IsEncrypted(head []byte) bool {
+	return len(head) >= len(encMagic) && string(head[:len(encMagic)]) == encMagic
+}

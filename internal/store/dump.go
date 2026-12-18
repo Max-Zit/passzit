@@ -109,6 +109,10 @@ func (s *Store) Dump(ctx context.Context, w io.Writer) error {
 		}
 	}
 	seqs := map[string]int64{}
+	own, err := ownSequences(ctx, tx)
+	if err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `SELECT sequencename, last_value FROM pg_sequences WHERE schemaname='public' AND last_value IS NOT NULL`)
 	if err != nil {
 		return err
@@ -120,7 +124,9 @@ func (s *Store) Dump(ctx context.Context, w io.Writer) error {
 			rows.Close()
 			return err
 		}
-		seqs[n] = v
+		if own[n] {
+			seqs[n] = v
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -136,10 +142,11 @@ func (s *Store) Dump(ctx context.Context, w io.Writer) error {
 	return bw.Flush()
 }
 
-// tableOrder lists the tables (without schema_migrations) so that every
-// table comes after the tables its foreign keys point to.
+// tableOrder lists PassZit's tables (without schema_migrations; another
+// program's tables in a shared database are not PassZit's to back up) so
+// that every table comes after the tables its foreign keys point to.
 func tableOrder(ctx context.Context, tx pgx.Tx) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'schema_migrations' ORDER BY tablename`)
+	rows, err := tx.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'schema_migrations' AND tablename = ANY($1) ORDER BY tablename`, Tables())
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +168,9 @@ func tableOrder(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			rows.Close()
 			return nil, err
 		}
-		deps[child] = append(deps[child], parent)
+		if isTable(child) && isTable(parent) {
+			deps[child] = append(deps[child], parent)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -225,8 +234,9 @@ func (c *copySource) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// RestoreDump replaces everything in the database at url with a dump: the
-// tables are dropped, the schema of the dump's version is created, the rows
+// RestoreDump replaces PassZit's data in the database at url with a dump
+// (tables of other programs in a shared database stay): its tables are
+// dropped, the schema of the dump's version is created, the rows
 // are copied back and the sequences set, all in one transaction (nothing
 // changes when it fails). The server migrates to its own version when it
 // starts next.
@@ -260,38 +270,26 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLock); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname='public'`)
-	if err != nil {
-		return err
+	// Only PassZit's own tables and sequences go: the database may be
+	// shared with another program, whose tables stay as they are.
+	ids := []string{}
+	for _, t := range Tables() {
+		ids = append(ids, "public."+pgx.Identifier{t}.Sanitize())
 	}
-	old, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	if len(old) > 0 {
-		ids := make([]string, len(old))
-		for i, t := range old {
-			ids[i] = "public." + pgx.Identifier{t}.Sanitize()
-		}
-		if _, err := tx.Exec(ctx, `DROP TABLE IF EXISTS `+strings.Join(ids, ", ")+` CASCADE`); err != nil {
-			return fmt.Errorf("removing the current tables: %w", err)
-		}
+	if _, err := tx.Exec(ctx, `DROP TABLE IF EXISTS `+strings.Join(ids, ", ")+` CASCADE`); err != nil {
+		return fmt.Errorf("removing the current tables: %w", err)
 	}
 	// Sequences of their own (not owned by a column) survive the tables.
-	rows, err = tx.Query(ctx, `SELECT sequencename FROM pg_sequences WHERE schemaname='public'`)
-	if err != nil {
-		return err
-	}
-	seqs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	for _, q := range seqs {
+	for _, q := range Sequences() {
 		if _, err := tx.Exec(ctx, `DROP SEQUENCE IF EXISTS public.`+pgx.Identifier{q}.Sanitize()+` CASCADE`); err != nil {
 			return fmt.Errorf("removing sequence %s: %w", q, err)
 		}
 	}
 	if err := migrateTx(ctx, tx, version); err != nil {
+		return err
+	}
+	own, err := ownSequences(ctx, tx)
+	if err != nil {
 		return err
 	}
 	for {
@@ -303,6 +301,14 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 		case frameTable:
 			t := string(p)
 			src := &copySource{r: br}
+			// A backup of an older version may hold another program's
+			// table of a shared database: it is skipped, not created.
+			if t == "schema_migrations" || !isTable(t) {
+				if _, err := io.Copy(io.Discard, src); err != nil {
+					return err
+				}
+				continue
+			}
 			if _, err := tx.Conn().PgConn().CopyFrom(ctx, src, `COPY public.`+pgx.Identifier{t}.Sanitize()+` FROM STDIN (FORMAT binary)`); err != nil {
 				return fmt.Errorf("table %s: %w", t, err)
 			}
@@ -317,6 +323,9 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 				return fmt.Errorf("database dump: sequences: %w", err)
 			}
 			for n, v := range seqs {
+				if !own[n] {
+					continue // not PassZit's (see the tables above)
+				}
 				if _, err := tx.Exec(ctx, `SELECT setval($1::regclass, $2, true)`, "public."+pgx.Identifier{n}.Sanitize(), v); err != nil {
 					return fmt.Errorf("sequence %s: %w", n, err)
 				}

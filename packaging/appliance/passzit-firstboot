@@ -2,6 +2,9 @@
 # First start of the PassZit appliance: SSH keys, database, configuration,
 # console.
 set -e
+# pzadmin's random first password, before SSH can take sign-ins (the
+# installation left the account locked).
+/usr/local/sbin/passzit-appliance-boot first-password || true
 if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
     ssh-keygen -A
     systemctl reset-failed ssh.service 2>/dev/null || true

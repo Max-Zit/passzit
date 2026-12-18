@@ -35,6 +35,19 @@ RestrictRealtime=true
 SystemCallArchitectures=native
 # AF_NETLINK: the server lists its own addresses for the self-signed certificate
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# The server runs no other program and needs none of these: the usual
+# system calls of a service only (a refused one fails with EPERM, no
+# kill), no clock, host name or kernel log changes, no other processes in
+# /proc, files only for itself (the helper and the setup menu read them as
+# root or as passzit), and no IPC objects left behind.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+UMask=0077
+RemoveIPC=true
 
 [Install]
 WantedBy=multi-user.target

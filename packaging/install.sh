@@ -185,8 +185,14 @@ IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($
 echo
 say "PassZit $REL_VERSION is running"
 echo "  Web vault and console:  https://${IP:-<this server>}:8443"
-if [ -f /var/lib/passzit/setup-token.txt ]; then
-    echo "  Setup token:  $(cat /var/lib/passzit/setup-token.txt)"
+# The token file is in the console user's data directory: read it as that
+# user (a link there cannot make root show another file, a FIFO cannot hang
+# the installer) and show it only when it looks like a token.
+TOKEN=$(timeout 5 runuser -u passzit -- head -c 80 /var/lib/passzit/setup-token.txt 2>/dev/null || true)
+case "$TOKEN" in "" | *[!A-Za-z0-9_-]*) TOKEN="" ;; esac
+[ ${#TOKEN} -le 64 ] || TOKEN=""
+if [ -n "$TOKEN" ]; then
+    echo "  Setup token:  $TOKEN"
     echo "  Open it, enter the setup token and create the first administrator (with two-factor sign-in)."
 fi
 echo "  The browser warns about the self-signed certificate once; accept it to continue."

@@ -20,9 +20,11 @@ ask_helper() {
     # written by the console user, as the console itself does
     printf '%s' "$1" | runuser -u passzit -- sh -c 'umask 077; mkdir -p "$1" && cat > "$1/request.json.tmp" && mv -f "$1/request.json.tmp" "$1/request.json"' _ "$HELPER" ||
         { msg "Cannot hand the request to the helper."; return; }
-    # The helper starts by itself (passzit-helper.path); run it here too
-    # in case the path unit is not active.
-    /usr/bin/passzit-server --helper --data-dir "$DATA" >/dev/null 2>&1
+    # The helper starts by itself (passzit-helper.path); start its unit
+    # here too in case the path unit is not active. Through systemd, never
+    # directly: the service runs once at a time, so the path unit and this
+    # start join into one helper instead of two root helpers on one request.
+    systemctl start --no-block passzit-helper.service >/dev/null 2>&1
     i=0
     while [ $i -lt 90 ]; do
         res=$(read_data "$HELPER/result.json")
@@ -163,6 +165,10 @@ restore_backup() {
         rm -rf "$work"; systemctl start passzit-server; msg "The restore failed:\n\n$(echo "$out" | tail -5)"
     fi
 }
+
+# pzadmin has signed in here, so it has its own password now: the first
+# password leaves the login screen.
+/usr/local/sbin/passzit-appliance-boot issue >/dev/null 2>&1
 
 while true; do
     c=$(whiptail --title "$T" --menu "Address: $(current_ip)   Console: $(console_url)" 22 74 11 \
