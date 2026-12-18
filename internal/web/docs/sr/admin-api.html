@@ -17,7 +17,7 @@
   <li>Kopirajte token: prikazuje se <b>samo jednom</b>. PassZit čuva samo njegov heš; lista prikazuje početak tokena, ko ga je napravio, do kada važi i kada i sa koje adrese je poslednji put korišćen.</li>
 </ol>
 <p>Svi administratori dobijaju e-mail kada se napravi token (ako je e-mail podešen). Pravljenje, opoziv i uklanjanje tokena su u dnevniku revizije.</p>
-<p>Token prestaje da važi kada istekne, kada se opozove (<b>Opozovi</b>, odmah) i kada administrator koji ga je napravio bude onemogućen, obrisan ili više nije administrator. Ne vraća se ako taj nalog ponovo postane administrator. Opozvani i istekli tokeni mogu da se uklone sa liste. Posle vraćanja iz rezervne kopije konzole svi admin API tokeni su opozvani: napravite novi za konzolu.</p>
+<p>Token prestaje da važi kada istekne, kada se opozove (<b>Opozovi</b>, odmah) i kada administrator koji ga je napravio bude onemogućen, obrisan ili više nije administrator. Opoziva se i kada se tom administratoru resetuje dvofaktorska prijava, promeni master lozinka ili se nalog povrati ključem za oporavak: nalog je možda bio u tuđim rukama. Ne vraća se ako taj nalog ponovo postane administrator. Opozvani i istekli tokeni mogu da se uklone sa liste. Posle vraćanja iz rezervne kopije konzole svi admin API tokeni su opozvani: napravite novi za konzolu.</p>
 
 <h2 id="network">Mreža i blokade</h2>
 <p>Adresa konzole mora biti među <b>dozvoljenim mrežama</b> (<a href="/docs/admin#network">Mreža i pristup</a>); ostale adrese se odbijaju pre TLS-a kao za svaki zahtev.</p>
@@ -45,7 +45,8 @@
 <p>Greške imaju isti oblik kao u ostalim Zit proizvodima:</p>
 <pre>{"error":{"code":"expired_token","message":"The token has expired."}}</pre>
 <ul>
-  <li><b>401</b> <code>unauthorized</code> (nema tokena), <code>invalid_token</code> (nepoznat, opozvan, ili njegov administrator to više nije), <code>expired_token</code>, <code>address_not_allowed</code> — uz <code>WWW-Authenticate: Bearer … error="invalid_token"</code> ili <code>"expired_token"</code>. Centralna konzola treba da prestane sa upitima posle prvog 401.</li>
+  <li><b>401</b> <code>unauthorized</code> (nema tokena), <code>invalid_token</code> (nepoznat, opozvan, njegov administrator to više nije, ili korišćen sa adrese koju ne dozvoljava — revizioni log kaže šta je od toga), <code>expired_token</code> — uz <code>WWW-Authenticate: Bearer … error="invalid_token"</code> ili <code>"expired_token"</code>. Centralna konzola treba da prestane sa upitima posle prvog 401.</li>
+  <li><b>403</b> <code>insufficient_scope</code> (opseg tokena ne pokriva tu tačku; danas svaki token ima <code>read</code>) ili <code>forbidden</code> (adresa je van liste adresa za upravljanje konzolom).</li>
   <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code> (samo GET).</li>
   <li><b>429</b> <code>blocked</code> (adresa je blokirana posle neuspelih pokušaja) ili <code>rate_limited</code>, uz <code>Retry-After</code>.</li>
 </ul>

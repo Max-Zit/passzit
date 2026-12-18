@@ -106,6 +106,7 @@ func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
 		return
 	}
+	s.revokeTokensAfter(r, u.ID, u.Email)
 	s.audit(r, "password.change", "user:"+u.Email, "master password changed; other sessions ended")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

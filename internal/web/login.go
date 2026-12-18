@@ -807,6 +807,7 @@ func (s *Server) apiRecoverFinish(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
 		return
 	}
+	s.revokeTokensAfter(r, u.ID, u.Email)
 	s.auditAs(r, u.Email, "recover", "user:"+u.Email, "new master password set with the recovery key; all sessions ended")
 	writeJSON(w, http.StatusOK, loginResp{Next: "login"})
 }

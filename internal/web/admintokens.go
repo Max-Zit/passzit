@@ -164,3 +164,17 @@ func (s *Server) handleAPITokenDelete(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "admin_token.delete", "admin_token:"+prefix, "revoked or expired admin API token removed from the list")
 	s.redirect(w, r, "/settings/api", "Removed.")
 }
+
+// revokeTokensAfter revokes the admin API tokens of a user whose master
+// password just changed (also by recovery): whoever had the account before
+// must not keep a token made with it.
+func (s *Server) revokeTokensAfter(r *http.Request, userID int64, email string) {
+	n, err := s.store.RevokeAdminTokensOf(r.Context(), userID)
+	if err != nil {
+		s.log.Error("revoking admin API tokens", "err", err)
+		return
+	}
+	if n > 0 {
+		s.auditAs(r, email, "admin_token.revoke", "user:"+email, "%d admin API token(s) revoked after a new master password", n)
+	}
+}

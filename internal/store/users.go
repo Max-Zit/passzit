@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -271,15 +272,27 @@ func (s *Store) Users(ctx context.Context) ([]*User, error) {
 // Prelogin returns the key-derivation settings and salt of an address.
 // Unknown addresses get settings and a salt that look real and stay the
 // same (derived from the address with the server's key), so the answer
-// does not tell whether an account exists.
+// does not tell whether an account exists. Both paths read the policy
+// history, so they take about the same time.
 func (s *Store) Prelogin(ctx context.Context, email string, def vaultcrypto.KDF) (vaultcrypto.KDF, string, error) {
+	h, herr := s.kdfHistory(ctx, def)
 	var raw []byte
 	var salt string
 	err := s.db.QueryRow(ctx, `SELECT kdf, salt FROM users WHERE lower(email)=lower($1)`, strings.TrimSpace(email)).Scan(&raw, &salt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		fake := s.box.sum("prelogin|" + strings.ToLower(strings.TrimSpace(email)))
-		k, err := s.fakeKDF(ctx, def, fake[16:19])
-		return k, base64.RawURLEncoding.EncodeToString(fake[:16]), err
+		if herr != nil {
+			return def, "", herr
+		}
+		addr := strings.ToLower(strings.TrimSpace(email))
+		fake := s.box.sum("prelogin|" + addr)
+		k, since := fakeFromHistory(h, fake[16:19], s.now())
+		if since.IsZero() {
+			return k, base64.RawURLEncoding.EncodeToString(fake[:16]), nil
+		}
+		// an account that moves to new settings gets a new salt (the
+		// client picks a random one when it re-keys), so a fake does too
+		moved := s.box.sum("prelogin|" + addr + "|" + strconv.FormatInt(since.UnixNano(), 10))
+		return k, base64.RawURLEncoding.EncodeToString(moved[:16]), nil
 	}
 	if err != nil {
 		return def, "", err
@@ -298,8 +311,8 @@ type kdfEpoch struct {
 
 const settingKDFHistory = "kdf_history"
 
-// maxKDFHistory keeps the history short; the oldest changes go first.
-const maxKDFHistory = 16
+// kdfHistoryLock serializes changes of the history (pg_advisory_xact_lock).
+const kdfHistoryLock = 0x707a6b6466 // "pzkdf"
 
 // fakeUpgradeSpread is how long after a policy change the unknown
 // addresses move to the new settings, spread by address, like accounts
@@ -311,27 +324,48 @@ const fakeUpgradeSpread = 60 * 24 * time.Hour
 const fakeNeverUpgrade = 65536 * 15 / 100
 
 // kdfHistoryData is the stored history: Policy is the setting the policy
-// had at the last look (so a change is noticed once), Epochs the settings
-// in the order they came.
+// had when it was last saved, Epochs the settings in the order they came.
 type kdfHistoryData struct {
 	Policy vaultcrypto.KDF `json:"policy"`
 	Epochs []kdfEpoch      `json:"epochs"`
 }
 
-// kdfHistory loads the history of the policy's key derivation settings
-// and records def when the policy changed. The first time it starts with
-// the settings accounts have now and the policy's, all without a date:
-// unknown addresses spread over them as over accounts not upgraded yet.
+// kdfHistory loads the history of the policy's key derivation settings.
+// The first time it starts it with the settings accounts have now and the
+// policy's, all without a date: unknown addresses spread over them as
+// over accounts not upgraded yet. Only a saved policy adds to it
+// (NoteKDFPolicy): a sign-in page must not write a change it may have
+// read half-way or from a fallback.
 func (s *Store) kdfHistory(ctx context.Context, def vaultcrypto.KDF) ([]kdfEpoch, error) {
 	var h kdfHistoryData
 	if err := s.GetSetting(ctx, settingKDFHistory, &h); err != nil {
 		return nil, err
 	}
-	if len(h.Epochs) > 0 && h.Policy == def {
+	if len(h.Epochs) > 0 {
 		return h.Epochs, nil
 	}
-	if len(h.Epochs) == 0 {
-		rows, err := s.db.Query(ctx, `SELECT DISTINCT kdf FROM users`)
+	return s.changeKDFHistory(ctx, def, false)
+}
+
+// changeKDFHistory starts the history if there is none and, with note,
+// records def as the policy's new settings when they differ. It holds a
+// lock so two changes cannot lose each other.
+func (s *Store) changeKDFHistory(ctx context.Context, def vaultcrypto.KDF, note bool) ([]kdfEpoch, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(kdfHistoryLock)); err != nil {
+		return nil, err
+	}
+	var h kdfHistoryData
+	if err := s.GetSettingTx(ctx, tx, settingKDFHistory, &h); err != nil {
+		return nil, err
+	}
+	switch {
+	case len(h.Epochs) == 0:
+		rows, err := tx.Query(ctx, `SELECT DISTINCT kdf FROM users`)
 		if err != nil {
 			return nil, err
 		}
@@ -353,76 +387,120 @@ func (s *Store) kdfHistory(ctx context.Context, def vaultcrypto.KDF) ([]kdfEpoch
 		for _, k := range list {
 			h.Epochs = append(h.Epochs, kdfEpoch{KDF: k})
 		}
-	} else {
-		h.Epochs = append(h.Epochs, kdfEpoch{KDF: def, Since: s.now().UTC()})
-		h.Epochs = cutKDFHistory(h.Epochs)
+	case note && h.Policy != def:
+		now := s.now().UTC()
+		h.Epochs = cutKDFHistory(append(h.Epochs, kdfEpoch{KDF: def, Since: now}), now)
+	default:
+		return h.Epochs, nil
 	}
 	h.Policy = def
-	return h.Epochs, s.SetSetting(ctx, settingKDFHistory, h)
+	raw, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO settings(key, value) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, settingKDFHistory, raw); err != nil {
+		return nil, err
+	}
+	return h.Epochs, tx.Commit(ctx)
 }
 
-// cutKDFHistory drops the oldest dated changes past maxKDFHistory, never
-// the starting settings: an unknown address must not change its answer
-// when nothing changed.
-func cutKDFHistory(h []kdfEpoch) []kdfEpoch {
-	base := 0
-	for base < len(h) && h[base].Since.IsZero() {
-		base++
-	}
-	if len(h)-base > maxKDFHistory {
-		h = append(h[:base:base], h[len(h)-maxKDFHistory:]...)
+// cutKDFHistory drops dated changes that no longer change any answer:
+// every address has had time to pass both a change and the one after it,
+// and leaving the change out gives each starting setting the same result.
+// The starting settings always stay, so nothing ever moves back.
+func cutKDFHistory(h []kdfEpoch, now time.Time) []kdfEpoch {
+	for i := 0; i < len(h)-1; i++ {
+		if h[i].Since.IsZero() || now.Before(h[i+1].Since.Add(fakeUpgradeSpread)) {
+			continue
+		}
+		without := append(slices.Clone(h[:i]), h[i+1:]...)
+		same := true
+		for _, b := range h {
+			if !b.Since.IsZero() {
+				break
+			}
+			if walkKDF(b.KDF, h, now, 0) != walkKDF(b.KDF, without, now, 0) {
+				same = false
+				break
+			}
+		}
+		if same {
+			h = without
+			i--
+		}
 	}
 	return h
 }
 
-// NoteKDFPolicy records a change of the policy's key derivation settings
-// when it is saved (Prelogin notices one too, as a fallback).
+// NoteKDFPolicy records the policy's key derivation settings when the
+// policy is saved; a change starts a new dated step in the history.
 func (s *Store) NoteKDFPolicy(ctx context.Context, def vaultcrypto.KDF) error {
-	_, err := s.kdfHistory(ctx, def)
+	_, err := s.changeKDFHistory(ctx, def, true)
 	return err
 }
 
-// fakeKDF answers an unknown address with settings an account could
-// have. Accounts keep their settings until their owner signs in after a
-// policy change, so a fixed answer (the policy) would tell unknown
-// addresses apart. The answer comes from the address and the history of
-// the policy: it starts on one of the settings accounts had when the
-// history began and moves only forward, to each later policy at a time
-// spread over fakeUpgradeSpread, and some addresses never move. So an
-// unknown address changes its answer like an account whose owner signs
-// in, never back and never at random.
-func (s *Store) fakeKDF(ctx context.Context, def vaultcrypto.KDF, pick []byte) (vaultcrypto.KDF, error) {
-	h, err := s.kdfHistory(ctx, def)
-	if err != nil {
-		return def, err
+// upgrades reports whether a client on have re-keys to want after an
+// unlock (kdfWeaker in static/pz/common.js): only to stronger settings,
+// and never between two PBKDF2 settings.
+func upgrades(have, want vaultcrypto.KDF) bool {
+	if have.Alg != want.Alg {
+		return want.Alg == "argon2id"
 	}
-	return fakeFromHistory(h, pick, s.now()), nil
+	if have.Alg != "argon2id" {
+		return false
+	}
+	return want.Stronger(have)
 }
 
-func fakeFromHistory(h []kdfEpoch, pick []byte, now time.Time) vaultcrypto.KDF {
+// walkKDF follows the dated changes from k like an account whose owner
+// signs in delay after each change: it moves only where the client would.
+func walkKDF(k vaultcrypto.KDF, h []kdfEpoch, now time.Time, delay time.Duration) vaultcrypto.KDF {
+	k2, _ := walkKDFSince(k, time.Time{}, h, now, delay)
+	return k2
+}
+
+func walkKDFSince(k vaultcrypto.KDF, since time.Time, h []kdfEpoch, now time.Time, delay time.Duration) (vaultcrypto.KDF, time.Time) {
+	for _, e := range h {
+		if e.Since.IsZero() || now.Before(e.Since.Add(delay)) {
+			continue
+		}
+		if upgrades(k, e.KDF) {
+			k, since = e.KDF, e.Since
+		}
+	}
+	return k, since
+}
+
+// fakeFromHistory answers an unknown address with settings an account
+// could have. Accounts keep their settings until their owner signs in
+// after a policy change, so a fixed answer (the policy) would tell
+// unknown addresses apart. The answer comes from the address and the
+// history of the policy: it starts on one of the settings accounts had
+// when the history began and moves only where a client would re-key, to
+// each later policy at a time spread over fakeUpgradeSpread, and some
+// addresses never move. It also returns since when the answer holds (zero
+// for the starting settings), so the salt can change with it.
+func fakeFromHistory(h []kdfEpoch, pick []byte, now time.Time) (vaultcrypto.KDF, time.Time) {
 	var base []vaultcrypto.KDF
-	rest := h
-	for len(rest) > 0 && rest[0].Since.IsZero() {
-		base = append(base, rest[0].KDF)
-		rest = rest[1:]
+	for _, e := range h {
+		if !e.Since.IsZero() {
+			break
+		}
+		base = append(base, e.KDF)
 	}
 	var k vaultcrypto.KDF
-	if len(base) > 0 {
+	switch {
+	case len(base) > 0:
 		k = base[int(pick[0])%len(base)]
-	} else if len(rest) > 0 {
-		k, rest = rest[0].KDF, rest[1:]
+	case len(h) > 0:
+		k = h[0].KDF
 	}
 	u := int(pick[1])<<8 | int(pick[2])
 	if u < fakeNeverUpgrade {
-		return k
+		return k, time.Time{}
 	}
 	delay := time.Duration(float64(fakeUpgradeSpread) * float64(u-fakeNeverUpgrade) / float64(65536-fakeNeverUpgrade))
-	for _, e := range rest {
-		if !now.Before(e.Since.Add(delay)) {
-			k = e.KDF
-		}
-	}
-	return k
+	return walkKDFSince(k, time.Time{}, h, now, delay)
 }
 
 // CheckAuth verifies a sign-in with the auth key. It returns ErrNotFound
@@ -798,7 +876,8 @@ func (s *Store) SetRecoveryCodes(ctx context.Context, userID int64, hashes []str
 // ResetTwoFactor removes the second factor (an administrator does this for
 // a user who lost the phone); the user sets it up again at the next sign-in.
 // Security keys and the passkeys that unlock the vault go too: a lost (or
-// planted) key must not keep working after the reset.
+// planted) key must not keep working after the reset. Admin API tokens the
+// user made are revoked for the same reason.
 func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -812,7 +891,7 @@ func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	for _, q := range []string{`DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`} {
+	for _, q := range []string{`DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`, `UPDATE admin_tokens SET revoked_at=now() WHERE created_by=$1 AND revoked_at IS NULL`} {
 		if _, err := tx.Exec(ctx, q, userID); err != nil {
 			return err
 		}

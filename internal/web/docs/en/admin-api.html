@@ -17,7 +17,7 @@
   <li>Copy the token: it is shown <b>only once</b>. PassZit keeps only its hash; the list shows the start of the token, who made it, until when it is valid and when and from where it was last used.</li>
 </ol>
 <p>All administrators get an e-mail when a token is made (if e-mail is set up). Making, revoking and removing tokens are in the audit log.</p>
-<p>A token ends when it expires, when it is revoked (<b>Revoke</b>, effective at once) and when the administrator who made it is disabled, deleted or no longer an administrator. It does not come back if that account becomes an administrator again. Revoked and expired tokens can be removed from the list. After a restore from a console backup every admin API token is revoked: make a new one for the console.</p>
+<p>A token ends when it expires, when it is revoked (<b>Revoke</b>, effective at once) and when the administrator who made it is disabled, deleted or no longer an administrator. It is also revoked when that administrator's two-factor sign-in is reset, the master password is changed or the account is recovered with the recovery key: the account may have been in other hands. It does not come back if that account becomes an administrator again. Revoked and expired tokens can be removed from the list. After a restore from a console backup every admin API token is revoked: make a new one for the console.</p>
 
 <h2 id="network">Network and blocks</h2>
 <p>The console's address must be in the <b>allowed networks</b> (<a href="/docs/admin#network">Network and access</a>); other addresses are refused before TLS as for every request.</p>
@@ -45,7 +45,8 @@
 <p>Errors have the same form as in the other Zit products:</p>
 <pre>{"error":{"code":"expired_token","message":"The token has expired."}}</pre>
 <ul>
-  <li><b>401</b> <code>unauthorized</code> (no token), <code>invalid_token</code> (unknown, revoked, or its administrator is no longer one), <code>expired_token</code>, <code>address_not_allowed</code> — with <code>WWW-Authenticate: Bearer … error="invalid_token"</code> or <code>"expired_token"</code>. A central console should stop polling on the first 401.</li>
+  <li><b>401</b> <code>unauthorized</code> (no token), <code>invalid_token</code> (unknown, revoked, its administrator is no longer one, or used from an address it does not allow — the audit log says which), <code>expired_token</code> — with <code>WWW-Authenticate: Bearer … error="invalid_token"</code> or <code>"expired_token"</code>. A central console should stop polling on the first 401.</li>
+  <li><b>403</b> <code>insufficient_scope</code> (the token's scope does not cover the endpoint; today every token has <code>read</code>) or <code>forbidden</code> (the address is outside the console's management access list).</li>
   <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code> (only GET).</li>
   <li><b>429</b> <code>blocked</code> (the address is blocked after failed attempts) or <code>rate_limited</code>, with <code>Retry-After</code>.</li>
 </ul>

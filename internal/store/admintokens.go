@@ -124,6 +124,14 @@ func (s *Store) RevokeAdminToken(ctx context.Context, id int64) (*AdminToken, er
 	return t, nil
 }
 
+// RevokeAdminTokensOf ends every open token a user made: after a 2FA
+// reset, a new master password or a recovery the account may have been
+// in other hands, and a token made then must not keep working.
+func (s *Store) RevokeAdminTokensOf(ctx context.Context, userID int64) (int64, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE admin_tokens SET revoked_at=$2 WHERE created_by=$1 AND revoked_at IS NULL`, userID, s.now())
+	return tag.RowsAffected(), err
+}
+
 // DeleteAdminToken removes a revoked or expired token from the list and
 // returns its prefix.
 func (s *Store) DeleteAdminToken(ctx context.Context, id int64) (string, error) {

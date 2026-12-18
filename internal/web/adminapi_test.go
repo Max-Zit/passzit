@@ -142,7 +142,7 @@ func TestAdminAPITokenAndEndpoints(t *testing.T) {
 
 	// wrong address, revoked, expired, demoted owner
 	e.ip = "192.168.7.7"
-	if code, www, body := e.apiReq("GET", "/api/v1/zit/info", tok); code != http.StatusUnauthorized || v1Code(t, body) != "address_not_allowed" || !strings.Contains(www, "invalid_token") {
+	if code, www, body := e.apiReq("GET", "/api/v1/zit/info", tok); code != http.StatusUnauthorized || v1Code(t, body) != "invalid_token" || !strings.Contains(www, "invalid_token") {
 		t.Fatalf("other address: %d %q", code, www)
 	}
 	if l, _ := e.st.AuditEntries(ctx, store.AuditFilter{Query: "admin_token.denied", Limit: 5}); len(l) == 0 {
@@ -334,5 +334,119 @@ func TestKDFPolicyHistory(t *testing.T) {
 	last := h.Epochs[len(h.Epochs)-1]
 	if h.Policy != next || len(h.Epochs) != 2 || !h.Epochs[0].Since.IsZero() || last.KDF != next || last.Since.IsZero() {
 		t.Fatalf("history %+v", h)
+	}
+	// a sign-in page that read the old policy (or a fallback) never writes
+	if _, _, err := e.st.Prelogin(ctx, "nobody@example.org", fastKDF); err != nil {
+		t.Fatal(err)
+	}
+	var h2 struct {
+		Epochs []json.RawMessage `json:"epochs"`
+	}
+	if err := e.st.GetSetting(ctx, "kdf_history", &h2); err != nil || len(h2.Epochs) != 2 {
+		t.Fatalf("prelogin changed the history: %d %v", len(h2.Epochs), err)
+	}
+}
+
+// An unknown address that moves to the new settings gets a new salt, as
+// an account does when its client re-keys; one that stays keeps its salt.
+func TestPreloginFakeSaltMoves(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.setupAdmin()
+	strong := vaultcrypto.KDF{Alg: "argon2id", M: 128 * 1024, T: 3, P: 4}
+	if err := e.st.NoteKDFPolicy(ctx, fastKDF); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		k    vaultcrypto.KDF
+		salt string
+	}
+	before := map[string]answer{}
+	for i := range 200 {
+		a := "ghost" + strconv.Itoa(i) + "@example.org"
+		k, salt, err := e.st.Prelogin(ctx, a, fastKDF)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[a] = answer{k, salt}
+	}
+	if err := e.st.NoteKDFPolicy(ctx, strong); err != nil {
+		t.Fatal(err)
+	}
+	e.clock = e.clock.Add(90 * 24 * time.Hour)
+	moved, stayed := 0, 0
+	for a, b := range before {
+		k, salt, err := e.st.Prelogin(ctx, a, strong)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case k == b.k && salt == b.salt:
+			stayed++
+		case k == strong && salt != b.salt:
+			moved++
+		default:
+			t.Fatalf("%s: %+v %q → %+v %q", a, b.k, b.salt, k, salt)
+		}
+		if k2, salt2, _ := e.st.Prelogin(ctx, a, strong); k2 != k || salt2 != salt {
+			t.Fatal("answer not stable")
+		}
+	}
+	if moved == 0 || stayed == 0 {
+		t.Fatalf("moved %d, stayed %d", moved, stayed)
+	}
+}
+
+// Admin API tokens end when their administrator's account may have been
+// in other hands: 2FA reset, new master password, recovery.
+func TestAdminTokensRevokedOnAccountReset(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.setupAdmin()
+	mk := func() int64 {
+		_, tk, err := e.st.CreateAdminToken(ctx, store.AdminToken{Name: "FullZit", Scopes: []string{"read"}, AllowedIPs: []string{"10.1.1.1"}, CreatedBy: 1, ExpiresAt: e.clock.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tk.ID
+	}
+	open := func() int {
+		list, err := e.st.AdminTokens(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, tk := range list {
+			if tk.RevokedAt == nil {
+				n++
+			}
+		}
+		return n
+	}
+	mk()
+	mk()
+	if err := e.st.ResetTwoFactor(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if n := open(); n != 0 {
+		t.Fatalf("2FA reset left %d tokens", n)
+	}
+	mk()
+	if n, err := e.st.RevokeAdminTokensOf(ctx, 1); err != nil || n != 1 || open() != 0 {
+		t.Fatalf("revoke of: %d %v", n, err)
+	}
+}
+
+// A token answers only on endpoints its scope covers.
+func TestAdminAPIScope(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.setupAdmin()
+	tok, _, err := e.st.CreateAdminToken(ctx, store.AdminToken{Name: "later", Scopes: []string{"users.write"}, AllowedIPs: []string{"127.0.0.1"}, CreatedBy: 1, ExpiresAt: e.clock.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := e.apiReq("GET", "/api/v1/zit/info", tok); code != http.StatusForbidden || v1Code(t, body) != "insufficient_scope" {
+		t.Fatalf("other scope: %d %s", code, body)
 	}
 }

@@ -64,10 +64,17 @@ func adminTokenFrom(r *http.Request) *store.AdminToken {
 	return t
 }
 
-// adminAPIRoutes are the endpoints; every one only reads.
-var adminAPIRoutes = map[string]func(*Server) http.HandlerFunc{
-	"/api/v1/zit/info":    func(s *Server) http.HandlerFunc { return s.v1Info },
-	"/api/v1/zit/summary": func(s *Server) http.HandlerFunc { return s.v1Summary },
+// adminAPIRoute is an endpoint and the scope a token needs for it.
+type adminAPIRoute struct {
+	scope string
+	h     func(*Server) http.HandlerFunc
+}
+
+// adminAPIRoutes are the endpoints; every one only reads. Each names its
+// scope, so a later scope never opens an endpoint to every older token.
+var adminAPIRoutes = map[string]adminAPIRoute{
+	"/api/v1/zit/info":    {"read", func(s *Server) http.HandlerFunc { return s.v1Info }},
+	"/api/v1/zit/summary": {"read", func(s *Server) http.HandlerFunc { return s.v1Summary }},
 }
 
 // adminAPI serves /api/v1/: the token is checked before anything else,
@@ -86,8 +93,10 @@ func (s *Server) adminAPI() http.Handler {
 		case r.Method != http.MethodGet && r.Method != http.MethodHead:
 			w.Header().Set("Allow", "GET, HEAD")
 			writeV1Error(w, http.StatusMethodNotAllowed, "method_not_allowed", "Only GET is supported.", "")
+		case !slices.Contains(tok.Scopes, h.scope):
+			writeV1Error(w, http.StatusForbidden, "insufficient_scope", "The token does not allow this endpoint.", "")
 		default:
-			h(s)(w, r)
+			h.h(s)(w, r)
 		}
 	})
 }
@@ -149,7 +158,9 @@ func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (*store.Ad
 	case t.Expired(now):
 		return fail("expired_token", "expired_token", "The token has expired.", nil)
 	case !tokenAllows(t, ip):
-		return fail("invalid_token", "address_not_allowed", "The token is not allowed from this address.", func() {
+		// the same answer as an unknown token: a leaked token must not be
+		// confirmed from somewhere else (the audit log keeps the reason)
+		return fail("invalid_token", "invalid_token", "The token is not valid.", func() {
 			_ = s.store.Audit(ctx, "-", ip, "admin_token.denied", "admin_token:"+t.Prefix, "admin API token "+t.Name+" used from an address it does not allow")
 		})
 	}

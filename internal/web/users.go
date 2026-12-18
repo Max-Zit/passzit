@@ -210,7 +210,7 @@ func (s *Server) handleUserReset2FA(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "2fa.reset", "user:"+u.Email, "two-factor sign-in reset by an administrator (authenticator, recovery codes, security keys and unlock passkeys removed)")
+	s.audit(r, "2fa.reset", "user:"+u.Email, "two-factor sign-in reset by an administrator (authenticator, recovery codes, security keys and unlock passkeys removed; admin API tokens revoked)")
 	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Two-factor sign-in reset. The user sets it up again at the next sign-in.")
 }
 
