@@ -11,6 +11,7 @@ import { parse as totpParse, code as totpCode } from "./pz/totp.js";
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
   vaultKeys: new Map(),
+  vaultWraps: new Map(), // vault id → how its key in vaultKeys was opened (wrapTag)
   vaultNames: new Map(), // id of a shared vault → its name (shown where a vault is picked)
   vaultVersions: new Map(), // vault id → key_version of the key in vaultKeys (sent with saves)
   items: new Map(),  // id → { id, vault_id, revision, deleted_at, data }
@@ -30,6 +31,7 @@ async function persist() {
   await api.storage.session.set({ pz: {
     keys: { a: pz.b64u(S.keys.accountKey), p: pz.b64u(S.keys.privateKey), u: pz.b64u(S.keys.publicKey) },
     vaults: [...S.vaultKeys.entries()].map(([id, k]) => [id, pz.b64u(k)]),
+    wraps: [...S.vaultWraps.entries()],
     names: [...S.vaultNames.entries()],
     versions: [...S.vaultVersions.entries()],
     items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal,
@@ -51,6 +53,7 @@ async function restoreOnce() {
   if (!st) return;
   S.keys = { accountKey: pz.unb64u(st.keys.a), privateKey: pz.unb64u(st.keys.p), publicKey: pz.unb64u(st.keys.u) };
   S.vaultKeys = new Map(st.vaults.map(([id, k]) => [id, pz.unb64u(k)]));
+  S.vaultWraps = new Map(st.wraps || []);
   S.vaultNames = new Map(st.names || []);
   S.vaultVersions = new Map(st.versions || []);
   S.revision = st.revision;
@@ -80,20 +83,29 @@ async function server() {
   return s;
 }
 
+// wrapTag names how a vault key was opened: its kind and wrapped key. A
+// cached key is used only while both stay the same, so a vault the server
+// first sent as shared (a key it could seal to our public key) and later
+// as personal is opened again, with the account key, and then fails.
+const wrapTag = (v) => v.kind + " " + v.wrapped_key;
+
 async function sync(full) {
   const s = await server();
   const since = full ? 0 : S.revision;
   const d = await call(s.server, s.token, "GET", "/api/sync" + (since ? "?since=" + since : ""));
   // A full sync follows vaults gained, lost or with a new key: open all again.
-  if (d.full) { S.items.clear(); S.vaultKeys.clear(); S.vaultVersions.clear(); }
+  const whole = full || d.full;
+  if (whole) { S.items.clear(); S.vaultKeys.clear(); S.vaultWraps.clear(); S.vaultVersions.clear(); }
   for (const v of d.vaults) {
-    if (v.kind === "personal") S.personal = v.id;
-    if (!S.vaultKeys.has(v.id)) {
+    if (S.vaultWraps.get(v.id) !== wrapTag(v)) {
+      S.vaultKeys.delete(v.id);
+      S.vaultWraps.delete(v.id);
       try {
         const k = v.kind === "personal"
           ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
           : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
         S.vaultKeys.set(v.id, k);
+        S.vaultWraps.set(v.id, wrapTag(v));
       } catch (e) { /* not ours to open */ }
     }
     if (Number.isInteger(v.key_version)) S.vaultVersions.set(v.id, v.key_version);
@@ -101,6 +113,15 @@ async function sync(full) {
     if (v.kind === "shared" && k && v.data) {
       try { S.vaultNames.set(v.id, pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id)))); } catch (e) { S.vaultNames.set(v.id, "?"); }
     }
+  }
+  // The own vault (where new logins, codes and passkeys go) is one whose
+  // key opened with the account key: never one the server only calls
+  // personal. It changes only after a full sync; two of them: none.
+  const own = d.vaults.filter((v) => v.kind === "personal" && S.vaultWraps.get(v.id) === wrapTag(v)).map((v) => v.id);
+  const next = own.length === 1 ? own[0] : "";
+  if (next !== S.personal) {
+    if (!whole) return sync(true);
+    S.personal = next;
   }
   for (const id of d.removed) S.items.delete(id);
   for (const it of d.items) S.items.set(it.id, await decryptItem({ id: it.id, vault_id: it.vault_id, revision: it.revision, deleted_at: it.deleted_at, raw: it.data }));
@@ -188,10 +209,15 @@ function armLock() {
   else api.alarms.clear("pz-lock");
 }
 
+// lock forgets the keys, the vault and the waiting save offers (captured
+// passwords do not outlive the unlock, nor go to another account linked
+// later); offers captured while locked wait for the next unlock.
 async function lock() {
   S.keys = null;
+  S.pending = [];
   S.personal = "";
   S.vaultKeys.clear();
+  S.vaultWraps.clear();
   S.vaultNames.clear();
   S.vaultVersions.clear();
   S.items.clear();
@@ -203,8 +229,7 @@ async function lock() {
 }
 
 async function signedOut() {
-  S.pending = []; // captured passwords do not outlive the account
-  await lock();
+  await lock(); // also drops the save offers: they do not outlive the account
   await saveSettings({ token: "" });
 }
 
@@ -734,24 +759,26 @@ async function syncConsoleScript() {
 
 let pendingConsole = "";
 
-// pendingOpen is an "Open with" that came while PassZit was locked; it runs
-// only when the user unlocks in the window it opened (within two minutes),
-// and only while that tab still shows the console.
+// pendingOpen is an "Open with" that came while PassZit was locked: one at
+// a time, bound to the id in the address of the unlock window it opened
+// (which names the console and the device). After the unlock there it goes
+// on like an "Open with" of an unlocked PassZit (the user sees the login
+// and says yes, unless remembered), within two minutes and only while that
+// tab still shows the console. Later requests are dropped meanwhile.
 let pendingOpen = null;
 let unlockWindow = 0;
 
-async function openUnlockWindow() {
-  if (unlockWindow) {
-    const ok = await api.windows.update(unlockWindow, { focused: true }).then(() => true, () => false);
-    if (ok) return;
-  }
-  const w = await api.windows.create({ url: api.runtime.getURL("popup.html?unlock=open"), type: "popup", width: 380, height: 560 }).catch(() => null);
+async function openUnlockWindow(id) {
+  // a window left from an expired request names another device: closed
+  if (unlockWindow) { const old = unlockWindow; unlockWindow = 0; api.windows.remove(old).catch(() => {}); }
+  const w = await api.windows.create({ url: api.runtime.getURL("popup.html?unlock=open&open=" + id), type: "popup", width: 380, height: 560 }).catch(() => null);
   unlockWindow = w ? w.id : 0;
+  if (!w && pendingOpen && pendingOpen.id === id) pendingOpen = null;
 }
 
-function pendingOpenLive() {
+function pendingOpenLive(id) {
   if (pendingOpen && Date.now() - pendingOpen.at > 2 * 60 * 1000) pendingOpen = null;
-  return pendingOpen;
+  return pendingOpen && (id === undefined || pendingOpen.id === id) ? pendingOpen : null;
 }
 
 // consoleConnect opens the connection of a console's "Open with"; a
@@ -772,18 +799,40 @@ async function consoleConnect(itemId, tabId) {
   }
 }
 
-async function runPendingOpen() {
-  const p = pendingOpenLive();
-  pendingOpen = null;
+// offerConsoleOpen opens a device of a console with its saved login after
+// a yes in PassZit's window (which shows the login), or at once when the
+// user chose "Do not ask again" for this device.
+async function offerConsoleOpen(req, origin, device, tab) {
+  const it = consoleLogin(req);
+  if (!it) return false;
+  const key = origin + " " + req.tool + " " + req.host.toLowerCase();
+  if ((await settings()).openAllowed.includes(key)) { consoleConnect(it.id, tab); return true; }
+  askUser("consoleOpen", { origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
+    user: (it.data.login && it.data.login.username) || it.data.connect.user || "" }, tab).then(async (r) => {
+    if (!r.ok || !S.keys) return;
+    if (r.remember) {
+      const cur = await settings();
+      if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
+    }
+    const again = consoleLogin(req);
+    if (again) consoleConnect(again.id, tab);
+  }).catch(() => {});
+  return true;
+}
+
+async function runPendingOpen(id) {
+  const p = pendingOpenLive(id);
   if (!p || !S.keys) return { ok: false };
+  pendingOpen = null;
   const fail = (error) => { if (p.tabId) api.tabs.sendMessage(p.tabId, { type: "consoleOpenFailed", error }, { frameId: 0 }).catch(() => {}); };
   // the tab must still show that console
   const tab = p.tabId ? await api.tabs.get(p.tabId).catch(() => null) : null;
   const cur = tab ? parse(await tabURL(tab)) : null;
   if (!cur || cur.origin !== p.origin) return { ok: false };
-  const it = consoleLogin(p.req);
-  if (!it) { fail(t("PassZit has no saved login for this device. Click \"Open with\" again to open it without a password.")); return { ok: false }; }
-  consoleConnect(it.id, p.tabId);
+  if (!(await offerConsoleOpen(p.req, p.origin, p.device, p.tabId))) {
+    fail(t("PassZit has no saved login for this device. Click \"Open with\" again to open it without a password."));
+    return { ok: false };
+  }
   return { ok: true };
 }
 
@@ -866,6 +915,7 @@ async function askPasskey(req) {
 }
 
 api.windows.onRemoved.addListener((wid) => {
+  if (wid === unlockWindow) { unlockWindow = 0; pendingOpen = null; } // the unlock window closed unanswered
   for (const [id, req] of pkPending) {
     if (req.window === wid) { pkPending.delete(id); req.resolve({ ok: false }); }
   }
@@ -976,9 +1026,8 @@ function updateTargets(p) {
 }
 
 // recheckPending looks again at the save offers once the vault is open or
-// synced: a login captured while PassZit was locked (for example the sign-in
-// on the PassZit page itself) may be saved already, or saved with another
-// password and so an update.
+// synced: a login captured while PassZit was locked may be saved already,
+// or saved with another password and so an update.
 function recheckPending() {
   if (!S.keys) return;
   S.pending = livePending().filter((p) => {
@@ -996,6 +1045,10 @@ async function capture(msg, sender) {
   const pageURL = sp ? sp.href : "";
   const page = parse(pageURL);
   if (!page) return;
+  // the PassZit server's own pages: what is typed there is the master
+  // password (sign-in, unlock, password change), never a save offer
+  const s = await settings();
+  if (s.server && sameServer(s.server).includes(sp.origin)) return;
   const username = String(msg.username || "").slice(0, 500);
   let updates = [];
   if (S.keys) {
@@ -1109,8 +1162,10 @@ const handlers = {
   async unlocked(msg) {
     syncPairScript().catch(() => {});
     S.keys = { accountKey: pz.unb64u(msg.keys.a), privateKey: pz.unb64u(msg.keys.p), publicKey: pz.unb64u(msg.keys.u) };
-    S.lockMinutes = Number.isInteger(msg.lock) ? msg.lock : 0;
-    S.clipSeconds = msg.clip || 30;
+    // the server's policy allows 0–480 minutes (0: no automatic lock) and
+    // 5–600 seconds; anything else (missing, damaged) gets safe defaults
+    S.lockMinutes = Number.isInteger(msg.lock) && msg.lock >= 0 && msg.lock <= 480 ? msg.lock : 15;
+    S.clipSeconds = Number.isInteger(msg.clip) && msg.clip >= 5 && msg.clip <= 600 ? msg.clip : 30;
     S.vaultKeys.clear();
     S.revision = 0;
     await sync(true);
@@ -1255,15 +1310,15 @@ const handlers = {
     return { ok: true };
   },
   async pending(msg) { await savePending(msg.index, msg.action, msg.id ? String(msg.id) : "", msg.target ? String(msg.target) : ""); return { ok: true }; },
-  // the unlock window of a console's "Open with": what waits, and running it
-  // once the user unlocked there
-  async openPendingInfo() {
-    const p = pendingOpenLive();
+  // the unlock window of a console's "Open with" (by the id in its
+  // address): what waits, and going on once the user unlocked there
+  async openPendingInfo(msg) {
+    const p = pendingOpenLive(String(msg.id || ""));
     return p ? { origin: p.origin, device: p.device, host: p.req.host, tool: p.req.tool } : null;
   },
-  async openPending() {
+  async openPending(msg) {
     if (!S.keys) throw new Error(t("Unlock the PassZit extension first."));
-    return await runPendingOpen();
+    return await runPendingOpen(String(msg.id || ""));
   },
   async capture(msg, sender) { await capture(msg, sender); return { ok: true }; },
   async settingsChanged() { await syncCapture(); await syncPairScript().catch(() => {}); await syncConsoleScript().catch(() => {}); await syncPasskeyScripts().catch(() => {}); await badge(); return { ok: true }; },
@@ -1335,12 +1390,25 @@ const handlers = {
     await lock();
     return { ok: true };
   },
-  // the vault page of the own server opens the connection of an item
+  // the vault page of the own server opens the connection of an item, after
+  // a yes in PassZit's window (any script on the page could ask, for any
+  // item). A password the launcher cannot pass on goes to the clipboard
+  // from here; the page only hears that it is there, never the value.
   async pageConnect(msg, sender) {
     await ownPage(sender, "/vault");
     if (!S.keys) throw new Error(t("Unlock the PassZit extension first."));
     await maybeSync();
-    return await connectItem(String(msg.id || ""));
+    const id = String(msg.id || "");
+    const it = S.items.get(id);
+    if (!it || !it.data || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
+    const c = it.data.connect;
+    const r = await askUser("pageConnect", { origin: senderPage(sender).origin, name: it.data.name || "", host: c.host || "", tool: c.tool || "",
+      user: (it.data.login && it.data.login.username) || c.user || "" }, sender.tab.id);
+    if (!r.ok || !S.keys) throw new Error(t("Not opened: this was not confirmed in the PassZit window."));
+    const res = await connectItem(id);
+    if (!res.copy) return { ok: true };
+    const copiedOK = await writeClipboard(res.value || "");
+    return { copy: res.copy, copied: copiedOK, clip: S.clipSeconds };
   },
   async sync() { await sync(true); return { ok: true, count: S.items.size }; },
   // "Open with" on a MaxZit console the user added: answers at once whether
@@ -1461,33 +1529,20 @@ const handlers = {
     if (!page || !consoleSecure(page) || sender.frameId !== 0 || !s.consoles.includes(page.origin)) throw new Error("not allowed");
     const req = { tool: String(msg.tool), host: String(msg.host).slice(0, 255), port: Number(msg.port) || 0, user: String(msg.user || "").slice(0, 255) };
     if (!OPEN_TOOLS.includes(req.tool) || !/^[A-Za-z0-9.:\-\[\]]{1,255}$/.test(req.host) || req.port < 0 || req.port > 65535) return { taken: false };
+    const tab = sender.tab ? sender.tab.id : 0;
+    const device = String(msg.device || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 100);
     if (!S.keys) {
       // locked: ask to unlock in a small PassZit window (which names the
-      // console and the device), then open it from there
-      const device = String(msg.device || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100);
-      pendingOpen = { req, origin: page.origin, device, tabId: sender.tab ? sender.tab.id : 0, at: Date.now() };
-      openUnlockWindow();
+      // console and the device), then go on from there. While one waits,
+      // later requests are dropped (taken, so the console does not open the
+      // device without the password): no other device, no new window, no focus
+      if (pendingOpenLive()) return { taken: true };
+      const id = pz.b64u(pz.random(12));
+      pendingOpen = { id, req, origin: page.origin, device, tabId: tab, at: Date.now() };
+      openUnlockWindow(id);
       return { taken: true };
     }
-    const it = consoleLogin(req);
-    if (!it) return { taken: false };
-    const tab = sender.tab ? sender.tab.id : 0;
-    // a device of this console opens with a saved login only after a yes
-    // in PassZit's window (or one remembered for this device)
-    const key = page.origin + " " + req.tool + " " + req.host.toLowerCase();
-    if (s.openAllowed.includes(key)) { consoleConnect(it.id, tab); return { taken: true }; }
-    const device = String(msg.device || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100);
-    askUser("consoleOpen", { origin: page.origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
-      user: (it.data.login && it.data.login.username) || it.data.connect.user || "" }, tab).then(async (r) => {
-      if (!r.ok || !S.keys) return;
-      if (r.remember) {
-        const cur = await settings();
-        if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
-      }
-      const again = consoleLogin(req);
-      if (again) consoleConnect(again.id, tab);
-    }).catch(() => {});
-    return { taken: true };
+    return { taken: await offerConsoleOpen(req, page.origin, device, tab) };
   },
 };
 

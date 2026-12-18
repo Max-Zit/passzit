@@ -29,7 +29,7 @@
   <li><b>Fajlovi:</b> najveći priloženi fajl (10 MB) i prostor za fajlove po korisniku (500 MB). Fajlovi se šifruju u pregledaču; server ne može da ih pročita.</li>
   <li><b>Deljenje i izvoz:</b> deljene trezore prave samo administratori; bez izvoza (web trezor i ekstenzija ga ne nude — ko može da otvori stavku i dalje može da je kopira).</li>
   <li><b>Provera curenja</b> (podrazumevano isključena): omogućava korisnicima da uporede lozinke sa listom Have I Been Pwned. Server tada pita api.pwnedpasswords.com sa prefiksom heša od pet znakova i dopunom — za to mu treba pristup internetu, a nijedna strana ne saznaje lozinku.</li>
-  <li><b>Izvođenje ključa (Argon2id):</b> memorija, prolazi i trake. Jača podešavanja otežavaju napad na ukradene podatke, ali usporavaju svako otključavanje; nalozi prelaze na nova podešavanja pri sledećem otključavanju.</li>
+  <li><b>Izvođenje ključa (Argon2id):</b> memorija, prolazi i trake. Jača podešavanja otežavaju napad na ukradene podatke, ali usporavaju svako otključavanje; nalozi prelaze na nova podešavanja pri sledećem otključavanju — ali samo kada nova podešavanja imaju najmanje onoliko memorije i najmanje onoliko prolaza koliko nalog sada koristi. Manje od jednog (čak i uz više drugog) nikada samo po sebi ne slabi postojeći nalog.</li>
 </ul>
 
 <h2 id="security">Prijava i bezbednost</h2>

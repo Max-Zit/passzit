@@ -68,12 +68,20 @@ func (k KDF) Validate() error {
 	return nil
 }
 
-// Stronger reports whether k costs more than o (a reason to upgrade).
+// Stronger reports whether k is above o anywhere, so that o falls short of
+// k: Argon2id above PBKDF2; with Argon2id more memory or more passes, each
+// on its own (more passes do not make up for less memory); with PBKDF2 more
+// iterations. It mirrors kdfBelow(o, k) of static/pz/crypto.js. Both can
+// be true (more memory, fewer passes): a move from o to k is an upgrade
+// only when k.Stronger(o) && !o.Stronger(k) (kdfWeaker in common.js).
 func (k KDF) Stronger(o KDF) bool {
 	if k.Alg != o.Alg {
 		return k.Alg == "argon2id"
 	}
-	return k.M*k.T > o.M*o.T || k.T > o.T && k.M >= o.M
+	if k.Alg == "argon2id" {
+		return k.M > o.M || k.T > o.T
+	}
+	return k.T > o.T
 }
 
 // MasterKey derives the master key from a password.

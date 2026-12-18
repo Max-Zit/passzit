@@ -148,6 +148,7 @@ func TestJavaScriptCrypto(t *testing.T) {
 		AccountRoundTrip                    bool
 		OwnPublicKey, KDFOrder, SafeTypes   bool
 		OtherPublicKey                      string
+		ShortSalt                           string
 		Account                             map[string]string
 		GenPassword, GenPhrase, Uniform, UU bool
 		UUID                                bool `json:"uuid"`
@@ -237,7 +238,10 @@ func TestJavaScriptCrypto(t *testing.T) {
 		t.Errorf("own public key from the private key: %v, another public key from the server: %s", got.OwnPublicKey, got.OtherPublicKey)
 	}
 	if !got.KDFOrder {
-		t.Error("kdfBelow orders key derivation settings wrongly")
+		t.Error("kdfBelow or kdfWeaker orders key derivation settings wrongly")
+	}
+	if got.ShortSalt != "the key derivation salt is too short" {
+		t.Errorf("a 15-byte salt: %s", got.ShortSalt)
 	}
 	if !got.SafeTypes {
 		t.Error("safeFileType lets a page type through")

@@ -1,8 +1,9 @@
 // Runs only on the vault and Launcher pages of the PassZit server this
 // extension is signed in to: it tells the page that the extension is here
 // and passes its requests on — pair this browser with the MaxZit Launcher,
-// open the connection of an item (by its id; the extension uses its own
-// copy of the vault), and share the unlocked state (one unlock and one lock
+// open the connection of an item (by its id, after a yes in PassZit's
+// window; the extension uses its own copy of the vault and never hands a
+// password to the page), and share the unlocked state (one unlock and one lock
 // for the page and the extension; the background checks the keys against
 // the account, and asks the user in its own window before it gives its
 // keys or links to an account the popup did not start). It reads nothing

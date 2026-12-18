@@ -108,14 +108,16 @@ export function validKDF(k) {
   return false;
 }
 
-// kdfBelow tells whether key derivation a costs an attacker less than b:
-// Argon2id ranks above PBKDF2, then memory × passes (Argon2id) or the
-// iterations (PBKDF2). Clients use it so that nobody, the server included,
-// moves an account to weaker settings unnoticed.
+// kdfBelow tells whether key derivation a falls short of b anywhere:
+// PBKDF2 is below Argon2id; with Argon2id, less memory or fewer passes
+// (each on its own: more passes do not make up for less memory, which is
+// what makes Argon2id hard for an attacker's hardware); with PBKDF2, fewer
+// iterations. Clients use it so that nobody, the server included, moves
+// an account to weaker settings unnoticed.
 export function kdfBelow(a, b) {
   if (!validKDF(a) || !validKDF(b)) return false;
   if (a.alg !== b.alg) return b.alg === "argon2id";
-  return a.alg === "argon2id" ? a.m * a.t < b.m * b.t : a.t < b.t;
+  return a.alg === "argon2id" ? a.m < b.m || a.t < b.t : a.t < b.t;
 }
 
 // masterKey derives the 32-byte master key from the password.
@@ -143,7 +145,10 @@ export async function derive(key, info) {
 }
 
 // keysFromPassword returns the auth key (for the server) and the wrap key.
+// The salt comes from the server: a short one (or none) would let it reuse
+// work across accounts, so fewer than 16 bytes are refused.
 export async function keysFromPassword(password, salt, kdf) {
+  if (!(salt instanceof Uint8Array) || salt.length < 16) throw new Error("the key derivation salt is too short");
   const mk = await masterKey(password, salt, kdf);
   try {
     return { auth: await derive(mk, INFO.auth), wrap: await derive(mk, INFO.wrap) };

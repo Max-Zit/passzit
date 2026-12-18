@@ -26,6 +26,7 @@ const S = {
   keys: null,         // accountKey, privateKey, publicKey
   acct: null,         // /api/account
   vaults: new Map(),  // id → { key, rights, kind }
+  personal: "",       // the own vault: its key opened with the account key (sync)
   items: new Map(),   // id → { id, vault_id, revision, created_at, updated_at, deleted_at, data | null }
   folders: new Map(), // id → { revision, name }
   revision: 0,
@@ -226,6 +227,7 @@ async function offerHello(box, err, ask) {
 // upgradeKDF re-wraps the account key with the policy's stronger key
 // derivation (same master password).
 async function upgradeKDF(acct, password, currentAuth) {
+  if (!kdfWeaker(acct.kdf, acct.policy_kdf)) return; // never to less memory or fewer passes
   try {
     const keys = await pz.rewrap(password, S.keys.accountKey, acct.policy_kdf);
     await api("POST", "/api/account/kdf", Object.assign({ current_auth: currentAuth }, keys));
@@ -384,8 +386,11 @@ async function sync(since) {
   // The vault list is always complete: vaults gained, lost, renamed or with a new key.
   const vaults = new Map();
   for (const v of d.vaults) {
+    // a key is reused only while kind and wrapped key stay the same: a vault
+    // the server first sent as shared (a key it could seal to our public
+    // key) and then as personal is opened again, with the account key
     const old = S.vaults.get(v.id);
-    let key = old && old.wrapped === v.wrapped_key ? old.key : null;
+    let key = old && old.wrapped === v.wrapped_key && old.kind === v.kind ? old.key : null;
     try {
       if (!key) {
         key = v.kind === "personal"
@@ -400,6 +405,10 @@ async function sync(since) {
     vaults.set(v.id, { key, rights: v.rights, kind: v.kind, wrapped: v.wrapped_key, name, nameBad, keyVersion: v.key_version, needsRotation: !!v.needs_rotation, expiresAt: v.expires_at || null });
   }
   S.vaults = vaults;
+  // new items go to the own vault: the one vault marked personal whose key
+  // opened with the account key; two of them (never so on a real server): none
+  const own = [...vaults].filter(([, v]) => v.kind === "personal" && v.key).map(([id]) => id);
+  S.personal = own.length === 1 ? own[0] : "";
   if (S.view === "vault" && !S.vaults.has(S.vault)) S.vault = personalVault();
   for (const id of [...S.items.keys()]) if (!S.vaults.has(S.items.get(id).vault_id)) S.items.delete(id);
   for (const id of d.removed) { S.items.delete(id); S.folders.delete(id); }
@@ -423,8 +432,7 @@ async function decryptItem(it) {
 }
 
 function personalVault() {
-  for (const [id, v] of S.vaults) if (v.kind === "personal") return id;
-  return "";
+  return S.personal;
 }
 
 async function saveItem(item, data) {
@@ -687,14 +695,18 @@ async function connectItem(it) {
     toast(t("To open connections from here, install the PassZit extension and the launcher (Launcher in the menu)."), true);
     return;
   }
+  // the extension asks the user in its own window first (up to two minutes)
   const r = await new Promise((resolve) => {
     extWaits.set(it.id, resolve);
     window.postMessage({ type: "pz-connect", id: it.id }, location.origin);
-    setTimeout(() => { if (extWaits.delete(it.id)) resolve({ ok: false, error: t("The PassZit extension does not answer. Is it unlocked?") }); }, 20000);
+    setTimeout(() => { if (extWaits.delete(it.id)) resolve({ ok: false, error: t("The PassZit extension does not answer. Is it unlocked?") }); }, 130000);
   });
   if (!r.ok) { toast(r.error || t("The connection could not be opened."), true); return; }
   if (r.copy) {
-    copy(r.value, true);
+    // the extension puts the password on the clipboard itself (the page
+    // never gets it from there); where it could not, this tab copies its own
+    const d = it.data || {};
+    if (!r.copied) await copy(r.copy === "password" ? (d.login && d.login.password) || "" : (d.ssh && d.ssh.passphrase) || "", true);
     toast(r.copy === "password" ? t("The password is on the clipboard for the login prompt (cleared in %d seconds).", Math.max(r.clip || 30, 30)) : t("The key's passphrase is on the clipboard (cleared in %d seconds).", Math.max(r.clip || 30, 30)));
   } else {
     toast(t("Opening %s…", (it.data.connect || {}).host || itemName(it)));
