@@ -238,7 +238,7 @@ func cmdRotate(args []string) error {
 		}
 		if err := rotateOne(c, it, *length); err != nil {
 			failed++
-			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			fmt.Fprintln(os.Stderr, failLine(name, err))
 			continue
 		}
 		fmt.Printf("changed: %s\n", name)
@@ -250,6 +250,14 @@ func cmdRotate(args []string) error {
 		fmt.Fprintln(os.Stderr, "Nothing is due.")
 	}
 	return nil
+}
+
+// failLine is the message of a failed change. The error carries what the
+// device answered and the host name from the item (anyone who may edit a
+// shared item writes it): control characters and escapes are taken out
+// before they reach the terminal.
+func failLine(name string, err error) string {
+	return name + ": " + safe(err.Error(), false)
 }
 
 // noRightsText explains a skipped item: the device is not touched, since the
