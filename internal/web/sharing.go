@@ -182,10 +182,14 @@ func (s *Server) apiRemoveMember(w http.ResponseWriter, r *http.Request) {
 const (
 	bigBodySize  = 8 << 20
 	bigBodySlots = 4
+	// files and secret links are smaller but arrive over slow lines: they
+	// have slots of their own, so they never hold up a rotation or import
+	uploadSlots = 12
 )
 
 var (
 	bigBodies = make(chan struct{}, bigBodySlots)
+	uploads   = make(chan struct{}, uploadSlots)
 	// bigBodyWait is how long a request waits for a slot (tests shorten it)
 	bigBodyWait = 30 * time.Second
 )
@@ -194,14 +198,27 @@ var (
 // need none). It answers 503 when no slot frees up in time; release must
 // be called when ok.
 func (s *Server) bigBody(w http.ResponseWriter, r *http.Request, limit int64) (release func(), ok bool) {
+	return s.bodySlot(w, r, limit, bigBodies)
+}
+
+// upload is bigBody for a file or secret link of at most limit bytes. A
+// request that says it is small needs no slot.
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, limit int64) (release func(), ok bool) {
+	if r.ContentLength >= 0 && r.ContentLength < limit {
+		limit = r.ContentLength
+	}
+	return s.bodySlot(w, r, limit, uploads)
+}
+
+func (s *Server) bodySlot(w http.ResponseWriter, r *http.Request, limit int64, slots chan struct{}) (release func(), ok bool) {
 	if limit < bigBodySize {
 		return func() {}, true
 	}
 	t := time.NewTimer(bigBodyWait)
 	defer t.Stop()
 	select {
-	case bigBodies <- struct{}{}:
-		return func() { <-bigBodies }, true
+	case slots <- struct{}{}:
+		return func() { <-slots }, true
 	case <-r.Context().Done():
 	case <-t.C:
 	}

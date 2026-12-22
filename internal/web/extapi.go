@@ -56,12 +56,17 @@ func (s *Server) apiExtLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.guardOK(w, r, q.Email) {
 		return
 	}
+	release, ok := s.hashGate(w, r)
+	if !ok {
+		return
+	}
 	ip := clientIP(r)
 	var u *store.User
 	err := store.ErrNotFound
 	if store.B64Len(q.Auth) == 32 {
 		u, err = s.store.CheckAuth(r.Context(), q.Email, q.Auth)
 	}
+	release()
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			s.serverError(w, r, err)
@@ -125,6 +130,10 @@ func (s *Server) apiExtLogin2FA(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
 		return
 	}
+	last, ok := s.countMFA(w, r, x)
+	if !ok {
+		return
+	}
 	ok, how, err := s.checkSecondFactor(r.Context(), u, q.Code)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -133,10 +142,18 @@ func (s *Server) apiExtLogin2FA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.guard.fail(r.Context(), ip, u.Email, "second factor (extension)")
 		s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "wrong second-factor code (extension)")
+		if last {
+			s.mfaOver(w, r, x)
+			return
+		}
 		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The code is wrong or was already used."))
 		return
 	}
 	tok, err := s.store.PromoteSession(r.Context(), x, s.extLife(r))
+	if errors.Is(err, store.ErrNotFound) {
+		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
+		return
+	}
 	if err != nil {
 		s.serverError(w, r, err)
 		return

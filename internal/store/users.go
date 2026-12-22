@@ -189,7 +189,7 @@ func (s *Store) CreateAccount(ctx context.Context, n NewAccount) (*User, error) 
 	if len([]rune(n.DisplayName)) > 100 {
 		return nil, errors.New("the name is too long")
 	}
-	h, err := auth.HashPassword(n.Auth)
+	h, err := auth.HashPassword(ctx, n.Auth)
 	if err != nil {
 		return nil, err
 	}
@@ -508,10 +508,12 @@ func (s *Store) CheckAuth(ctx context.Context, email, authKey string) (*User, er
 	err := s.db.QueryRow(ctx, `SELECT id, auth_hash, disabled FROM users WHERE lower(email)=lower($1)`, strings.TrimSpace(email)).
 		Scan(&id, &hash, &disabled)
 	if err != nil {
-		auth.BurnTime(authKey)
+		if berr := auth.BurnTime(ctx, authKey); berr != nil {
+			return nil, berr
+		}
 		return nil, notFound(err)
 	}
-	ok, err := auth.VerifyPassword(hash, authKey)
+	ok, err := auth.VerifyPassword(ctx, hash, authKey)
 	if err != nil {
 		return nil, err
 	}
@@ -522,13 +524,15 @@ func (s *Store) CheckAuth(ctx context.Context, email, authKey string) (*User, er
 }
 
 // VerifyAuth checks the auth key of a signed-in user (before changes that
-// need the master password again).
-func (s *Store) VerifyAuth(ctx context.Context, userID int64, authKey string) (bool, error) {
+// need the master password again). It returns the stored hash it was checked
+// against: SetMasterKeys replaces only that one.
+func (s *Store) VerifyAuth(ctx context.Context, userID int64, authKey string) (checked string, ok bool, err error) {
 	var hash string
 	if err := s.db.QueryRow(ctx, `SELECT auth_hash FROM users WHERE id=$1`, userID).Scan(&hash); err != nil {
-		return false, notFound(err)
+		return "", false, notFound(err)
 	}
-	return auth.VerifyPassword(hash, authKey)
+	ok, err = auth.VerifyPassword(ctx, hash, authKey)
+	return hash, ok, err
 }
 
 // AccountKeys is what a client needs to unlock: all wrapped.
@@ -556,26 +560,39 @@ func (s *Store) AccountKeysOf(ctx context.Context, userID int64) (*AccountKeys, 
 
 // SetMasterKeys replaces the auth hash and the wrapped account key (new
 // master password, stronger key derivation, recovery) and signs the user
-// out everywhere except keepSession ("" = everywhere).
-func (s *Store) SetMasterKeys(ctx context.Context, userID int64, k Keys, keepSession string) error {
+// out everywhere except keepSession ("" = everywhere), in one transaction.
+// checked is the auth hash the caller verified (VerifyAuth): when another
+// request replaced it meanwhile, nothing changes and the answer is ErrStale
+// ("" = no check, after a recovery).
+func (s *Store) SetMasterKeys(ctx context.Context, userID int64, k Keys, keepSession, checked string) error {
 	if err := k.Validate(); err != nil {
 		return err
 	}
-	h, err := auth.HashPassword(k.Auth)
+	h, err := auth.HashPassword(ctx, k.Auth)
 	if err != nil {
 		return err
 	}
 	kdf, _ := json.Marshal(k.KDF)
-	tag, err := s.db.Exec(ctx, `UPDATE users SET kdf=$2, salt=$3, auth_hash=$4, wrapped_account_key=$5, password_changed_at=$6, revision=nextval('revisions') WHERE id=$1`,
-		userID, kdf, k.Salt, h, k.WrappedAccountKey, s.now())
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	defer tx.Rollback(ctx)
+	var cur string
+	if err := tx.QueryRow(ctx, `SELECT auth_hash FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&cur); err != nil {
+		return notFound(err)
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`, userID, keepSession)
-	return err
+	if checked != "" && cur != checked {
+		return ErrStale
+	}
+	if _, err := tx.Exec(ctx, `UPDATE users SET kdf=$2, salt=$3, auth_hash=$4, wrapped_account_key=$5, password_changed_at=$6, revision=pz_rev() WHERE id=$1`,
+		userID, kdf, k.Salt, h, k.WrappedAccountKey, s.now()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`, userID, keepSession); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // SetRecovery stores (or, with empty values, removes) a recovery key.
@@ -586,7 +603,7 @@ func (s *Store) SetRecovery(ctx context.Context, userID int64, recoveryAuth, wra
 			return errors.New("invalid key material")
 		}
 		var err error
-		if h, err = auth.HashPassword(recoveryAuth); err != nil {
+		if h, err = auth.HashPassword(ctx, recoveryAuth); err != nil {
 			return err
 		}
 	}
@@ -606,10 +623,12 @@ func (s *Store) CheckRecovery(ctx context.Context, email, recoveryAuth string) (
 		err = pgx.ErrNoRows
 	}
 	if err != nil {
-		auth.BurnTime(recoveryAuth)
+		if berr := auth.BurnTime(ctx, recoveryAuth); berr != nil {
+			return nil, berr
+		}
 		return nil, notFound(err)
 	}
-	ok, err := auth.VerifyPassword(hash, recoveryAuth)
+	ok, err := auth.VerifyPassword(ctx, hash, recoveryAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -632,6 +651,9 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockAdmins(ctx, tx); err != nil {
+		return err
+	}
 	if disabled {
 		// disabled users do not count as managers; the vaults they manage
 		// are locked first (vault rows before user rows, as everywhere),
@@ -727,6 +749,14 @@ func (s *Store) ResetSSOLink(ctx context.Context, userID int64) error {
 	return err
 }
 
+// lockAdmins lets one change of accounts run at a time (first statement of
+// the transaction): two administrators who disable each other at once must
+// not both see the other one as the last.
+func lockAdmins(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(8821337911)`)
+	return err
+}
+
 // lastAdminGuard refuses to remove the last way in.
 func lastAdminGuard(ctx context.Context, tx pgx.Tx) error {
 	var admins int
@@ -747,6 +777,9 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockAdmins(ctx, tx); err != nil {
+		return err
+	}
 	// locked before the count, as in UpdateUser
 	if err := lockManagedVaults(ctx, tx, id); err != nil {
 		return err
@@ -762,7 +795,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		AND NOT EXISTS(SELECT 1 FROM vault_members m WHERE m.vault_id=v.id AND m.user_id<>$1)`, id); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `UPDATE vaults v SET needs_rotation=true, revision=nextval('revisions') WHERE v.kind='shared'
+	rows, err := tx.Query(ctx, `UPDATE vaults v SET needs_rotation=true, revision=pz_rev() WHERE v.kind='shared'
 		AND EXISTS(SELECT 1 FROM vault_members m WHERE m.vault_id=v.id AND m.user_id=$1) RETURNING v.id::text`, id)
 	if err != nil {
 		return err
@@ -803,7 +836,7 @@ func (s *Store) SetLang(ctx context.Context, userID int64, lang string) error {
 // SetPrefs stores a user's vault preferences.
 func (s *Store) SetPrefs(ctx context.Context, userID int64, p Prefs) error {
 	raw, _ := json.Marshal(p)
-	_, err := s.db.Exec(ctx, `UPDATE users SET prefs=$2, revision=nextval('revisions') WHERE id=$1`, userID, raw)
+	_, err := s.db.Exec(ctx, `UPDATE users SET prefs=$2, revision=pz_rev() WHERE id=$1`, userID, raw)
 	return err
 }
 

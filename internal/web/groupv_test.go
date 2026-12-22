@@ -191,9 +191,11 @@ func TestItemKeyVersion(t *testing.T) {
 	nself, _ := vaultcrypto.SealTo(admin.keys.public, nkey, vaultcrypto.AADVaultKey(vid))
 	old := admin.vaults[vid]
 	admin.vaults[vid] = nkey
+	revs := admin.revisions()
+	admin.vaults[vid] = nkey
 	rot := store.Rotation{KeyVersion: 1, Data: nname, Members: map[int64]string{adminID: nself}}
 	for _, id := range []string{a, b} {
-		rot.Items = append(rot.Items, store.RotatedItem{ID: id, Data: admin.sealItem(vid, id, map[string]any{"name": id})})
+		rot.Items = append(rot.Items, store.RotatedItem{ID: id, Data: admin.sealItem(vid, id, map[string]any{"name": id}), Revision: revs[id]})
 	}
 	admin.must("POST", "/api/vaults/"+vid+"/rotate", rot, nil)
 	admin.vaults[vid] = old

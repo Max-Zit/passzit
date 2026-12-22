@@ -131,6 +131,13 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, back, "The upload is too large.")
 		return
 	}
+	// a held request keeps only the form's fields: uploaded files go there
+	for _, name := range []string{"cert_pem", "key_pem"} {
+		if b := readPEM(r, name); len(b) > 0 && r.PostForm != nil {
+			r.PostForm.Set(name, string(b))
+			r.Form.Set(name, string(b))
+		}
+	}
 	if s.holdForApproval(w, r, "settings.certificate", "change the console certificate", back) {
 		return
 	}

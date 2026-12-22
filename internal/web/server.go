@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/helper"
 	"github.com/max-zit/passzit/internal/netacl"
 	"github.com/max-zit/passzit/internal/store"
@@ -773,8 +774,18 @@ func proxiedFrom(ctx context.Context) bool {
 }
 
 func (s *Server) serverError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, auth.ErrBusy) {
+		s.busy(w, r)
+		return
+	}
 	s.log.Error("request failed", "path", r.URL.Path, "err", err)
 	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+// busy answers a request that got no slot for its password hash.
+func (s *Server) busy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "5")
+	apiError(w, http.StatusServiceUnavailable, "busy", s.msg(r, "The server is busy with other sign-ins. Try again in a moment."))
 }
 
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {

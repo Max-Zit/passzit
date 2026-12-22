@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,7 +133,7 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 		for _, q := range []struct{ sql, id string }{
 			{`UPDATE vaults SET kind='shared' WHERE id=$1`, from},
 			{`UPDATE vaults SET kind='personal' WHERE id=$1`, to},
-			{`UPDATE items SET revision=nextval('revisions') WHERE id=$1`, evil.item},
+			{`UPDATE items SET revision=pz_rev() WHERE id=$1`, evil.item},
 		} {
 			if _, err := db.Exec(ctx, q.sql, q.id); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -148,7 +149,17 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 		default:
 		}
 	})
-	mux.Handle("/", e.srv.Handler())
+	// harness-fail: saves of items fail like on a server in trouble
+	var failSaves atomic.Bool
+	mux.HandleFunc("/harness-fail", func(w http.ResponseWriter, r *http.Request) { failSaves.Store(r.FormValue("on") == "1") })
+	h := e.srv.Handler()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if failSaves.Load() && r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/items/") {
+			http.Error(w, `{"error":"in trouble"}`, http.StatusBadGateway)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 	if useTLS {
 		f.ts = httptest.NewTLSServer(mux)
 	} else {

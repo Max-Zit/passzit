@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -40,8 +41,18 @@ func CheckPasswordPolicy(pw string) error {
 	return nil
 }
 
-// HashPassword returns an encoded argon2id hash in the PHC string format.
-func HashPassword(pw string) (string, error) {
+// HashPassword returns an encoded argon2id hash in the PHC string format;
+// ErrBusy when too many other hashes are being computed.
+func HashPassword(ctx context.Context, pw string) (string, error) {
+	release, err := takeSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return hashPassword(pw)
+}
+
+func hashPassword(pw string) (string, error) {
 	salt := make([]byte, saltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -52,8 +63,9 @@ func HashPassword(pw string) (string, error) {
 		b64.EncodeToString(salt), b64.EncodeToString(key)), nil
 }
 
-// VerifyPassword reports whether pw matches the encoded hash.
-func VerifyPassword(encoded, pw string) (bool, error) {
+// VerifyPassword reports whether pw matches the encoded hash; ErrBusy when
+// too many other hashes are being computed.
+func VerifyPassword(ctx context.Context, encoded, pw string) (bool, error) {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false, errors.New("unknown password hash format")
@@ -77,16 +89,25 @@ func VerifyPassword(encoded, pw string) (bool, error) {
 	if err != nil || len(want) == 0 || len(want) > 64 {
 		return false, errors.New("bad argon2 hash")
 	}
+	release, err := takeSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	got := argon2.IDKey([]byte(pw), salt, t, m, p, uint32(len(want))) // #nosec G115 -- len(want) <= 64
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 
 // dummyHash is verified against when a username does not exist, so the
 // time of a failed sign-in does not tell whether the user exists.
-var dummyHash, _ = HashPassword("passzit-no-such-user")
+var dummyHash, _ = hashPassword("passzit-no-such-user")
 
-// BurnTime spends the time of one password verification.
-func BurnTime(pw string) { _, _ = VerifyPassword(dummyHash, pw) }
+// BurnTime spends the time of one password verification. It fails like one
+// too (ErrBusy), so a busy server does not tell which addresses exist.
+func BurnTime(ctx context.Context, pw string) error {
+	_, err := VerifyPassword(ctx, dummyHash, pw)
+	return err
+}
 
 // RandomToken returns n random bytes, URL-safe base64 encoded.
 func RandomToken(n int) string {

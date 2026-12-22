@@ -109,11 +109,29 @@ func (s *Store) SendState(ctx context.Context, id string) (protected bool, err e
 }
 
 // OpenSend counts an opening and returns the sealed data. check decides
-// about the password (given the stored hash); a wrong one does not count.
-// The data is removed with the last allowed opening.
-func (s *Store) OpenSend(ctx context.Context, id string, check func(hash string) bool) ([]byte, int, error) {
-	if !ValidSendID(id) {
-		return nil, 0, ErrGone
+// about the password (given the stored hash) before the row is locked; a
+// wrong one does not count. The data is removed with the last allowed
+// opening.
+func (s *Store) OpenSend(ctx context.Context, id string, check func(hash string) (bool, error)) ([]byte, int, error) {
+	protected, err := s.SendState(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	checked := ""
+	if protected {
+		if err := s.db.QueryRow(ctx, `SELECT auth_hash FROM sends WHERE id=$1`, id).Scan(&checked); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, 0, ErrGone
+			}
+			return nil, 0, err
+		}
+		ok, err := check(checked)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !ok {
+			return nil, 0, ErrForbidden
+		}
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -134,7 +152,7 @@ func (s *Store) OpenSend(ctx context.Context, id string, check func(hash string)
 	if views >= max || !exp.After(s.now()) {
 		return nil, 0, ErrGone
 	}
-	if hash != "" && !check(hash) {
+	if hash != checked {
 		return nil, 0, ErrForbidden
 	}
 	views++
@@ -381,9 +399,7 @@ func (s *Store) LogItemAccess(ctx context.Context, userID int64, email, itemID, 
 	if !ValidID(itemID) || !ItemActions[action] || !ItemVias[via] {
 		return ErrNotFound
 	}
-	if len(device) > 120 {
-		device = device[:120]
-	}
+	device = cut(device, 120)
 	tag, err := s.db.Exec(ctx, `INSERT INTO item_access(item_id, vault_id, user_id, email, action, ip, device, via, at)
 		SELECT i.id, i.vault_id, $2, $3, $4, $5, $7, $8, $6 FROM items i JOIN vaults v ON v.id=i.vault_id AND v.kind='shared'
 		JOIN vault_members m ON m.vault_id=i.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $6) WHERE i.id=$1`, itemID, userID, email, action, ip, s.now(), device, via)

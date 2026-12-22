@@ -114,9 +114,23 @@ func TestSharedVaults(t *testing.T) {
 		t.Fatalf("rotation without items: %d", code)
 	}
 	admin.vaults[vid] = nkey
+	revs := admin.revisions()
+	admin.vaults[vid] = nkey
 	for _, id := range []string{item, bitem, pitem} {
-		rot.Items = append(rot.Items, store.RotatedItem{ID: id, Data: admin.sealItem(vid, id, map[string]any{"name": "again"})})
+		rot.Items = append(rot.Items, store.RotatedItem{ID: id, Data: admin.sealItem(vid, id, map[string]any{"name": "again"}), Revision: revs[id]})
 	}
+	// an item bob or anyone saved after the manager's browser read it: the
+	// rotation would overwrite it, so it is refused as a whole
+	stale := rot
+	stale.Items = append([]store.RotatedItem(nil), rot.Items...)
+	stale.Items[1].Revision--
+	if code, _ := admin.do("POST", "/api/vaults/"+vid+"/rotate", stale, nil); code != http.StatusConflict {
+		t.Fatalf("rotation over a newer item: %d", code)
+	}
+	if now := admin.revisions(); now[item] != revs[item] || now[bitem] != revs[bitem] {
+		t.Fatal("a refused rotation changed items")
+	}
+	admin.vaults[vid] = nkey
 	admin.must("POST", "/api/vaults/"+vid+"/rotate", rot, nil)
 	if code, _ := admin.do("POST", "/api/vaults/"+vid+"/rotate", rot, nil); code != http.StatusConflict {
 		t.Fatalf("second rotation with the old version: %d", code)

@@ -315,7 +315,7 @@ func (s *Server) serviceProvider(ctx context.Context, c SSOSettings, r *http.Req
 }
 
 func newSPKey() (keyPEM, certPEM string, err error) {
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	k, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
 		return "", "", err
 	}
@@ -424,8 +424,22 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if idt.Subject != "" {
 		subject = "oidc " + idt.Issuer + " " + idt.Subject
 	}
-	s.ssoDone(w, r, c, email, subject, claimStrings(claims[orDefault(c.GroupsClaim, "groups")]))
+	s.ssoDone(w, r, c, email, subject, claimStrings(claims[orDefault(c.GroupsClaim, "groups")]), oidcOverage(claims))
 }
+
+// oidcOverage reports that the provider left the groups out because there
+// are too many (Microsoft Entra ID: "_claim_names" points to another
+// address, or "hasgroups"): the list says nothing then.
+func oidcOverage(claims map[string]any) bool {
+	if names, ok := claims["_claim_names"].(map[string]any); ok && names["groups"] != nil {
+		return true
+	}
+	h := claims["hasgroups"]
+	return h == true || h == "true"
+}
+
+// samlOverage is the attribute Entra ID sends instead of too many groups.
+const samlOverage = "http://schemas.microsoft.com/claims/groups.link"
 
 func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -496,7 +510,7 @@ func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	if len(groups) == 0 {
 		groups = append(attrs["groups"], attrs["Group"]...)
 	}
-	s.ssoDone(w, r, c, email, samlSubject(a), groups)
+	s.ssoDone(w, r, c, email, samlSubject(a), groups, len(attrs[samlOverage]) > 0)
 }
 
 // samlSubject names the provider's account: issuer and NameID. A
@@ -533,7 +547,7 @@ func (s *Server) handleSAMLMetadata(w http.ResponseWriter, r *http.Request) {
 // the sign-in page. subject names the provider's account ("" when it has
 // none that lasts): the first complete sign-in links the user to it, and
 // another account of the provider with the same address is refused later.
-func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, email, subject string, groups []string) {
+func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, email, subject string, groups []string, partial bool) {
 	ctx := r.Context()
 	email = strings.TrimSpace(email)
 	if subject != "" {
@@ -563,7 +577,10 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 		s.ssoFailed(w, r, errSSONoSubject)
 		return
 	}
-	if c.SyncGroups {
+	if c.SyncGroups && partial {
+		// taking an incomplete list would take vaults away
+		s.log.Warn("the identity provider sent no complete group list; the groups stay as they are", "user", u.Email)
+	} else if c.SyncGroups {
 		if n, err := s.store.SetUserGroups(ctx, u.ID, groupNames(groups)); err != nil {
 			s.log.Warn("group sync failed", "user", u.Email, "err", err)
 		} else if n > 0 {
@@ -723,6 +740,8 @@ type ldapAccount struct {
 	DN       string
 	Disabled bool
 	Groups   []string
+	// PartialGroups is why the nested groups are missing (nil: complete).
+	PartialGroups error
 }
 
 var errNotInDirectory = errors.New("not found in the directory")
@@ -770,7 +789,9 @@ func ldapLookup(c LDAPSettings, bindPassword, email string) (*ldapAccount, error
 	if c.NestedGroups {
 		res, err := conn.Search(ldap.NewSearchRequest(c.BaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 500, 15, false,
 			"(member:1.2.840.113556.1.4.1941:="+ldap.EscapeFilter(e.DN)+")", []string{"dn"}, nil))
-		if err == nil {
+		if err != nil {
+			a.PartialGroups = err
+		} else {
 			seen := map[string]bool{}
 			for _, g := range a.Groups {
 				seen[strings.ToLower(g)] = true
@@ -812,7 +833,10 @@ func (s *Server) directoryCheck(r *http.Request, u *store.User, web bool) string
 		s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "account disabled in the directory")
 		return translate(s.lang(r, nil), "Your account is not active in the company directory.")
 	}
-	if c.SyncGroups {
+	if c.SyncGroups && a.PartialGroups != nil {
+		// taking an incomplete list would take vaults away
+		s.log.Warn("the nested groups could not be read; the groups stay as they are", "user", u.Email, "err", a.PartialGroups)
+	} else if c.SyncGroups {
 		if n, err := s.store.SetUserGroups(ctx, u.ID, groupNames(a.Groups)); err != nil {
 			s.log.Warn("group sync failed", "user", u.Email, "err", err)
 		} else if n > 0 {

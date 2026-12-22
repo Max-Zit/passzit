@@ -446,6 +446,7 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.Name}))
 	w.Header().Set("Content-Length", strconv.FormatUint(f.Size, 10))
+	slowLine(w, int64(min(f.Size, 1<<40))) // #nosec G115 -- bounded
 	_, _ = io.Copy(w, file)
 }
 

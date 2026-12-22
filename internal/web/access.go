@@ -37,6 +37,11 @@ func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
 	}
 	var q createSendReq
 	limit := int64(p.MaxFileMB)<<20*4/3 + 4096
+	release, ok := s.upload(w, r, limit)
+	if !ok {
+		return
+	}
+	defer release()
 	if !readJSON(w, r, limit, &q) {
 		return
 	}
@@ -55,7 +60,7 @@ func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, "invalid", "Invalid password data.")
 			return
 		}
-		if hash, err = auth.HashPassword(q.Auth); err != nil {
+		if hash, err = auth.HashPassword(r.Context(), q.Auth); err != nil {
 			s.serverError(w, r, err)
 			return
 		}
@@ -124,10 +129,14 @@ func (s *Server) apiOpenSend(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<10, &q) {
 		return
 	}
+	release, ok := s.hashGate(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	id := r.PathValue("id")
-	data, left, err := s.store.OpenSend(r.Context(), id, func(hash string) bool {
-		ok, _ := auth.VerifyPassword(hash, q.Auth)
-		return ok
+	data, left, err := s.store.OpenSend(r.Context(), id, func(hash string) (bool, error) {
+		return auth.VerifyPassword(r.Context(), hash, q.Auth)
 	})
 	switch {
 	case errors.Is(err, store.ErrForbidden):
@@ -476,31 +485,41 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, back, "This request is no longer waiting.")
 		return
 	}
-	ok, result := s.replayApproved(r, a)
+	ok, result, page := s.replayApproved(r, a)
 	_ = s.store.FinishApproval(r.Context(), id, ok, result)
 	s.audit(r, "approval.approve", fmt.Sprintf("approval:%d", id), "approved: %s (requested by %s) — %s", a.Summary, a.RequestedBy, result)
 	if !ok {
 		s.redirectErr(w, r, back, "Approved, but the action failed: "+result)
 		return
 	}
+	if page != nil {
+		// the answer is a page to be seen once (an invitation link): the
+		// approving administrator gets it
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(page)
+		return
+	}
 	s.redirect(w, r, back, "Approved and done.")
 }
 
 // replayApproved runs the stored request as the approving administrator.
-func (s *Server) replayApproved(r *http.Request, a *store.Approval) (bool, string) {
+// page is what it answered when that was a page and not a redirect.
+func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, result string, page []byte) {
 	if s.mux == nil {
-		return false, "not available"
+		return false, "not available", nil
 	}
 	var form url.Values
 	plain, err := s.store.OpenSecret("approval.form", strings.Join(a.Form["sealed"], ""))
 	if err != nil || json.Unmarshal([]byte(plain), &form) != nil {
-		return false, "the stored request cannot be read"
+		return false, "the stored request cannot be read", nil
 	}
 	body := form.Encode()
 	ctx := context.WithValue(r.Context(), approvedKey{}, a.ID)
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, a.Path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.RemoteAddr = r.RemoteAddr
+	// links in the answer and in mails name the address of this console
+	req.RemoteAddr, req.Host, req.TLS = r.RemoteAddr, r.Host, r.TLS
 	for _, c := range r.Cookies() {
 		req.AddCookie(c)
 	}
@@ -513,12 +532,15 @@ func (s *Server) replayApproved(r *http.Request, a *store.Approval) (bool, strin
 		}
 	}
 	if rec.Code >= 400 || strings.HasPrefix(msg, "!") {
-		return false, strings.TrimPrefix(msg, "!")
+		return false, strings.TrimPrefix(msg, "!"), nil
 	}
 	if msg == "" {
 		msg = "done"
 	}
-	return true, msg
+	if rec.Code == http.StatusOK && rec.Body.Len() > 0 {
+		page = rec.Body.Bytes()
+	}
+	return true, msg, page
 }
 
 func b64Encode(b []byte) string          { return vaultcrypto.B64.EncodeToString(b) }

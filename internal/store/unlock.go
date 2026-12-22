@@ -39,9 +39,7 @@ func (s *Store) AddUnlockKey(ctx context.Context, userID int64, k UnlockKey) err
 	if k.Name == "" {
 		k.Name = "This device"
 	}
-	if len(k.Name) > 60 {
-		k.Name = k.Name[:60]
-	}
+	k.Name = cut(k.Name, 60)
 	var n int
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM unlock_keys WHERE user_id=$1`, userID).Scan(&n); err != nil {
 		return err

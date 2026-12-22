@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Limits of vault data (sealed sizes).
@@ -70,20 +75,98 @@ type Sync struct {
 	Removed []string `json:"removed"`
 }
 
+// onTombstone renews the removal of an item from the same vault (there is
+// one per item and vault).
+const onTombstone = `ON CONFLICT (id, (COALESCE(vault_id, '00000000-0000-0000-0000-000000000000'::uuid))) DO UPDATE SET revision=EXCLUDED.revision, at=now()`
+
 // tombstoneLife is how long removals are remembered; older clients sync in full.
 const tombstoneLife = 90 * 24 * time.Hour
 
+// cut shortens a text to at most n bytes, never inside a character.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
+// revisionLock is the advisory lock of the revisions: writers hold it
+// shared from their first revision to their commit (pz_rev in migration
+// 014 has the same number).
+const revisionLock = 8821337910
+
+// syncLockWait is how long a sync waits for writers that did not commit
+// yet, such as a large import (tests shorten it).
+var syncLockWait = 5 * time.Second
+
+// syncSlots bounds the syncs that wait for writers: each holds a database
+// connection, and others must get one too.
+var syncSlots = make(chan struct{}, 8)
+
+// syncSnapshot begins the read of a sync: a snapshot and the revision up to
+// which it is complete. settled is false when writers took too long; the
+// snapshot is fine to read then, but its revision must not be handed out.
+func (s *Store) syncSnapshot(ctx context.Context, c *pgxpool.Conn) (tx pgx.Tx, rev int64, settled bool, err error) {
+	if _, err = c.Exec(ctx, `SELECT set_config('lock_timeout', $1, false)`, fmt.Sprintf("%dms", syncLockWait.Milliseconds())); err != nil {
+		return nil, 0, false, err
+	}
+	_, lerr := c.Exec(ctx, `SELECT pg_advisory_lock($1)`, int64(revisionLock))
+	settled = lerr == nil
+	if _, err = c.Exec(ctx, `RESET lock_timeout`); err == nil {
+		if lerr != nil {
+			var pe *pgconn.PgError
+			if !errors.As(lerr, &pe) || pe.Code != "55P03" { // lock_not_available
+				return nil, 0, false, lerr
+			}
+		}
+		if tx, err = c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}); err == nil {
+			err = tx.QueryRow(ctx, `SELECT last_value FROM revisions`).Scan(&rev)
+		}
+	}
+	if settled {
+		// the snapshot is taken: writers may go on. If this fails the
+		// connection is broken, and the lock ends with it.
+		var q interface {
+			Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+		} = c
+		if tx != nil {
+			q = tx
+		}
+		if _, uerr := q.Exec(ctx, `SELECT pg_advisory_unlock($1)`, int64(revisionLock)); uerr != nil && err == nil {
+			err = uerr
+		}
+	}
+	return tx, rev, settled, err
+}
+
 // SyncData returns the vault data of a user, all of it (since 0) or what
-// changed after revision since.
+// changed after revision since. The revision it returns is complete: no
+// writer can later commit a change numbered at or below it.
 func (s *Store) SyncData(ctx context.Context, userID, since int64) (*Sync, error) {
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	select {
+	case syncSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	var once sync.Once
+	free := func() { once.Do(func() { <-syncSlots }) }
+	defer free()
+	c, err := s.db.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
-	out := &Sync{Vaults: []VaultRef{}, Items: []Item{}, Folders: []Folder{}, Removed: []string{}}
-	if err := tx.QueryRow(ctx, `SELECT last_value FROM revisions`).Scan(&out.Revision); err != nil {
+	tx, rev, settled, err := s.syncSnapshot(ctx, c)
+	free()
+	if err != nil {
+		// never back into the pool with the lock held
+		_ = c.Hijack().Close(context.WithoutCancel(ctx))
 		return nil, err
+	}
+	defer c.Release()
+	defer tx.Rollback(ctx)
+	out := &Sync{Vaults: []VaultRef{}, Items: []Item{}, Folders: []Folder{}, Removed: []string{}, Revision: rev}
+	if !settled {
+		out.Revision = since // the next sync asks for the same changes again
 	}
 	if since > 0 {
 		// Removals older than what is remembered may be missing: full sync.
@@ -280,14 +363,14 @@ func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data str
 		if n >= MaxItems {
 			return 0, errors.New("the vault is full")
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO items(id, vault_id, data, revision, created_at, updated_at) VALUES($1,$2,$3,nextval('revisions'),$4,$4) RETURNING revision`,
+		err = tx.QueryRow(ctx, `INSERT INTO items(id, vault_id, data, revision, created_at, updated_at) VALUES($1,$2,$3,pz_rev(),$4,$4) RETURNING revision`,
 			id, vaultID, data, now).Scan(&rev)
 		if isUnique(err) {
 			return 0, ErrStale
 		}
 	} else {
 		// The item stays in its vault (moving between vaults re-encrypts: later).
-		err = tx.QueryRow(ctx, `UPDATE items SET data=$3, revision=nextval('revisions'), updated_at=$4 WHERE id=$1 AND vault_id=$2 AND revision=$5 RETURNING revision`,
+		err = tx.QueryRow(ctx, `UPDATE items SET data=$3, revision=pz_rev(), updated_at=$4 WHERE id=$1 AND vault_id=$2 AND revision=$5 RETURNING revision`,
 			id, vaultID, data, now, base).Scan(&rev)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, ErrStale
@@ -346,19 +429,19 @@ func (s *Store) itemAction(ctx context.Context, userID int64, id, q string, args
 
 // TrashItem moves an item to the trash.
 func (s *Store) TrashItem(ctx context.Context, userID int64, id string) (int64, ItemPlace, error) {
-	return s.itemAction(ctx, userID, id, `UPDATE items SET deleted_at=$2, revision=nextval('revisions') WHERE id=$1 AND deleted_at IS NULL RETURNING revision`)
+	return s.itemAction(ctx, userID, id, `UPDATE items SET deleted_at=$2, revision=pz_rev() WHERE id=$1 AND deleted_at IS NULL RETURNING revision`)
 }
 
 // RestoreItem takes an item back from the trash.
 func (s *Store) RestoreItem(ctx context.Context, userID int64, id string) (int64, ItemPlace, error) {
-	return s.itemAction(ctx, userID, id, `UPDATE items SET deleted_at=NULL, updated_at=$2, revision=nextval('revisions') WHERE id=$1 AND deleted_at IS NOT NULL RETURNING revision`)
+	return s.itemAction(ctx, userID, id, `UPDATE items SET deleted_at=NULL, updated_at=$2, revision=pz_rev() WHERE id=$1 AND deleted_at IS NOT NULL RETURNING revision`)
 }
 
 // PurgeItem deletes an item from the trash for good.
 func (s *Store) PurgeItem(ctx context.Context, userID int64, id string) (int64, ItemPlace, error) {
 	return s.itemAction(ctx, userID, id, `WITH d AS (DELETE FROM items WHERE id=$1 AND deleted_at IS NOT NULL AND $2::timestamptz IS NOT NULL RETURNING id, vault_id)
-		INSERT INTO tombstones(id, kind, vault_id, revision) SELECT id, 'item', vault_id, nextval('revisions') FROM d
-		ON CONFLICT (id) DO UPDATE SET vault_id=EXCLUDED.vault_id, revision=EXCLUDED.revision, at=now() RETURNING revision`)
+		INSERT INTO tombstones(id, kind, vault_id, revision) SELECT id, 'item', vault_id, pz_rev() FROM d
+		`+onTombstone+` RETURNING revision`)
 }
 
 // PutFolder creates or renames a folder.
@@ -383,13 +466,13 @@ func (s *Store) PutFolder(ctx context.Context, userID int64, id, data string, ba
 		if n >= MaxFolders {
 			return 0, errors.New("too many folders")
 		}
-		err = tx.QueryRow(ctx, `INSERT INTO folders(id, user_id, data, revision, updated_at) VALUES($1,$2,$3,nextval('revisions'),$4) RETURNING revision`,
+		err = tx.QueryRow(ctx, `INSERT INTO folders(id, user_id, data, revision, updated_at) VALUES($1,$2,$3,pz_rev(),$4) RETURNING revision`,
 			id, userID, data, s.now()).Scan(&rev)
 		if isUnique(err) {
 			return 0, ErrStale
 		}
 	} else {
-		err = tx.QueryRow(ctx, `UPDATE folders SET data=$3, revision=nextval('revisions'), updated_at=$4 WHERE id=$1 AND user_id=$2 AND revision=$5 RETURNING revision`,
+		err = tx.QueryRow(ctx, `UPDATE folders SET data=$3, revision=pz_rev(), updated_at=$4 WHERE id=$1 AND user_id=$2 AND revision=$5 RETURNING revision`,
 			id, userID, data, s.now(), base).Scan(&rev)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, ErrStale
@@ -408,7 +491,7 @@ func (s *Store) DeleteFolder(ctx context.Context, userID int64, id string) (int6
 	}
 	var rev int64
 	err := s.db.QueryRow(ctx, `WITH d AS (DELETE FROM folders WHERE id=$1 AND user_id=$2 RETURNING id)
-		INSERT INTO tombstones(id, kind, user_id, revision) SELECT id, 'folder', $2, nextval('revisions') FROM d RETURNING revision`, id, userID).Scan(&rev)
+		INSERT INTO tombstones(id, kind, user_id, revision) SELECT id, 'folder', $2, pz_rev() FROM d RETURNING revision`, id, userID).Scan(&rev)
 	return rev, notFound(err)
 }
 
@@ -428,8 +511,8 @@ func (s *Store) CurrentRevision(ctx context.Context, userID int64) (int64, error
 // forgets old removals.
 func (s *Store) Housekeeping(ctx context.Context, trashBefore time.Time) (int64, error) {
 	tag, err := s.db.Exec(ctx, `WITH d AS (DELETE FROM items WHERE deleted_at < $1 RETURNING id, vault_id)
-		INSERT INTO tombstones(id, kind, vault_id, revision) SELECT id, 'item', vault_id, nextval('revisions') FROM d
-		ON CONFLICT (id) DO UPDATE SET vault_id=EXCLUDED.vault_id, revision=EXCLUDED.revision, at=now()`, trashBefore)
+		INSERT INTO tombstones(id, kind, vault_id, revision) SELECT id, 'item', vault_id, pz_rev() FROM d
+		`+onTombstone, trashBefore)
 	if err != nil {
 		return 0, err
 	}
@@ -521,7 +604,7 @@ func (s *Store) PutItems(ctx context.Context, userID int64, items []NewItem) (in
 			}
 			checked[it.VaultID] = true
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO items(id, vault_id, data, revision, created_at, updated_at) VALUES($1,$2,$3,nextval('revisions'),$4,$4) RETURNING revision`,
+		err := tx.QueryRow(ctx, `INSERT INTO items(id, vault_id, data, revision, created_at, updated_at) VALUES($1,$2,$3,pz_rev(),$4,$4) RETURNING revision`,
 			it.ID, it.VaultID, it.Data, now).Scan(&rev)
 		if isUnique(err) {
 			return 0, ErrStale

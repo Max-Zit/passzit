@@ -73,7 +73,7 @@ func TestSSOWithoutSubjectForLinkedUser(t *testing.T) {
 	done := func(email string) string {
 		r := httptest.NewRequest("GET", "/sso/saml/acs", nil)
 		w := httptest.NewRecorder()
-		e.srv.ssoDone(w, r, c, email, "", nil)
+		e.srv.ssoDone(w, r, c, email, "", nil, false)
 		return w.Header().Get("Location")
 	}
 	if to := done("bob@example.com"); to != "/login" {

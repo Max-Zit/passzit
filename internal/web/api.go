@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/store"
 	"github.com/max-zit/passzit/internal/vaultcrypto"
 )
@@ -73,25 +74,52 @@ type changePasswordReq struct {
 
 // checkCurrent verifies the current master password (its auth key).
 func (s *Server) checkCurrent(w http.ResponseWriter, r *http.Request, authKey string) bool {
+	_, ok := s.checkCurrentHash(w, r, authKey)
+	return ok
+}
+
+// setKeys saves new master keys for the signed-in user after a checked
+// current password; checked is the hash checkCurrentHash returned.
+func (s *Server) setKeys(w http.ResponseWriter, r *http.Request, k store.Keys, checked string) bool {
+	err := s.store.SetMasterKeys(r.Context(), userFrom(r).ID, k, sessionFrom(r).Hash, checked)
+	switch {
+	case errors.Is(err, store.ErrStale):
+		apiError(w, http.StatusConflict, "stale", s.msg(r, "The master password was changed elsewhere a moment ago. Sign in again."))
+	case errors.Is(err, auth.ErrBusy):
+		s.busy(w, r)
+	case err != nil:
+		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
+	}
+	return err == nil
+}
+
+// checkCurrentHash is checkCurrent and returns the stored hash the password
+// was checked against.
+func (s *Server) checkCurrentHash(w http.ResponseWriter, r *http.Request, authKey string) (checked string, good bool) {
 	u := userFrom(r)
 	if !s.guardOK(w, r, u.Email) {
-		return false
+		return "", false
 	}
-	ok, err := false, error(nil)
+	release, free := s.hashGate(w, r)
+	if !free {
+		return "", false
+	}
+	defer release()
+	hash, ok, err := "", false, error(nil)
 	if store.B64Len(authKey) == 32 {
-		ok, err = s.store.VerifyAuth(r.Context(), u.ID, authKey)
+		hash, ok, err = s.store.VerifyAuth(r.Context(), u.ID, authKey)
 	}
 	if err != nil {
 		s.serverError(w, r, err)
-		return false
+		return "", false
 	}
 	if !ok {
 		s.guard.fail(r.Context(), clientIP(r), u.Email, "master password check")
 		s.audit(r, "password.failed", "user:"+u.Email, "wrong current master password")
 		apiError(w, http.StatusForbidden, "wrong", s.msg(r, "The current master password is wrong."))
-		return false
+		return "", false
 	}
-	return true
+	return hash, true
 }
 
 func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -99,12 +127,12 @@ func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 4<<10, &q) {
 		return
 	}
-	if !s.checkCurrent(w, r, q.CurrentAuth) {
+	checked, ok := s.checkCurrentHash(w, r, q.CurrentAuth)
+	if !ok {
 		return
 	}
 	u := userFrom(r)
-	if err := s.store.SetMasterKeys(r.Context(), u.ID, q.Keys, sessionFrom(r).Hash); err != nil {
-		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
+	if !s.setKeys(w, r, q.Keys, checked) {
 		return
 	}
 	s.revokeTokensAfter(r, u.ID, u.Email)
@@ -136,11 +164,8 @@ func (s *Server) apiUpgradeKDF(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", "The key derivation of the policy is not stronger than the account's.")
 		return
 	}
-	if !s.checkCurrent(w, r, q.CurrentAuth) {
-		return
-	}
-	if err := s.store.SetMasterKeys(r.Context(), u.ID, q.Keys, sessionFrom(r).Hash); err != nil {
-		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
+	checked, ok := s.checkCurrentHash(w, r, q.CurrentAuth)
+	if !ok || !s.setKeys(w, r, q.Keys, checked) {
 		return
 	}
 	s.audit(r, "password.kdf", "user:"+u.Email, "key derivation upgraded to %s m=%d t=%d p=%d", p.KDF.Alg, p.KDF.M, p.KDF.T, p.KDF.P)

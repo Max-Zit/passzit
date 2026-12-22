@@ -61,10 +61,7 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) (string, *Sessio
 		tok = "pzd_" + tok
 	}
 	now := s.now()
-	ua := n.UserAgent
-	if len(ua) > 300 {
-		ua = ua[:300]
-	}
+	ua := cut(n.UserAgent, 300)
 	dev := strings.TrimSpace(n.Device)
 	if len([]rune(dev)) > 60 {
 		dev = string([]rune(dev)[:60])
@@ -124,11 +121,32 @@ func (s *Store) TouchSession(ctx context.Context, x *Session, ip string) error {
 // PromoteSession turns a second-factor-pending sign-in into a full session
 // under a NEW token (the pre-auth token must not become a session token).
 func (s *Store) PromoteSession(ctx context.Context, x *Session, life time.Duration) (string, error) {
-	if err := s.DeleteSession(ctx, x.Hash); err != nil {
-		return "", err
+	if x.Hash != "" {
+		// a password change or a reset of the second factor ends waiting
+		// sign-ins: one it removed a moment ago must not become a session
+		tag, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash=$1`, x.Hash)
+		if err != nil {
+			return "", err
+		}
+		if tag.RowsAffected() == 0 {
+			return "", ErrNotFound
+		}
 	}
 	tok, _, err := s.StartSession(ctx, NewSession{UserID: x.UserID, Stage: StageFull, Kind: x.Kind, Device: x.Device, Life: life, IP: x.IP, UserAgent: x.UserAgent})
 	return tok, err
+}
+
+// MaxMFAAttempts is how many second-factor codes one sign-in may try.
+const MaxMFAAttempts = 5
+
+// CountMFAAttempt counts a second-factor attempt of a sign-in before its
+// code is checked and returns its number. The count is taken in one
+// statement: parallel requests get different numbers. ErrNotFound when the
+// sign-in ended meanwhile.
+func (s *Store) CountMFAAttempt(ctx context.Context, hash string) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `UPDATE sessions SET attempts=attempts+1 WHERE token_hash=$1 AND stage='mfa' RETURNING attempts`, hash).Scan(&n)
+	return n, notFound(err)
 }
 
 // DeleteSession signs a session out.

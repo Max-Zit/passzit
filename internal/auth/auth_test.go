@@ -7,25 +7,25 @@ import (
 )
 
 func TestPasswordHash(t *testing.T) {
-	h, err := HashPassword("correct horse battery")
+	h, err := HashPassword(t.Context(), "correct horse battery")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(h, "$argon2id$v=19$m=65536,t=3,p=4$") {
 		t.Fatalf("unexpected hash format %q", h)
 	}
-	if ok, err := VerifyPassword(h, "correct horse battery"); !ok || err != nil {
+	if ok, err := VerifyPassword(t.Context(), h, "correct horse battery"); !ok || err != nil {
 		t.Fatalf("right password rejected: %v %v", ok, err)
 	}
-	if ok, _ := VerifyPassword(h, "correct horse batterY"); ok {
+	if ok, _ := VerifyPassword(t.Context(), h, "correct horse batterY"); ok {
 		t.Fatal("wrong password accepted")
 	}
-	h2, _ := HashPassword("correct horse battery")
+	h2, _ := HashPassword(t.Context(), "correct horse battery")
 	if h == h2 {
 		t.Fatal("salt not random")
 	}
 	for _, bad := range []string{"", "$argon2i$v=19$m=1,t=1,p=1$AA$AA", "$argon2id$v=19$m=99999999,t=1,p=1$AA$AA"} {
-		if ok, err := VerifyPassword(bad, "x"); ok || err == nil {
+		if ok, err := VerifyPassword(t.Context(), bad, "x"); ok || err == nil {
 			t.Errorf("bad hash %q accepted", bad)
 		}
 	}

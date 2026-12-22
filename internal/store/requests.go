@@ -256,7 +256,7 @@ func (s *Store) DecideAccessRequest(ctx context.Context, actor *User, id int64, 
 			// by now keeps them as they are, and the request is closed as
 			// approved, since they have what they asked for.
 			if rightsRank(q.rights) > rightsRank(cur) {
-				if _, err := tx.Exec(ctx, `UPDATE vault_members SET base_rights=COALESCE(base_rights, rights), rights=$3, rights_until=$4, revision=nextval('revisions') WHERE vault_id=$1 AND user_id=$2`,
+				if _, err := tx.Exec(ctx, `UPDATE vault_members SET base_rights=COALESCE(base_rights, rights), rights=$3, rights_until=$4, revision=pz_rev() WHERE vault_id=$1 AND user_id=$2`,
 					*q.vault, q.user, q.rights, until); err != nil {
 					return AccessRequest{}, err
 				}
@@ -284,7 +284,7 @@ func (s *Store) DecideAccessRequest(ctx context.Context, actor *User, id int64, 
 			// a member of the vault already: the rights go up for the time
 			// (a member just given access has the end time already)
 			if ends == nil && rightsRank(q.rights) > rightsRank(cur) {
-				if _, err := tx.Exec(ctx, `UPDATE vault_members SET base_rights=COALESCE(base_rights, rights), rights=$3, rights_until=$4, revision=nextval('revisions') WHERE vault_id=$1 AND user_id=$2`,
+				if _, err := tx.Exec(ctx, `UPDATE vault_members SET base_rights=COALESCE(base_rights, rights), rights=$3, rights_until=$4, revision=pz_rev() WHERE vault_id=$1 AND user_id=$2`,
 					vaultID, q.user, q.rights, until); err != nil {
 					return AccessRequest{}, err
 				}
@@ -346,7 +346,7 @@ func (s *Store) ExpireRights(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `UPDATE vault_members SET rights=base_rights, base_rights=NULL, rights_until=NULL, revision=nextval('revisions')
+	rows, err := tx.Query(ctx, `UPDATE vault_members SET rights=base_rights, base_rights=NULL, rights_until=NULL, revision=pz_rev()
 		WHERE rights_until IS NOT NULL AND rights_until <= $1 AND base_rights IS NOT NULL RETURNING user_id`, s.now())
 	if err != nil {
 		return 0, err

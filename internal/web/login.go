@@ -118,6 +118,10 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), ctxSession, x)
 		if x.Stage == store.StageFull {
 			u, err := s.store.UserByID(r.Context(), x.UserID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.serverError(w, r, err) // the database: the session stays
+				return
+			}
 			if err != nil || u.Disabled {
 				_ = s.store.DeleteSession(r.Context(), x.Hash)
 				s.clearSessionCookie(w, r)
@@ -357,9 +361,10 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	q.Email = strings.TrimSpace(q.Email)
 	if !s.guardOK(w, r, q.Email) {
-		if store.B64Len(q.Auth) == 32 {
-			auth.BurnTime(q.Auth)
-		}
+		return
+	}
+	release, ok := s.hashGate(w, r)
+	if !ok {
 		return
 	}
 	ip := clientIP(r)
@@ -370,6 +375,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = store.ErrNotFound
 	}
+	release()
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			s.serverError(w, r, err)
@@ -446,6 +452,10 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	sec := s.security(r.Context())
 	life := time.Duration(sec.SessionHours) * time.Hour
 	tok, err := s.store.PromoteSession(r.Context(), x, life)
+	if errors.Is(err, store.ErrNotFound) {
+		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
+		return false
+	}
 	if err != nil {
 		s.serverError(w, r, err)
 		return false
@@ -482,6 +492,10 @@ func (s *Server) apiLogin2FA(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
 		return
 	}
+	last, ok := s.countMFA(w, r, x)
+	if !ok {
+		return
+	}
 	ok, how, err := s.checkSecondFactor(r.Context(), u, q.Code)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -490,12 +504,43 @@ func (s *Server) apiLogin2FA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.guard.fail(r.Context(), ip, u.Email, "second factor")
 		s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "wrong second-factor code")
+		if last {
+			s.mfaOver(w, r, x)
+			return
+		}
 		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The code is wrong or was already used."))
 		return
 	}
 	if s.finishLogin(w, r, x, u, how) {
 		writeJSON(w, http.StatusOK, loginResp{Next: "done"})
 	}
+}
+
+// countMFA counts a second-factor attempt before the code is looked at, so
+// parallel guesses share one limit. last reports the last one allowed.
+func (s *Server) countMFA(w http.ResponseWriter, r *http.Request, x *store.Session) (last, ok bool) {
+	n, err := s.store.CountMFAAttempt(r.Context(), x.Hash)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
+		return false, false
+	case err != nil:
+		s.serverError(w, r, err)
+		return false, false
+	case n > store.MaxMFAAttempts:
+		s.mfaOver(w, r, x)
+		return false, false
+	}
+	return n == store.MaxMFAAttempts, true
+}
+
+// mfaOver ends a sign-in with too many wrong codes.
+func (s *Server) mfaOver(w http.ResponseWriter, r *http.Request, x *store.Session) {
+	_ = s.store.DeleteSession(r.Context(), x.Hash)
+	if x.Kind == store.KindWeb {
+		s.clearSessionCookie(w, r)
+	}
+	apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
 }
 
 // checkSecondFactor accepts an authenticator code or a recovery code.
@@ -743,6 +788,11 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
+	release, ok := s.hashGate(w, r)
+	if !ok {
+		return
+	}
+	defer release()
 	u, err := s.store.CheckRecovery(r.Context(), q.Email, q.RecoveryAuth)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -803,7 +853,15 @@ func (s *Server) apiRecoverFinish(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "expired", s.msg(r, "The recovery took too long. Start again."))
 		return
 	}
-	if err := s.store.SetMasterKeys(r.Context(), u.ID, q.Keys, ""); err != nil {
+	if err := s.store.SetMasterKeys(r.Context(), u.ID, q.Keys, "", ""); err != nil {
+		// nothing changed: the ticket works again until its time is over
+		ticketsMu.Lock()
+		tickets[q.Ticket] = t
+		ticketsMu.Unlock()
+		if errors.Is(err, auth.ErrBusy) {
+			s.busy(w, r)
+			return
+		}
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
 		return
 	}

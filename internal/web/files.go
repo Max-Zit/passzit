@@ -18,6 +18,12 @@ import (
 func (s *Server) apiPutAttachment(w http.ResponseWriter, r *http.Request) {
 	p := s.policy(r.Context())
 	max := int64(p.MaxFileMB)<<20 + 64
+	release, ok := s.upload(w, r, max)
+	if !ok {
+		return
+	}
+	defer release()
+	slowLine(w, max)
 	data, err := io.ReadAll(io.LimitReader(r.Body, max+1))
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "bad_request", "The request could not be read.")
@@ -35,6 +41,15 @@ func (s *Server) apiPutAttachment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"size": len(data)})
 }
 
+// slowLine gives a transfer of up to n bytes the time a slow line needs
+// (about 100 KB/s) instead of the server's usual limits.
+func slowLine(w http.ResponseWriter, n int64) {
+	d := time.Minute + time.Duration(n/(100<<10))*time.Second
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(d))
+	_ = rc.SetWriteDeadline(time.Now().Add(d + time.Minute))
+}
+
 func (s *Server) apiGetAttachment(w http.ResponseWriter, r *http.Request) {
 	data, err := s.store.Attachment(r.Context(), userFrom(r).ID, r.PathValue("id"))
 	if err != nil {
@@ -44,6 +59,7 @@ func (s *Server) apiGetAttachment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	slowLine(w, int64(len(data)))
 	_, _ = w.Write(data)
 }
 

@@ -273,6 +273,15 @@ func (c *client) sync(since int64) store.Sync {
 	return s
 }
 
+// revisions are the current revisions of all items the user sees.
+func (c *client) revisions() map[string]int64 {
+	out := map[string]int64{}
+	for _, it := range c.sync(0).Items {
+		out[it.ID] = it.Revision
+	}
+	return out
+}
+
 func (c *client) personal() string {
 	s := c.sync(0)
 	for _, v := range s.Vaults {

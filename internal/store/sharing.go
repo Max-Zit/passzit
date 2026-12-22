@@ -55,7 +55,7 @@ func touchUsers(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE users SET revision=nextval('revisions') WHERE id = ANY($1)`, ids)
+	_, err := tx.Exec(ctx, `UPDATE users SET revision=pz_rev() WHERE id = ANY($1)`, ids)
 	return err
 }
 
@@ -280,7 +280,7 @@ func (s *Store) RenameVault(ctx context.Context, userID int64, id, data string, 
 	if err := checkKeyVersion(ctx, tx, id, keyVersion); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE vaults SET data=$2, revision=nextval('revisions') WHERE id=$1`, id, data); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE vaults SET data=$2, revision=pz_rev() WHERE id=$1`, id, data); err != nil {
 		return err
 	}
 	ids, err := vaultMemberIDs(ctx, tx, id)
@@ -381,6 +381,9 @@ type MemberChange struct {
 	GroupID      *int64     `json:"group_id,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 	EndTemporary bool       `json:"end_temporary,omitempty"`
+	// KeyVersion is the version of the key in WrappedKey: a new member
+	// must not get a key that was replaced meanwhile (ErrStaleKey).
+	KeyVersion *int `json:"key_version,omitempty"`
 }
 
 // MemberResult is a membership as PutMember left it (for the audit log).
@@ -452,6 +455,9 @@ func (s *Store) PutMember(ctx context.Context, actor int64, actorName, vaultID s
 		}
 		if !SealedToOK(c.WrappedKey, 512) {
 			return res, errors.New("the vault key for the new member is missing")
+		}
+		if err := checkKeyVersion(ctx, tx, vaultID, c.KeyVersion); err != nil {
+			return res, err
 		}
 		// a limited manager gives access only until their own rights end
 		exp := c.ExpiresAt
@@ -529,7 +535,7 @@ func (s *Store) changeMember(ctx context.Context, tx pgx.Tx, vaultID string, c M
 			rights, newBase, newUntil = c.Rights, &p, end
 		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE vault_members SET rights=$3, base_rights=$4, rights_until=$5, expires_at=$6, revision=nextval('revisions') WHERE vault_id=$1 AND user_id=$2`,
+	_, err := tx.Exec(ctx, `UPDATE vault_members SET rights=$3, base_rights=$4, rights_until=$5, expires_at=$6, revision=pz_rev() WHERE vault_id=$1 AND user_id=$2`,
 		vaultID, c.UserID, rights, newBase, newUntil, exp)
 	res := MemberResult{Rights: rights, RightsUntil: newUntil, ExpiresAt: exp, TemporaryEnded: ended}
 	if newBase != nil {
@@ -602,7 +608,7 @@ func (s *Store) RemoveMember(ctx context.Context, actor int64, vaultID string, u
 		if err := keepManager(ctx, tx, vaultID, before); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=nextval('revisions') WHERE id=$1`, vaultID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=pz_rev() WHERE id=$1`, vaultID); err != nil {
 			return err
 		}
 		ids, err := vaultMemberIDs(ctx, tx, vaultID)
@@ -621,10 +627,13 @@ func (s *Store) RemoveMember(ctx context.Context, actor int64, vaultID string, u
 	return tx.Commit(ctx)
 }
 
-// RotatedItem is an item sealed again with the new vault key.
+// RotatedItem is an item sealed again with the new vault key. Revision is
+// the one the manager's browser sealed: an item saved since then makes the
+// rotation stale instead of being overwritten.
 type RotatedItem struct {
-	ID   string `json:"id"`
-	Data string `json:"data"`
+	ID       string `json:"id"`
+	Data     string `json:"data"`
+	Revision int64  `json:"revision"`
 }
 
 // Rotation replaces the key of a shared vault: the name and every item
@@ -689,7 +698,7 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 		if !SealedToOK(k, 512) {
 			return 0, errors.New("invalid member key")
 		}
-		if _, err := tx.Exec(ctx, `UPDATE vault_members SET wrapped_key=$3, revision=nextval('revisions') WHERE vault_id=$1 AND user_id=$2`, vaultID, id, k); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE vault_members SET wrapped_key=$3, revision=pz_rev() WHERE vault_id=$1 AND user_id=$2`, vaultID, id, k); err != nil {
 			return 0, err
 		}
 	}
@@ -706,7 +715,7 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 			return 0, errors.New("invalid item")
 		}
 		seen[it.ID] = true
-		tag, err := tx.Exec(ctx, `UPDATE items SET data=$3, revision=nextval('revisions') WHERE id=$1 AND vault_id=$2`, it.ID, vaultID, it.Data)
+		tag, err := tx.Exec(ctx, `UPDATE items SET data=$3, revision=pz_rev() WHERE id=$1 AND vault_id=$2 AND revision=$4`, it.ID, vaultID, it.Data, it.Revision)
 		if err != nil {
 			return 0, err
 		}
@@ -715,7 +724,7 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 		}
 	}
 	var rev int64
-	if err := tx.QueryRow(ctx, `UPDATE vaults SET data=$2, key_version=key_version+1, needs_rotation=false, revision=nextval('revisions') WHERE id=$1 RETURNING revision`, vaultID, r.Data).Scan(&rev); err != nil {
+	if err := tx.QueryRow(ctx, `UPDATE vaults SET data=$2, key_version=key_version+1, needs_rotation=false, revision=pz_rev() WHERE id=$1 RETURNING revision`, vaultID, r.Data).Scan(&rev); err != nil {
 		return 0, err
 	}
 	if err := touchUsers(ctx, tx, members); err != nil {
@@ -879,9 +888,7 @@ func (s *Store) SaveGroup(ctx context.Context, id int64, name, desc string) (int
 	if err != nil {
 		return 0, err
 	}
-	if len(desc) > 300 {
-		desc = desc[:300]
-	}
+	desc = cut(desc, 300)
 	if id == 0 {
 		err = s.db.QueryRow(ctx, `INSERT INTO groups(name, description) VALUES($1,$2) RETURNING id`, name, desc).Scan(&id)
 	} else {
@@ -971,7 +978,7 @@ func dropGroupAccess(ctx context.Context, tx pgx.Tx, groupID int64, users []int6
 		touched = append(touched, p.u)
 	}
 	for v := range vaults {
-		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=nextval('revisions') WHERE id=$1`, v); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=pz_rev() WHERE id=$1`, v); err != nil {
 			return nil, err
 		}
 		ids, err := vaultMemberIDs(ctx, tx, v)
@@ -1151,7 +1158,7 @@ func (s *Store) PutVaultGroup(ctx context.Context, actor int64, vaultID string, 
 		}
 		return err
 	}
-	rows, err := tx.Query(ctx, `UPDATE vault_members SET rights=CASE WHEN rights_until IS NULL THEN $3 ELSE rights END, base_rights=CASE WHEN rights_until IS NULL THEN NULL ELSE $3 END, revision=nextval('revisions') WHERE vault_id=$1 AND group_id=$2 RETURNING user_id`, vaultID, groupID, rights)
+	rows, err := tx.Query(ctx, `UPDATE vault_members SET rights=CASE WHEN rights_until IS NULL THEN $3 ELSE rights END, base_rights=CASE WHEN rights_until IS NULL THEN NULL ELSE $3 END, revision=pz_rev() WHERE vault_id=$1 AND group_id=$2 RETURNING user_id`, vaultID, groupID, rights)
 	if err != nil {
 		return err
 	}
@@ -1282,11 +1289,11 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 	// Members of the old vault learn that the item is gone from it. The
 	// removal comes before the moved item (a smaller revision), so members
 	// of both vaults remove it and get it back in the same sync.
-	if _, err := tx.Exec(ctx, `INSERT INTO tombstones(id, kind, vault_id, revision) VALUES($1,'item',$2,nextval('revisions')) ON CONFLICT (id) DO UPDATE SET vault_id=EXCLUDED.vault_id, revision=EXCLUDED.revision, at=now()`, id, from); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO tombstones(id, kind, vault_id, revision) VALUES($1,'item',$2,pz_rev()) `+onTombstone, id, from); err != nil {
 		return 0, mv, err
 	}
 	var rev int64
-	err = tx.QueryRow(ctx, `UPDATE items SET vault_id=$2, data=$3, revision=nextval('revisions'), updated_at=$4 WHERE id=$1 AND revision=$5 RETURNING revision`,
+	err = tx.QueryRow(ctx, `UPDATE items SET vault_id=$2, data=$3, revision=pz_rev(), updated_at=$4 WHERE id=$1 AND revision=$5 RETURNING revision`,
 		id, toVault, data, s.now(), base).Scan(&rev)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, mv, ErrStale
@@ -1344,7 +1351,7 @@ func (s *Store) ExpireMemberships(ctx context.Context) (int, error) {
 		vaults[p.v] = true
 	}
 	for v := range vaults {
-		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=nextval('revisions') WHERE id=$1`, v); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=pz_rev() WHERE id=$1`, v); err != nil {
 			return 0, err
 		}
 		ids, err := vaultMemberIDs(ctx, tx, v)

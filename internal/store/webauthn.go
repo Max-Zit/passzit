@@ -41,9 +41,7 @@ func (s *Store) AddSecurityKey(ctx context.Context, userID int64, k SecurityKey)
 	if k.Name == "" {
 		k.Name = "Security key"
 	}
-	if len(k.Name) > 60 {
-		k.Name = k.Name[:60]
-	}
+	k.Name = cut(k.Name, 60)
 	var n int
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id=$1`, userID).Scan(&n); err != nil {
 		return err

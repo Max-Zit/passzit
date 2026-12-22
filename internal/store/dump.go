@@ -338,6 +338,12 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.admin_tokens') IS NOT NULL THEN UPDATE public.admin_tokens SET revoked_at = now() WHERE revoked_at IS NULL; END IF; END $$`); err != nil {
 				return fmt.Errorf("revoking admin API tokens: %w", err)
 			}
+			// nor do sessions: a device signed out after the backup must
+			// stay signed out, and one that stayed open knows newer
+			// revisions than the restored vault has
+			if _, err := tx.Exec(ctx, `DELETE FROM public.sessions`); err != nil {
+				return fmt.Errorf("ending the sessions: %w", err)
+			}
 			return tx.Commit(ctx)
 		default:
 			return fmt.Errorf("database dump: unexpected frame %q", typ)
