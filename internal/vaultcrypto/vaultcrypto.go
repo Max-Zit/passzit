@@ -89,6 +89,9 @@ func MasterKey(password string, salt []byte, k KDF) ([]byte, error) {
 	if err := k.Validate(); err != nil {
 		return nil, err
 	}
+	if len(salt) < 16 {
+		return nil, errors.New("the salt is too short")
+	}
 	pw := []byte(norm.NFC.String(password))
 	switch k.Alg {
 	case "argon2id":

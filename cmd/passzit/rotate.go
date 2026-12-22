@@ -236,7 +236,16 @@ func cmdRotate(args []string) error {
 			fmt.Printf("would change: %s (%s %s)\n", name, safe(it.rotation().Method, false), safe(it.str("connect", "host"), false))
 			continue
 		}
-		if err := rotateOne(c, it, *length); err != nil {
+		// as it is now: somebody may have changed it since the list was read
+		it, err := latestItem(c, k, it.ID)
+		if err == nil && *dueOnly && !it.due(now) {
+			fmt.Printf("already changed: %s\n", name)
+			continue
+		}
+		if err == nil {
+			err = rotateOne(c, k, it, *length)
+		}
+		if err != nil {
 			failed++
 			fmt.Fprintln(os.Stderr, failLine(name, err))
 			continue
@@ -277,7 +286,51 @@ func changeable(items []rawItem) (ok, skipped []rawItem) {
 	return ok, skipped
 }
 
-func rotateOne(c *config, it rawItem, length int) error {
+// latestItem reads one item again, with the current key of its vault.
+func latestItem(c *config, k *keys, id string) (rawItem, error) {
+	all, err := loadRaw(c, k)
+	if err != nil {
+		return rawItem{}, err
+	}
+	for _, it := range all {
+		if it.ID == id {
+			return it, nil
+		}
+	}
+	return rawItem{}, errors.New("the item is no longer in the vault")
+}
+
+// saveChange applies a change to an item and saves it. When the item or
+// the key of its vault changed meanwhile, the change is applied again to
+// what is there now, unless somebody else set another password.
+func saveChange(c *config, k *keys, it rawItem, old string, apply func(d map[string]any)) error {
+	for try := 0; ; try++ {
+		apply(it.Data)
+		plain, err := json.Marshal(it.Data)
+		if err != nil {
+			return err
+		}
+		sealed, err := vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
+		if err != nil {
+			return err
+		}
+		err = saveItem(c, it, sealed)
+		var ae *apiError
+		if err == nil || k == nil || try == 3 || !errors.As(err, &ae) || ae.Status != http.StatusConflict {
+			return err
+		}
+		now, lerr := latestItem(c, k, it.ID)
+		if lerr != nil {
+			return fmt.Errorf("%w; reading it again: %v", err, lerr)
+		}
+		if now.str("login", "password") != old {
+			return errors.New("somebody saved another password in the item meanwhile")
+		}
+		it = now
+	}
+}
+
+func rotateOne(c *config, k *keys, it rawItem, length int) error {
 	if !canChange(it.Rights) {
 		return errors.New(noRightsText)
 	}
@@ -308,35 +361,32 @@ func rotateOne(c *config, it rawItem, length int) error {
 		case sshCheck(addr, user, old) == nil:
 			return err
 		default:
-			return keepUnconfirmed(c, it, nw, err)
+			return keepUnconfirmed(c, k, it, nw, err)
 		}
 	}
 	verifyErr := sshCheck(addr, user, nw)
 	// save: the old password into the history, the new one in place
 	now := time.Now().UTC().Format(time.RFC3339)
-	d := it.Data
-	login, _ := d["login"].(map[string]any)
-	login["password"] = nw
-	hist, _ := d["history"].([]any)
-	hist = append(hist, map[string]any{"password": old, "changed": now, "by": c.Email})
 	keep := 10
 	var acct account
 	if call(c.Server, c.Token, "GET", "/api/account", nil, &acct) == nil && acct.HistoryCount > 0 {
 		keep = acct.HistoryCount
 	}
-	if len(hist) > keep {
-		hist = hist[len(hist)-keep:]
-	}
-	d["history"] = hist
-	d["passwordChanged"] = now
-	d["passwordChangedBy"] = c.Email
-	rm, _ := d["rotation"].(map[string]any)
-	rm["last"] = now
-	plain, _ := json.Marshal(d)
-	sealed, err := vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
-	if err == nil {
-		err = saveItem(c, it, sealed)
-	}
+	err = saveChange(c, k, it, old, func(d map[string]any) {
+		login, _ := d["login"].(map[string]any)
+		login["password"] = nw // there is one: its password was read above
+		hist, _ := d["history"].([]any)
+		hist = append(hist, map[string]any{"password": old, "changed": now, "by": c.Email})
+		if len(hist) > keep {
+			hist = hist[len(hist)-keep:]
+		}
+		d["history"] = hist
+		d["passwordChanged"] = now
+		d["passwordChangedBy"] = c.Email
+		if rm, ok := d["rotation"].(map[string]any); ok {
+			rm["last"] = now
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("the device has the NEW password %q, but saving it failed (%v): write it down and save it in the web vault", nw, err)
 	}
@@ -355,17 +405,12 @@ const unconfirmedField = "New password (not confirmed)"
 // taken as a hidden field of the item; the item's password stays. A field
 // left by an earlier attempt keeps its place in the list, so no password
 // that may be the right one is lost.
-func keepUnconfirmed(c *config, it rawItem, nw string, cause error) error {
-	fields, _ := it.Data["fields"].([]any)
-	it.Data["fields"] = append(fields, map[string]any{"name": unconfirmedField + " " + time.Now().UTC().Format("2006-01-02 15:04 UTC"), "value": nw, "hidden": true})
-	plain, err := json.Marshal(it.Data)
-	var sealed string
-	if err == nil {
-		sealed, err = vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
-	}
-	if err == nil {
-		err = saveItem(c, it, sealed)
-	}
+func keepUnconfirmed(c *config, k *keys, it rawItem, nw string, cause error) error {
+	name := unconfirmedField + " " + time.Now().UTC().Format("2006-01-02 15:04 UTC")
+	err := saveChange(c, k, it, it.str("login", "password"), func(d map[string]any) {
+		fields, _ := d["fields"].([]any)
+		d["fields"] = append(fields, map[string]any{"name": name, "value": nw, "hidden": true})
+	})
 	if err != nil {
 		return fmt.Errorf("%w; the device answers to neither password now and may have the NEW password %q, but saving it failed (%v): write it down", cause, nw, err)
 	}

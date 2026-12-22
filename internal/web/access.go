@@ -60,7 +60,13 @@ func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusBadRequest, "invalid", "Invalid password data.")
 			return
 		}
-		if hash, err = auth.HashPassword(r.Context(), q.Auth); err != nil {
+		free, ok := s.hashGateFor(w, r, "user:"+strconv.FormatInt(userFrom(r).ID, 10), hashesPerUser)
+		if !ok {
+			return
+		}
+		hash, err = auth.HashPassword(r.Context(), q.Auth)
+		free()
+		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}

@@ -114,6 +114,28 @@ type config struct {
 	Device string `json:"device"`
 	// SessionKey is the account key sealed with PASSZIT_SESSION.
 	SessionKey string `json:"session_key,omitempty"` // #nosec G117 -- sealed; useless without PASSZIT_SESSION
+	// KDF is the strongest key derivation each account ("server|e-mail")
+	// had here: a server that later asks for a weaker one would get a
+	// value that is easier to guess the master password from.
+	KDF map[string]vaultcrypto.KDF `json:"kdf,omitempty"`
+}
+
+// checkKDF refuses a key derivation weaker than the account had before,
+// and remembers a stronger one (saved with the configuration).
+func (c *config) checkKDF(server, email string, k vaultcrypto.KDF) error {
+	id := server + "|" + strings.ToLower(strings.TrimSpace(email))
+	have, known := c.KDF[id]
+	if known && have.Stronger(k) {
+		p, _ := configPath()
+		return fmt.Errorf("the server asks for a weaker key derivation than before, so the master password was not used. If your administrator changed this on purpose, remove the entry %q under \"kdf\" in %s", id, p)
+	}
+	if !known || k.Stronger(have) {
+		if c.KDF == nil {
+			c.KDF = map[string]vaultcrypto.KDF{}
+		}
+		c.KDF[id] = k
+	}
+	return nil
 }
 
 func configPath() (string, error) {
@@ -283,6 +305,9 @@ func unlockKeys(c *config) (*keys, error) {
 			return nil, errors.New("PASSZIT_SESSION does not fit (unlock again)")
 		}
 	} else {
+		if err := c.checkKDF(c.Server, c.Email, acct.KDF); err != nil {
+			return nil, err
+		}
 		pw, err := promptSecret("Master password: ")
 		if err != nil {
 			return nil, err
@@ -362,6 +387,9 @@ func cmdLogin(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := c.checkKDF(srv, *email, pre.KDF); err != nil {
+		return err
+	}
 	mk, err := vaultcrypto.MasterKey(pw, salt, pre.KDF)
 	if err != nil {
 		return err
@@ -387,7 +415,7 @@ func cmdLogin(args []string) error {
 	if c.Token != "" && c.Server == srv {
 		_ = call(srv, c.Token, "POST", "/api/ext/logout", nil, nil)
 	}
-	*c = config{Server: srv, Email: *email, Token: res.Token, Device: device}
+	*c = config{Server: srv, Email: *email, Token: res.Token, Device: device, KDF: c.KDF}
 	if err := c.save(); err != nil {
 		return err
 	}
@@ -450,7 +478,7 @@ func cmdLogout() error {
 	if c.Token != "" {
 		_ = call(c.Server, c.Token, "POST", "/api/ext/logout", nil, nil)
 	}
-	*c = config{Server: c.Server, Email: c.Email}
+	*c = config{Server: c.Server, Email: c.Email, KDF: c.KDF}
 	if err := c.save(); err != nil {
 		return err
 	}

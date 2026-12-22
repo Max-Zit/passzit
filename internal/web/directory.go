@@ -424,7 +424,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if idt.Subject != "" {
 		subject = "oidc " + idt.Issuer + " " + idt.Subject
 	}
-	s.ssoDone(w, r, c, email, subject, claimStrings(claims[orDefault(c.GroupsClaim, "groups")]), oidcOverage(claims))
+	list, sent := claims[orDefault(c.GroupsClaim, "groups")]
+	s.ssoDone(w, r, c, email, subject, claimStrings(list), oidcOverage(claims) || !s.groupsKnown(ctx, c, sent))
 }
 
 // oidcOverage reports that the provider left the groups out because there
@@ -510,7 +511,27 @@ func (s *Server) handleSAMLACS(w http.ResponseWriter, r *http.Request) {
 	if len(groups) == 0 {
 		groups = append(attrs["groups"], attrs["Group"]...)
 	}
-	s.ssoDone(w, r, c, email, samlSubject(a), groups, len(attrs[samlOverage]) > 0)
+	s.ssoDone(w, r, c, email, samlSubject(a), groups, len(attrs[samlOverage]) > 0 || !s.groupsKnown(ctx, c, len(groups) > 0))
+}
+
+const settingGroupsSeen = "sso_groups_seen"
+
+// groupsKnown tells whether a sign-in without groups means "in no group":
+// many providers leave the list out then, but so does one that was never
+// set up to send it. Only after groups arrived once with these settings an
+// absent list counts; before that it would take everybody's vaults away.
+func (s *Server) groupsKnown(ctx context.Context, c SSOSettings, sent bool) bool {
+	id := strings.Join([]string{c.Protocol, c.Issuer, c.MetadataURL, c.ClientID, c.GroupsClaim}, "|")
+	var seen string
+	if err := s.store.GetSetting(ctx, settingGroupsSeen, &seen); err != nil {
+		return sent
+	}
+	if sent && c.SyncGroups && seen != id {
+		if err := s.store.SetSetting(ctx, settingGroupsSeen, id); err != nil {
+			s.log.Warn("groups of the identity provider", "err", err)
+		}
+	}
+	return sent || seen == id
 }
 
 // samlSubject names the provider's account: issuer and NameID. A

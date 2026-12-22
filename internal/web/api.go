@@ -377,7 +377,11 @@ type batchReq struct {
 // apiPutItems creates many items at once (import).
 func (s *Server) apiPutItems(w http.ResponseWriter, r *http.Request) {
 	const limit = 16 << 20
-	release, ok := s.bigBody(w, r, limit)
+	size := int64(limit)
+	if r.ContentLength >= 0 && r.ContentLength < size {
+		size = r.ContentLength // a small import needs no slot
+	}
+	release, ok := s.bigBody(w, r, size)
 	if !ok {
 		return
 	}

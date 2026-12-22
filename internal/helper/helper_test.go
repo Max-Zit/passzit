@@ -215,6 +215,29 @@ func TestTimeZoneAndNetwork(t *testing.T) {
 	}
 }
 
+// The server shuts down while the new version is checked: the rollback
+// still runs to its end.
+func TestUpdateRollsBackWhenInterrupted(t *testing.T) {
+	h, _ := newHelper(t)
+	src, done := releaseServer(t, "0.4.0", []byte("new package"))
+	defer done()
+	_ = os.WriteFile(filepath.Join(h.Root, "etc/passzit/server.env"), []byte("PASSZIT_DB=postgres://cz:pw@localhost/cz\nPASSZIT_UPDATE_SOURCE="+src+"\n"), 0o600)
+	ctx, stop := context.WithCancel(context.Background())
+	h.Healthy = func(ctx context.Context) error { stop(); return ctx.Err() }
+	restored, started := false, false
+	h.Restore = func(ctx context.Context, _, _ string) error { restored = ctx.Err() == nil; return ctx.Err() }
+	run := h.Run
+	h.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if restored && name == "systemctl" && args[0] == "start" {
+			started = ctx.Err() == nil
+		}
+		return run(ctx, name, args...)
+	}
+	if r := h.update(ctx, Request{Action: ActionUpdate, Version: "0.4.0"}, Result{}); r.Status != "rolled-back" || !restored || !started {
+		t.Fatalf("result %+v, restored %v, started %v", r, restored, started)
+	}
+}
+
 // After a rollback that could only put the old program back, the package
 // database still records the new version: installing it again must
 // reinstall the package, not skip it as installed (that kept the old

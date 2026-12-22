@@ -613,6 +613,15 @@ func (s *Server) apiEnrollFinish(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<10, &q) {
 		return
 	}
+	// an account that has a second factor is asked for it (apiLogin2FA),
+	// never here, and a setup has the same limits
+	if u.TOTPEnabled {
+		apiError(w, http.StatusConflict, "enrolled", "Two-factor sign-in is already set up.")
+		return
+	}
+	if !s.guardOK(w, r, u.Email) {
+		return
+	}
 	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)

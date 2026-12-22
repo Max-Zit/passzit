@@ -17,7 +17,7 @@ func TestRotateNeedsEditRights(t *testing.T) {
 		t.Fatalf("ok %v skipped %v", ok, skipped)
 	}
 	// rotateOne refuses before it connects (no address: it would fail on that otherwise)
-	if err := rotateOne(&config{}, rawItem{Rights: "view"}, 24); err == nil || !strings.Contains(err.Error(), "Add and change") {
+	if err := rotateOne(&config{}, nil, rawItem{Rights: "view"}, 24); err == nil || !strings.Contains(err.Error(), "Add and change") {
 		t.Fatalf("view rights: %v", err)
 	}
 }

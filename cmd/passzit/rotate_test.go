@@ -274,7 +274,7 @@ func TestRotateKeepsPassword(t *testing.T) {
 				"connect":  map[string]any{"tool": "ssh", "host": host, "port": port},
 				"rotation": map[string]any{"method": "linux", "days": 30.0},
 			}}
-			err := rotateOne(&config{Server: srv.URL, Token: "t"}, it, 24)
+			err := rotateOne(&config{Server: srv.URL, Token: "t"}, nil, it, 24)
 			if (err == nil) != c.ok || len(saved) != c.saves {
 				t.Fatalf("err %v, %d saves", err, len(saved))
 			}

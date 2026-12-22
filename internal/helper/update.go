@@ -117,6 +117,10 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	// Roll back: the previous package (when it was installed by the helper
 	// and is kept), the previous program and the database as it was.
 	h.logf("update failed (%v); rolling back to %s", ierr, installed)
+	// also when the update was interrupted (the server shuts down): half a
+	// rollback would leave the old program with the new database
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTime)
+	defer cancel()
 	_, _ = h.Run(ctx, "systemctl", "stop", "passzit-server")
 	rb := []string{}
 	if prev := packageFile(pkgDir, installed, format); fileExists(prev) {
@@ -141,6 +145,10 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	}
 	return res
 }
+
+// rollbackTime is how long a rollback may take (TimeoutStopSec of
+// passzit-helper.service is a little longer).
+const rollbackTime = 15 * time.Minute
 
 func (h *Helper) installedVersion(ctx context.Context) string {
 	out, err := h.Run(ctx, h.path(h.Binary), "-version")

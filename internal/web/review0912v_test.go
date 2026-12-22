@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -273,12 +274,27 @@ func TestRotationBodyLimits(t *testing.T) {
 	for range bigBodySlots {
 		bigBodies <- struct{}{}
 	}
-	code, body := admin.do("POST", "/api/items", batchReq{}, nil)
+	large := []byte(`{"items":[]` + strings.Repeat(" ", bigBodySize) + `}`)
+	code, body := admin.raw("POST", "/api/items", large)
+	small, _ := admin.do("POST", "/api/items", batchReq{}, nil)
 	for range bigBodySlots {
 		<-bigBodies
 	}
-	if code != http.StatusServiceUnavailable || !strings.Contains(body, "busy") {
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(body), "busy") {
 		t.Fatalf("large body without a slot: %d %s", code, body)
+	}
+	if small != http.StatusBadRequest {
+		t.Fatalf("a small import needs no slot: %d", small)
+	}
+	if len(userSlots.n) != 0 {
+		t.Fatalf("slots of users left: %v", userSlots.n)
+	}
+	// one person's slots are half of them
+	userSlots.n[strconv.Itoa(bigBodySlots)+"|"+strconv.FormatInt(adminID, 10)] = bigBodySlots / 2
+	code, _ = admin.raw("POST", "/api/items", large)
+	delete(userSlots.n, strconv.Itoa(bigBodySlots)+"|"+strconv.FormatInt(adminID, 10))
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("more than one person's share: %d", code)
 	}
 	// a free slot: the (empty, so refused) batch is read
 	if code, _ := admin.do("POST", "/api/items", batchReq{}, nil); code != http.StatusBadRequest {

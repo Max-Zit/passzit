@@ -19,10 +19,17 @@ var hashGates = struct {
 // hashGate admits a request that makes the server compute a password hash;
 // release must be called when ok. It answers 503 otherwise.
 func (s *Server) hashGate(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
-	k := guardKey(clientIP(r))
+	return s.hashGateFor(w, r, guardKey(clientIP(r)), hashesPerAddress)
+}
+
+// hashesPerUser is hashesPerAddress for the hashes a signed-in user asks
+// for (the password of a secret link).
+const hashesPerUser = 2
+
+func (s *Server) hashGateFor(w http.ResponseWriter, r *http.Request, k string, limit int) (release func(), ok bool) {
 	hashGates.mu.Lock()
 	defer hashGates.mu.Unlock()
-	if hashGates.n[k] >= hashesPerAddress {
+	if hashGates.n[k] >= limit {
 		s.busy(w, r)
 		return nil, false
 	}
