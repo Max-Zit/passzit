@@ -88,6 +88,7 @@ func TestJavaScriptCrypto(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(sub))))
 	mux.Handle("/ext/", http.StripPrefix("/ext/", http.FileServer(http.Dir(filepath.Join("..", "..", "extension", "src")))))
+	mux.Handle("/ext/test/", http.StripPrefix("/ext/test/", http.FileServer(http.Dir(filepath.Join("..", "..", "extension", "test")))))
 	mux.HandleFunc("/case.json", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(c) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

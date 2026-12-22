@@ -10,6 +10,11 @@ const server = q.get("server"), email = q.get("email"), pw = q.get("pw"), site =
 const out = { steps: [] };
 const step = (name, ok, info) => { out.steps.push({ name, ok: !!ok, info: info === undefined ? "" : String(info) }); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// stuck: report how far it came before the test gives up (90 seconds)
+const stuck = setTimeout(() => {
+  step("harness", false, "stuck after: " + (out.steps.at(-1) || { name: "the start" }).name);
+  fetch(server + "/harness-result", { method: "POST", body: JSON.stringify(out) });
+}, 80 * 1000);
 
 async function openTab(url) {
   const tab = await api.tabs.create({ url, active: false });
@@ -274,9 +279,8 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("console: device with a saved login taken", (await inConsole(["ssh", "10.20.30.40"])) === "taken");
   const oq = await answerAsk("consoleOpen", true, true);
   step("console: PassZit asks before it opens the device", oq && oq.info && oq.info.host === "10.20.30.40" && oq.info.name === "Probe server" && oq.info.origin === new URL(consoleSite).origin, JSON.stringify(oq));
-  const probe = (await bg("search", { q: "Probe server" })).items[0];
   let remembered = false;
-  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40 " + probe.id); if (!remembered) await sleep(100); }
+  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40 " + probeDev.id); if (!remembered) await sleep(100); }
   step("console: the yes is remembered for this device", remembered, JSON.stringify((await settings()).openAllowed));
   await api.tabs.remove(cp.id).catch(() => {});
   await saveSettings({ openAllowed: [] });
@@ -599,5 +603,6 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
 } catch (e) {
   step("harness", false, e.stack || e.message);
 }
+clearTimeout(stuck);
 document.getElementById("log").textContent = JSON.stringify(out, null, 1);
 await fetch(server + "/harness-result", { method: "POST", body: JSON.stringify(out) });
