@@ -49,6 +49,14 @@ func TestConnectInBrowser(t *testing.T) {
 		OK         bool
 	}
 	steps, done := make(chan step, 100), make(chan bool, 10)
+	var cmu sync.RWMutex
+	clock := func() time.Time {
+		cmu.RLock()
+		defer cmu.RUnlock()
+		return e.clock
+	}
+	e.srv.SetClock(clock)
+	e.st.SetClock(clock)
 	h := e.srv.Handler()
 	var pz, fz *httptest.Server
 	f := e.fullzit()
@@ -73,16 +81,26 @@ func TestConnectInBrowser(t *testing.T) {
 		http.ServeFile(w, r, filepath.Join("testdata", "connectui.js"))
 	})
 	mux.HandleFunc("/drive.json", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"email": admin.email, "pw": admin.pw, "fullzit": strings.TrimPrefix(f.origin, "https://"), "fingerprint": vaultcrypto.Fingerprint(f.pub)})
 	})
-	mux.HandleFunc("/drive/code", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, admin.code()) })
+	mux.HandleFunc("/drive/code", func(w http.ResponseWriter, _ *http.Request) {
+		cmu.Lock() // a code moves the test's clock on
+		defer cmu.Unlock()
+		_, _ = io.WriteString(w, admin.code())
+	})
 	mux.HandleFunc("/drive/step", func(_ http.ResponseWriter, r *http.Request) {
 		var s step
 		_ = json.NewDecoder(r.Body).Decode(&s)
 		steps <- s
 	})
 	mux.HandleFunc("/drive/done", func(http.ResponseWriter, *http.Request) { done <- true })
-	mux.HandleFunc("/drive/again", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, f.origin+"/", http.StatusSeeOther) })
+	mux.HandleFunc("/drive/again", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		http.Redirect(w, r, f.origin+"/", http.StatusSeeOther)
+	})
 	// what FullZit reads: the key version and the password
 	mux.HandleFunc("/drive/read", func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
@@ -151,12 +169,15 @@ func TestConnectInBrowser(t *testing.T) {
 	defer fz.Close()
 	u, _ := url.Parse(fz.URL)
 	_, port, _ := net.SplitHostPort(u.Host)
-	f.origin = "https://localhost:" + port // another site than 127.0.0.1
+	origin := "https://localhost:" + port // another site than 127.0.0.1
+	mu.Lock()
+	f.origin = origin
+	mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, br, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--ignore-certificate-errors",
-		"--window-size=1280,900", "--lang=en", "--user-data-dir="+browserProfile(t), f.origin+"/") // #nosec G204 -- the test's own browser and server
+		"--window-size=1280,900", "--lang=en", "--user-data-dir="+browserProfile(t), origin+"/") // #nosec G204 -- the test's own browser and server
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("browser: %v", err)
 	}
