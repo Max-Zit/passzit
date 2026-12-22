@@ -522,3 +522,8 @@ dialog.docdlg { width: min(980px, calc(100vw - 32px)); }
 /* the consent page of a FullZit connection */
 .connect { max-width: 720px; }
 .connect-host { font-size: 22px; overflow-wrap: anywhere; margin: 4px 0 12px; }
+.connection { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 14px 16px; margin-top: 14px; }
+.connection .facts { margin: 12px 0; }
+.connection-host { font-size: 17px; overflow-wrap: anywhere; }
+/* a fingerprint is compared by eye: it breaks only between its groups */
+code.fp { overflow-wrap: normal; word-break: normal; }

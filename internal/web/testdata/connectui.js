@@ -88,7 +88,7 @@ try {
     location.href = "/settings/fullzit";
   } else if (location.pathname === "/settings/fullzit" && !at("ended")) {
     mark("ended");
-    await report("the settings list the connection", document.querySelector("main table").innerText.includes(cfg.fullzit));
+    await report("the settings list the connection", document.querySelector("main .connection").innerText.includes(cfg.fullzit));
     let asked = "";
     window.confirm = (q) => { asked = q; return true; }; // nobody can press OK in a headless browser
     (await button("End")).click();

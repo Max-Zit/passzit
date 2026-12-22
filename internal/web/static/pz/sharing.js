@@ -161,7 +161,7 @@ export async function openShareService(id) {
       }
       body.replaceChildren(
         el("p", null, t("Choose the vaults %s may read:", s.name)), list,
-        el("p", { class: "small muted" }, t("Fingerprint of the public key") + ": ", el("code", { class: "wrap", text: await pz.fingerprint(pz.unb64u(s.public_key)) })),
+        el("p", { class: "small muted" }, t("Fingerprint of the public key") + ": ", el("code", { class: "fp", text: await pz.fingerprint(pz.unb64u(s.public_key)) })),
         el("p", { class: "small muted", text: SERVICE_NOTE() }));
     } catch (e) { body.replaceChildren(el("div", { class: "flash err" }, icon("alert"), el("span", { text: e.message }))); }
   };

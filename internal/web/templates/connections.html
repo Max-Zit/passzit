@@ -7,20 +7,22 @@
 <section class="panel">
   <h2>{{template "icon" "network"}}{{.T "FullZit connections"}}</h2>
   <p class="muted">{{.T "FullZit is a central console for all Zit products. Press Connect in FullZit; this PassZit then asks an administrator, and the two servers exchange the tokens by themselves. There is nothing to copy."}} <a href="/docs/admin-api#connect">{{.T "User guide"}}</a></p>
-  {{if .Data.List}}
-  <div class="table-wrap"><table>
-    <thead><tr><th>{{.T "Address"}}</th><th>{{.T "Rights"}}</th><th class="hide-sm">{{.T "Allowed by"}}</th><th class="hide-sm">{{.T "Since"}}</th><th>{{.T "Valid until"}}</th><th class="hide-sm">{{.T "Last used"}}</th><th>{{.T "State"}}</th><th></th></tr></thead>
-    <tbody>{{range .Data.List}}<tr>
-      <td><b>{{.Host}}</b>{{with .Token}}<br><small class="muted">{{$.T "used from"}} <code>{{range $i, $a := .AllowedIPs}}{{if $i}}, {{end}}{{$a}}{{end}}</code></small>{{end}}</td>
-      <td>{{$.T "Counts and states"}}{{if .Service}}<br>{{$.T "%d vault(s), read only" .Vaults}}<br><small class="muted mono wrap" title="{{$.T "Fingerprint of the public key"}}">{{$.Data.Fingerprint .PublicKey}}</small>{{end}}</td>
-      <td class="hide-sm muted">{{.ApprovedBy}}</td>
-      <td class="hide-sm muted">{{$.Time .CreatedAt}}</td>
-      <td>{{with .Token}}{{$.Time .ExpiresAt}}{{else}}—{{end}}</td>
-      <td class="hide-sm muted">{{with .LastUsed}}{{$.Time .}}{{else}}{{$.T "never"}}{{end}}</td>
-      <td>{{if .Valid $.Data.Now}}<span class="badge ok"><i></i>{{$.T "Active"}}</span>{{else}}<span class="badge warn" title="{{$.T "The tokens do not work any more. Press Connect in FullZit again; shared vaults stay."}}"><i></i>{{$.T "Connect again"}}</span>{{end}}</td>
-      <td class="actions"><form method="post" action="/settings/fullzit/{{.ID}}/end" class="inline" data-confirm="{{$.T "End this connection? FullZit loses all access at once, and the vaults it has need a new key."}}"><button class="ghost sm danger">{{$.T "End"}}</button></form></td>
-    </tr>{{end}}</tbody>
-  </table></div>
+  {{if .Data.List}}{{range .Data.List}}
+  <div class="connection">
+    <div class="row"><b class="connection-host">{{.Host}}</b>
+      {{if .Valid $.Data.Now}}<span class="badge ok"><i></i>{{$.T "Active"}}</span>{{else}}<span class="badge warn"><i></i>{{$.T "Connect again"}}</span>{{end}}</div>
+    {{if not (.Valid $.Data.Now)}}<p class="small muted">{{$.T "The tokens do not work any more. Press Connect in FullZit again; shared vaults stay."}}</p>{{end}}
+    <dl class="facts">
+      <div><dt>{{$.T "Rights"}}</dt><dd>{{$.T "Counts and states"}}{{if .Service}} · {{$.T "%d vault(s), read only" .Vaults}}{{end}}</dd></div>
+      {{if .Service}}<div><dt>{{$.T "Fingerprint of the public key"}}</dt><dd><code class="fp">{{$.Data.Fingerprint .PublicKey}}</code></dd></div>{{end}}
+      {{with .Token}}<div><dt>{{$.T "Used from"}}</dt><dd><code>{{range $i, $a := .AllowedIPs}}{{if $i}}, {{end}}{{$a}}{{end}}</code></dd></div>{{end}}
+      <div><dt>{{$.T "Allowed by"}}</dt><dd>{{.ApprovedBy}}</dd></div>
+      <div><dt>{{$.T "Since"}}</dt><dd>{{$.Time .CreatedAt}}</dd></div>
+      <div><dt>{{$.T "Valid until"}}</dt><dd>{{with .Token}}{{$.Time .ExpiresAt}}{{else}}—{{end}}</dd></div>
+      <div><dt>{{$.T "Last used"}}</dt><dd>{{with .LastUsed}}{{$.Time .}}{{else}}{{$.T "never"}}{{end}}</dd></div>
+    </dl>
+    <form method="post" action="/settings/fullzit/{{.ID}}/end" data-confirm="{{$.T "End this connection? FullZit loses all access at once, and the vaults it has need a new key."}}"><button class="ghost sm danger">{{$.T "End"}}</button></form>
+  </div>{{end}}
   {{else}}<p class="muted">{{.T "No FullZit is connected."}}</p>{{end}}
 </section>
 </div>

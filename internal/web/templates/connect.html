@@ -20,7 +20,7 @@
       <label class="check"><input type="checkbox" checked disabled>{{.T "Read counts and states: the version, how many users, backups and updates. No names, no items."}}</label>
       {{if $d.AskVaults}}
       <label class="check"><input type="checkbox" name="vaults" value="1" {{if $d.WantVaults}}checked{{end}}>{{.T "May be given vaults (read only)"}}</label>
-      <small class="muted">{{.T "Alone this gives access to nothing. Afterwards the manager of a shared vault can share it with FullZit, whose AI then reads every login in it. Fingerprint of its key:"}} <code class="wrap">{{$d.Fingerprint}}</code></small>
+      <small class="muted">{{.T "Alone this gives access to nothing. Afterwards the manager of a shared vault can share it with FullZit, whose AI then reads every login in it. Fingerprint of its key:"}} <code class="fp">{{$d.Fingerprint}}</code></small>
       {{if $d.HadService}}
       {{if $d.NewKey}}<div class="flash warn">{{template "icon" "alert"}}<span>{{.T "It has this right now, but comes with another key: it loses the vaults it has (%d). They need a new key and must be shared again." $d.Vaults}}</span></div>
       {{else}}<div class="flash warn">{{template "icon" "alert"}}<span>{{.T "It has this right now, with %d vault(s). Without the check mark it loses them." $d.Vaults}}</span></div>{{end}}
