@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,7 @@ func TestConnectInBrowser(t *testing.T) {
 	h := e.srv.Handler()
 	var pz, fz *httptest.Server
 	f := e.fullzit()
+	var mu sync.Mutex // guards f and got: the two servers are different goroutines
 	var got connectTokenResp
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +85,8 @@ func TestConnectInBrowser(t *testing.T) {
 	mux.HandleFunc("/drive/again", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, f.origin+"/", http.StatusSeeOther) })
 	// what FullZit reads: the key version and the password
 	mux.HandleFunc("/drive/read", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		var vs struct{ Vaults []store.ServiceVault }
 		_, b := e.jsonReq("GET", "/api/v1/service/vaults", got.Service.Token, "", nil)
 		_ = json.Unmarshal([]byte(b), &vs)
@@ -110,15 +114,23 @@ func TestConnectInBrowser(t *testing.T) {
 	pz = httptest.NewTLSServer(mux)
 	defer pz.Close()
 	// FullZit: a page that links to PassZit, and the callback
+	// (a browser may load a page twice: every attempt keeps its verifier)
+	verifiers := map[string]string{}
 	fz = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		w.Header().Set("Content-Type", "text/html")
 		go_ := func(u string) {
 			fmt.Fprintf(w, `<!doctype html><a id="a" href="%s">go</a><script>a.click()</script>`, u)
 		}
 		switch {
 		case r.URL.Path == "/":
-			go_(pz.URL + "/connect?" + strings.ReplaceAll(f.query().Encode(), "&", "&amp;"))
-		case r.URL.Path == "/connect/callback" && r.FormValue("state") == f.state && r.FormValue("code") != "":
+			q := f.query().Encode()
+			verifiers[f.state] = f.verifier
+			go_(pz.URL + "/connect?" + strings.ReplaceAll(q, "&", "&amp;"))
+		case r.URL.Path == "/connect/callback" && verifiers[r.FormValue("state")] != "" && r.FormValue("code") != "":
+			f.verifier = verifiers[r.FormValue("state")]
+			delete(verifiers, r.FormValue("state"))
 			if r.Referer() != "" {
 				steps <- step{Name: "no referrer to FullZit", Info: r.Referer()}
 			}
