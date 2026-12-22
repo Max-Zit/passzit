@@ -22,6 +22,12 @@ We confirm reports within a few working days, fix confirmed problems in a new re
 
 The admin API (`/api/v1/`, for central consoles such as FullZit) reads counts and states only: the version, user and invitation counts, updates, the console backup and the certificate. It has no route to vault data and the server holds no key that could decrypt it. Its tokens (`pza_…`) are made by an administrator with a fresh authenticator code, stored only as a hash, expire, are bound to allowed addresses and end with their administrator's rights; every other route refuses them, and `/api/v1/` refuses sessions and extension device tokens. A test walks every route to keep it so.
 
+### FullZit connections and service users
+
+FullZit can be connected with one click (OAuth 2.0 authorization code with PKCE, reduced to what is needed). An address PassZit does not know is typed by the administrator, never approved by a click, because anybody can send a link with an address of their own. Allow needs a fresh authenticator code; the request on the page is sealed with the server's key; the code is single use, valid for two minutes, stored as a hash and bound to the address, the PKCE challenge, the approver and FullZit's public key. Nothing changes before the exchange.
+
+A connection may include a **service user**: a key pair whose private key only FullZit has. It lives in tables of its own and is no user, so it cannot sign in, hold a role, join a group or own a vault. It reads only the shared vaults a manager sealed to its key in the browser, after comparing the fingerprint; the server still has no key that opens anything. Every read is logged with the purpose FullZit gave. What this cannot prevent: whoever controls that FullZit can read every login in the vaults it was given. Its access ends with the connection, and those vaults are then marked for a new key.
+
 ## How PassZit is tested
 
 PassZit is end-to-end encrypted: the server only stores sealed data. The tests check the server, the web vault, the browser extensions and the command line separately, because a mistake in any of them could expose a vault.

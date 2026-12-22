@@ -115,6 +115,19 @@ encrypted with a backup password (the vault data is ciphertext anyway).
   The extension connects with only the server address: the signed-in,
   unlocked web vault creates the device token after the user agrees and hands
   it to the extension (e-mail and master password remain as an alternative).
+- **FullZit connections** (`internal/web/connect.go`, `internal/store/connect.go`):
+  CONNECT v1, an OAuth 2.0 authorization code with PKCE reduced to what is
+  needed. `GET /connect` shows an administrator who asks; an unknown address is
+  typed, not clicked; Allow needs an authenticator code and makes a one-time
+  code (2 minutes, stored as a hash); FullZit's server exchanges it at
+  `POST /api/v1/connect/token` for a read token (an ordinary admin API token)
+  and, when allowed, the token of a service user. Page and link pages open
+  themselves once more, because the session cookie is `SameSite=Strict`.
+- **Service users** read shared vaults through `/api/v1/service/` (still
+  ciphertext). They have tables of their own instead of rows in `users`, so no
+  query about people can take one for a person. The service token works only
+  while the read token of its connection does. A manager's browser seals the
+  vault key to the service's key; a key rotation must cover it like a member.
 - **Certificates:** extensions need a certificate the browser trusts. Built-in
   ACME (Let's Encrypt, HTTP-01, or DNS-01 through Cloudflare for servers that
   are not reachable from the internet; the Cloudflare token is sealed with the
@@ -191,7 +204,9 @@ key, wrapped private key, recovery-wrapped account key, TOTP), `sessions`
 `items` (id, vault, encrypted blob, revision), `folders` (encrypted name),
 `attachments`, `tombstones`, `webauthn_credentials`, `unlock_keys`, `sends`
 (secret links), `emergency_contacts`, `item_access`, `approvals` (four-eyes),
-`access_requests`, `audit_log`, `settings`, `invites`, `login_blocks`.
+`access_requests`, `audit_log`, `settings`, `invites`, `login_blocks`,
+`admin_tokens`, `connections`, `connect_codes`, `service_users`,
+`service_members` (service user, vault, wrapped key).
 Every change bumps a revision so clients sync only what changed.
 
 ## 7. What is reused from the other products
@@ -248,7 +263,7 @@ unlocked client.
 |---|---|
 | 0.1–0.8 (development) | Server base, client crypto, web vault, extension, import/export, item types, TOTP, attachments, password health, packaging and appliance images, ACME, console backup, sharing, groups, LDAP/SSO, WebAuthn, secret links, emergency access, four-eyes, launcher |
 | 0.9.0 | First public release (November 2026) |
-| 0.9.x | WatchZit one-click opening, passkeys in the vault, quick unlock, DNS-01 certificates, e-mail notifications, `passzit` command line and `passzit rotate`, access requests, item documentation, password restore, shared unlock of web vault and extension |
+| 0.9.x | WatchZit one-click opening, passkeys in the vault, quick unlock, DNS-01 certificates, e-mail notifications, `passzit` command line and `passzit rotate`, access requests, item documentation, password restore, shared unlock of web vault and extension, admin API, FullZit connections with service users |
 | later | Safari, mobile apps, more import formats |
 
 ## 10. Tests and tools

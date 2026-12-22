@@ -1,0 +1,43 @@
+{{template "app" .}}
+{{define "content"}}
+{{$d := .Data}}
+<h1>{{.T "Connect FullZit"}}</h1>
+<section class="panel connect">
+  {{if $d.Known}}
+  <p>{{.T "This FullZit asks for access to PassZit:"}}</p>
+  <p class="connect-host"><b>{{$d.Q.Host}}</b></p>
+  {{else}}
+  <div class="flash warn">{{template "icon" "alert"}}<span>{{.T "A FullZit this PassZit does not know yet asks for access. Go on only if you just pressed Connect in your own FullZit."}}</span></div>
+  {{end}}
+  {{if $d.Q.Name}}<p class="small muted">{{.T "It calls itself: %s (anybody can write this)." $d.Q.Name}}</p>{{end}}
+  <form method="post" action="/connect" class="stack" autocomplete="off">
+    <input type="hidden" name="req" value="{{$d.Req}}">
+    {{if not $d.Known}}
+    <label>{{.T "Address of your FullZit"}}<input name="addr" value="{{$d.Addr}}" maxlength="300" required spellcheck="false" autocapitalize="off" class="mono" placeholder="fullzit.example.com"><small>{{.T "Type it as it stands in the address bar of your FullZit. The request must come from exactly that address."}}</small></label>
+    {{end}}
+    <fieldset class="box">
+      <legend>{{.T "What it may do"}}</legend>
+      <label class="check"><input type="checkbox" checked disabled>{{.T "Read counts and states: the version, how many users, backups and updates. No names, no items."}}</label>
+      {{if $d.AskVaults}}
+      <label class="check"><input type="checkbox" name="vaults" value="1" {{if $d.WantVaults}}checked{{end}}>{{.T "May be given vaults (read only)"}}</label>
+      <small class="muted">{{.T "Alone this gives access to nothing. Afterwards the manager of a shared vault can share it with FullZit, whose AI then reads every login in it. Fingerprint of its key:"}} <code class="wrap">{{$d.Fingerprint}}</code></small>
+      {{if $d.HadService}}
+      {{if $d.NewKey}}<div class="flash warn">{{template "icon" "alert"}}<span>{{.T "It has this right now, but comes with another key: it loses the vaults it has (%d). They need a new key and must be shared again." $d.Vaults}}</span></div>
+      {{else}}<div class="flash warn">{{template "icon" "alert"}}<span>{{.T "It has this right now, with %d vault(s). Without the check mark it loses them." $d.Vaults}}</span></div>{{end}}
+      {{end}}
+      {{else if $d.HadService}}
+      <div class="flash warn">{{template "icon" "alert"}}<span>{{.T "It may be given vaults now and has %d. This request does not ask for that any more: it loses them." $d.Vaults}}</span></div>
+      {{end}}
+    </fieldset>
+    {{if $d.UnknownProxy}}<div class="flash warn">{{template "icon" "alert"}}<span>{{.T "PassZit is behind a proxy it was not told about, so it cannot see FullZit's real address and cannot limit the access to it. Enter the proxy under Settings → Network and access first."}}</span></div>{{end}}
+    <p class="small muted">{{.T "Valid for %d days, and only from the address FullZit connects from. You can end it any time under Settings → FullZit connections." $d.Days}}</p>
+    {{if $d.Has2FA}}
+    <label>{{.T "Authenticator code"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" required class="mono"></label>
+    {{else}}<div class="flash err">{{template "icon" "alert"}}<span>{{.T "Set up two-factor sign-in with an authenticator app first."}}</span></div>{{end}}
+    <div class="row">
+      {{if $d.Has2FA}}<button class="primary" name="action" value="allow">{{template "icon" "check"}}{{.T "Allow"}}</button>{{end}}
+      <button class="secondary" name="action" value="cancel" formnovalidate>{{.T "Cancel"}}</button>
+    </div>
+  </form>
+</section>
+{{end}}

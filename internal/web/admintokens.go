@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/store"
 )
 
@@ -98,28 +97,8 @@ func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 		bad(uiMsg(err.Error()))
 		return
 	}
-	// Step-up: a current authenticator code, so an open browser alone is
-	// not enough. The same limits as the sign-in apply to guessing it.
-	if until := s.guard.blocked(r.Context(), clientIP(r)); !until.IsZero() || s.guard.userThrottled(u.Email) {
-		s.showAPITokens(w, r, http.StatusTooManyRequests, d, "Too many failed attempts. Try again later.")
-		return
-	}
-	if !u.TOTPEnabled {
-		bad(uiMsg("Set up two-factor sign-in with an authenticator app first."))
-		return
-	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), tf.LastStep)
-	if ok {
-		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
-	}
-	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Email, "admin API token")
-		bad(uiMsg("The code is wrong or was already used."))
+	if msg, status := s.confirmCode(r, u, r.FormValue("code"), "admin API token"); msg != "" {
+		s.showAPITokens(w, r, status, d, msg)
 		return
 	}
 	tok, t, err := s.store.CreateAdminToken(r.Context(), store.AdminToken{Name: d.Name, Scopes: []string{"read"}, AllowedIPs: addrs, CreatedBy: u.ID,

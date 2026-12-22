@@ -128,7 +128,29 @@ func (s *Store) RevokeAdminToken(ctx context.Context, id int64) (*AdminToken, er
 // reset, a new master password or a recovery the account may have been
 // in other hands, and a token made then must not keep working.
 func (s *Store) RevokeAdminTokensOf(ctx context.Context, userID int64) (int64, error) {
-	tag, err := s.db.Exec(ctx, `UPDATE admin_tokens SET revoked_at=$2 WHERE created_by=$1 AND revoked_at IS NULL`, userID, s.now())
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockConnections(ctx, tx); err != nil {
+		return 0, err
+	}
+	n, err := endTokensOf(ctx, tx, userID, s.now())
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit(ctx)
+}
+
+// endTokensOf revokes the tokens a user made and forgets the open codes
+// for a FullZit connection the user allowed (under lockConnections, so an
+// exchange comes before or after).
+func endTokensOf(ctx context.Context, tx pgx.Tx, userID int64, now time.Time) (int64, error) {
+	if _, err := tx.Exec(ctx, `DELETE FROM connect_codes WHERE approver=$1`, userID); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE admin_tokens SET revoked_at=$2 WHERE created_by=$1 AND revoked_at IS NULL`, userID, now)
 	return tag.RowsAffected(), err
 }
 
@@ -136,8 +158,18 @@ func (s *Store) RevokeAdminTokensOf(ctx context.Context, userID int64) (int64, e
 // returns its prefix.
 func (s *Store) DeleteAdminToken(ctx context.Context, id int64) (string, error) {
 	var prefix string
-	err := s.db.QueryRow(ctx, `DELETE FROM admin_tokens WHERE id=$1 AND (revoked_at IS NOT NULL OR expires_at <= $2) RETURNING prefix`, id, s.now()).Scan(&prefix)
-	return prefix, notFound(err)
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockConnections(ctx, tx); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRow(ctx, `DELETE FROM admin_tokens WHERE id=$1 AND (revoked_at IS NOT NULL OR expires_at <= $2) RETURNING prefix`, id, s.now()).Scan(&prefix); err != nil {
+		return "", notFound(err)
+	}
+	return prefix, tx.Commit(ctx)
 }
 
 // TouchAdminToken records the last use (at most once a minute).

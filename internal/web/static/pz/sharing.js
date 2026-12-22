@@ -92,6 +92,122 @@ export async function grantMember(vaultID, user, rights, expiresAt) {
   return true;
 }
 
+// ---- FullZit: a service user may read a vault
+
+// serviceKey is the entry of a service in the list of confirmed keys (user
+// ids are numbers, so the two never meet).
+const serviceKey = (id) => "service:" + id;
+
+// confirmService asks the manager to compare the fingerprint of a service
+// with the one FullZit shows; true when it was confirmed before.
+async function confirmService(s, force) {
+  const k = await keyCheck(serviceKey(s.id), s.public_key, s.name);
+  if (k.status === "same" && !force) return k;
+  const q = k.status === "changed"
+    ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Compare it with the one FullZit shows for this PassZit. Is it the same?", s.name, k.fp)
+    : t("Fingerprint of %s: %s. Compare it with the one FullZit shows for this PassZit. Is it the same?", s.name, k.fp);
+  return (await confirmBox(q, t("It is the same"), k.status === "changed")) ? k : null;
+}
+
+async function giveVault(vaultID, s, expiresAt) {
+  const v = C.S.vaults.get(vaultID);
+  if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
+  if (v.needsRotation) throw new Error(t("Replace the key of this vault first."));
+  await api("PUT", "/api/vaults/" + vaultID + "/services", { service_id: s.id, public_key: s.public_key, wrapped_key: await sealFor(s.public_key, v.key, vaultID), key_version: v.keyVersion, expires_at: expiresAt || null });
+}
+
+async function takeVault(vaultID, s) {
+  await api("DELETE", "/api/vaults/" + vaultID + "/services/" + s.id);
+  await C.sync(0);
+  await rotate(vaultID);
+}
+
+const SERVICE_NOTE = () => t("Whoever controls that FullZit can read every login in the vaults it has, also without asking. Give it only a vault of its own, with accounts made for it that have few rights, never the main administrator logins.");
+
+// openShareService is the page FullZit links to after it was connected
+// (/vault?share=…): the manager picks the vaults it may read.
+export async function openShareService(id) {
+  const body = el("div", { class: "stack" }, el("p", { class: "busy" }, el("span", { class: "spinner" })));
+  const d = C.dialog(t("Share vaults with FullZit"), body);
+  const refresh = async () => {
+    try {
+      const s = (await api("GET", "/api/services")).find((x) => String(x.id) === String(id));
+      const mine = [...C.S.vaults].filter(([, v]) => v.kind === "shared" && v.rights === "manage" && v.key).map(([vid]) => ({ id: vid }));
+      if (!mine.length) { body.replaceChildren(el("p", { text: t("You manage no shared vault. Make one for FullZit, or ask the manager of a vault to open this page.") })); return; }
+      if (!s) { body.replaceChildren(el("p", { text: t("This FullZit connection has ended. Connect again in FullZit.") })); return; }
+      const has = new Map(await Promise.all(mine.map(async (v) => [v.id, (await api("GET", "/api/vaults/" + v.id + "/members")).services.some((x) => x.id === s.id)])));
+      const list = el("div", { class: "stack" });
+      for (const v of mine) {
+        const c = el("input", { type: "checkbox" });
+        c.checked = has.get(v.id);
+        c.addEventListener("change", async () => {
+          const on = c.checked;
+          c.disabled = true;
+          try {
+            if (on) {
+              const k = await confirmService(s);
+              if (!k) { c.checked = false; return; }
+              await giveVault(v.id, s, null);
+              await remember(serviceKey(s.id), s.name, k.fp);
+              toast(t("%s may read %s now.", s.name, vaultLabel(v.id)));
+            } else {
+              if (!(await confirmBox(t("Take the vault %s away from %s? The vault then gets a new key.", vaultLabel(v.id), s.name), t("Remove"), true))) { c.checked = true; return; }
+              await takeVault(v.id, s);
+              toast(t("Removed; the vault has a new key."));
+            }
+          } catch (e) { toast(e.message, true); await refresh(); } finally { c.disabled = false; }
+        });
+        list.append(el("label", { class: "check" }, c, vaultLabel(v.id)));
+      }
+      body.replaceChildren(
+        el("p", null, t("Choose the vaults %s may read:", s.name)), list,
+        el("p", { class: "small muted" }, t("Fingerprint of the public key") + ": ", el("code", { class: "wrap", text: await pz.fingerprint(pz.unb64u(s.public_key)) })),
+        el("p", { class: "small muted", text: SERVICE_NOTE() }));
+    } catch (e) { body.replaceChildren(el("div", { class: "flash err" }, icon("alert"), el("span", { text: e.message }))); }
+  };
+  await refresh();
+  return d;
+}
+
+// serviceRows is the FullZit part of a vault's dialog.
+async function serviceRows(vaultID, manage, services, all, guard, refresh) {
+  if (!services.length && !(manage && all.length)) return [];
+  const rows = [];
+  for (const s of services) {
+    const until = dateInput(s.expires_at);
+    until.disabled = !manage;
+    until.addEventListener("change", guard(async () => {
+      await api("PUT", "/api/vaults/" + vaultID + "/services", { service_id: s.id, expires_at: endOfDay(until) });
+      toast(t("Saved."));
+      await refresh();
+    }));
+    rows.push(el("tr", null,
+      el("td", null, el("b", { text: s.name }), el("br"), el("small", { class: "muted mono", title: t("Fingerprint of the public key"), text: await pz.fingerprint(pz.unb64u(s.public_key)) })),
+      el("td", { text: t("Read") }),
+      el("td", { class: "hide-sm" }, until),
+      el("td", { class: "actions" }, manage ? button("", { class: "ghost sm", icon: "trash", aria: t("Remove"), title: t("Remove"), onclick: guard(async () => {
+        if (!(await confirmBox(t("Take the vault %s away from %s? The vault then gets a new key.", vaultLabel(vaultID), s.name), t("Remove"), true))) return;
+        try { await takeVault(vaultID, s); toast(t("Removed; the vault has a new key.")); } catch (e) { toast(e.message, true); }
+        C.render(); await refresh();
+      }) }) : null)));
+  }
+  const has = new Set(services.map((s) => s.id));
+  const free = all.filter((s) => !has.has(s.id));
+  return [
+    el("h3", { text: "FullZit" }),
+    rows.length ? el("div", { class: "table-wrap" }, el("table", null, el("tbody", null, ...rows))) : null,
+    el("p", { class: "small muted", text: SERVICE_NOTE() }),
+    manage && free.length ? el("div", { class: "row wrap" }, ...free.map((s) => button(t("Share with %s", s.name), { class: "secondary sm", icon: "plus", onclick: guard(async () => {
+      const k = await confirmService(s, true);
+      if (!k) return;
+      await giveVault(vaultID, s, null);
+      await remember(serviceKey(s.id), s.name, k.fp);
+      toast(t("Added."));
+      await refresh();
+    }) }))) : null,
+  ];
+}
+
 // ---- creating a vault
 
 export async function createVault() {
@@ -176,8 +292,16 @@ async function sealPending(force) {
 export async function rotate(vaultID) {
   rotatable(vaultID);
   needKnown();
-  const { members } = await api("GET", "/api/vaults/" + vaultID + "/members");
+  const { members, services } = await api("GET", "/api/vaults/" + vaultID + "/members");
   const key = pz.random(32);
+  // FullZit keys this manager never confirmed are compared first, too
+  const servicesSealed = {};
+  for (const s of services || []) {
+    const k = await confirmService(s);
+    if (!k) throw new Error(t("Stopped."));
+    servicesSealed[s.id] = await sealFor(s.public_key, key, vaultID);
+    await remember(serviceKey(s.id), s.name, k.fp);
+  }
   const sealed = {};
   const checked = [];
   for (const m of members) {
@@ -208,7 +332,7 @@ export async function rotate(vaultID) {
     for (const it of items) out.push({ id: it.id, revision: it.revision, data: await pz.sealJSON(key, it.data, pz.AAD.item(vaultID, it.id)) });
     try {
       await api("POST", "/api/vaults/" + vaultID + "/rotate", {
-        key_version: v.keyVersion, data: await pz.seal(key, pz.utf8(v.name || ""), pz.AAD.vaultName(vaultID)), members: sealed, items: out,
+        key_version: v.keyVersion, data: await pz.seal(key, pz.utf8(v.name || ""), pz.AAD.vaultName(vaultID)), members: sealed, services: servicesSealed, items: out,
       });
       break;
     } catch (e) {
@@ -250,14 +374,14 @@ export async function openVault(vaultID) {
   const body = el("div", { class: "stack" }, el("p", { class: "busy" }, el("span", { class: "spinner" })));
   const d = C.dialog(vaultLabel(vaultID), body);
   const refresh = async () => {
-    let data, dir = [], groups = [];
+    let data, dir = [], groups = [], services = [];
     try {
       data = await api("GET", "/api/vaults/" + vaultID + "/members");
-      if (manage) [dir, groups] = await Promise.all([api("GET", "/api/directory"), api("GET", "/api/groups")]);
+      if (manage) [dir, groups, services] = await Promise.all([api("GET", "/api/directory"), api("GET", "/api/groups"), api("GET", "/api/services")]);
     } catch (e) { body.replaceChildren(el("div", { class: "flash err" }, icon("alert"), el("span", { text: e.message }))); return; }
     // the vault as it is now: removing someone gave it a new key, and a
     // person added next must get that one
-    body.replaceChildren(...(await vaultBody(vaultID, C.S.vaults.get(vaultID) || v, manage, data, dir, groups, refresh, d)).filter(Boolean));
+    body.replaceChildren(...(await vaultBody(vaultID, C.S.vaults.get(vaultID) || v, manage, data, dir, groups, services, refresh, d)).filter(Boolean));
   };
   await refresh();
 }
@@ -308,7 +432,7 @@ function tempRights(m) {
   return el("small", { class: "badge", text: t("now %s until %s", rightsLabel(m.rights), new Date(m.rights_until).toLocaleString(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" })) });
 }
 
-async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
+async function vaultBody(vaultID, v, manage, data, dir, groups, services, refresh, dlg) {
   const S = C.S;
   const me = S.acct.email;
   const out = [];
@@ -426,6 +550,7 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
         await refresh();
       }) })) : null);
   }
+  out.push(...await serviceRows(vaultID, manage, data.services || [], services, guard, refresh));
   // leave or delete
   const foot = el("div", { class: "row vactions" });
   const mine = data.members.find((m) => m.email === me);

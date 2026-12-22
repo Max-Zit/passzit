@@ -1,13 +1,35 @@
 <h1>Admin API</h1>
-<p class="lead">A central console such as FullZit reads the state of this server through <code>/api/v1/</code>: the version, how many users there are and how many have no two-factor sign-in, open invitations, updates and the console backup. The admin API never sees vault data.</p>
+<p class="lead">A central console such as FullZit reads the state of this server through <code>/api/v1/</code>: the version, how many users there are and how many have no two-factor sign-in, open invitations, updates and the console backup. An admin API token never sees vault data. FullZit can also be <a href="#connect">connected with one click</a>, and can then be given shared vaults to read, still encrypted.</p>
 
 <h2 id="boundary">What it can and cannot do</h2>
 <ul>
-  <li>It <b>reads counts and states only</b>. There is no admin API route to items, vaults, folders, attachments, secret links or the audit log, and none that changes anything.</li>
+  <li>It <b>reads counts and states only</b>. An admin API token has no route to items, vaults, folders, attachments, secret links or the audit log, and none that changes anything (except ending its own FullZit connection).</li>
   <li>It <b>cannot read or decrypt the vault</b>. Vault data is encrypted in the browser and the extension; the server holds no key that opens it, and an admin API token is no sign-in: it never gets a session or a vault key.</li>
   <li>An admin API token (<code>pza_…</code>) works <b>only on <code>/api/v1/</code></b>. Every other route refuses it, and <code>/api/v1/</code> refuses session cookies and the device tokens of browser extensions (<code>pzd_…</code>).</li>
   <li>The answers contain no e-mail addresses, names or vault names.</li>
 </ul>
+
+<h2 id="connect">Connecting FullZit with one click</h2>
+<p>FullZit does not need a token made by hand: it and PassZit exchange the tokens by themselves, and there is nothing to copy.</p>
+<ol>
+  <li>In FullZit, press <b>Connect</b> on this PassZit. Your browser opens the page <b>Connect FullZit</b> here (administrators only; sign in first if you are signed out).</li>
+  <li>The first time, <b>type the address of your FullZit</b> as it stands in its address bar. Anybody can send you a link to this page with an address of their own; PassZit goes on only when what you type is the address that asks. Later it knows the address and shows it.</li>
+  <li>Choose what it may do. <b>Read counts and states</b> is always included. <b>May be given vaults (read only)</b> is off every time; see below.</li>
+  <li>Enter a current code from your authenticator app and press <b>Allow</b>. <b>Cancel</b> gives FullZit nothing.</li>
+</ol>
+<p>The tokens are valid for 365 days (90 days when you sign in through a company directory or single sign-on) and only from the address FullZit connects from. FullZit asks to renew in time: press <b>Connect</b> there again; shared vaults stay. They end early like every token below, for example when the administrator who allowed it changes the master password, and after a restore from a backup: press <b>Connect</b> again then, too.</p>
+<p><b>Settings → FullZit connections</b> shows every connection with its rights, who allowed it, until when it is valid and when it was last used. <b>End</b> takes everything away at once. A new address is reported to the administrators by e-mail (if e-mail is set up), and every step is in the audit log.</p>
+
+<h3 id="service">Giving FullZit a vault</h3>
+<p>FullZit's AI can update network devices with logins from PassZit. For that it is a <b>service user</b>: it has a key pair of its own, whose private key only FullZit has. It is no user: it cannot sign in, has no role, no group and no vault of its own, and it can never change anything.</p>
+<ol>
+  <li>Allow <b>May be given vaults (read only)</b> when you connect. Alone this opens nothing: PassZit's server has no vault keys to give.</li>
+  <li>The <b>manager of a shared vault</b> then shares it: FullZit links to the page, or open the vault, press the gear next to its name and choose <b>Share with FullZit …</b>. The first time, compare the fingerprint with the one FullZit shows for this PassZit: it is what protects you if somebody exchanged the key on the way.</li>
+  <li>The vault key is sealed to FullZit's key in your browser. FullZit sees only the vaults it was given, never personal ones.</li>
+</ol>
+<p><b>What this means:</b> whoever controls that FullZit can read every login in these vaults, also without asking and also items added later. So make a vault of its own for it (one per customer), with accounts made for it that may do only what is needed, and never put the main administrator logins there.</p>
+<p>FullZit fetches one login at a time and says what for. Every read is in the audit log, and the managers of the vault see it at the item under <b>Who used this item</b>. The purpose is FullZit's own statement: PassZit can prove which item was read and when, not what was done with it.</p>
+<p>Take a vault away in the same place, or set an end date. The vault then gets a new key, because FullZit knew the old one; change the logins as well if you no longer trust that FullZit.</p>
 
 <h2 id="tokens">Making a token</h2>
 <ol>
@@ -22,13 +44,13 @@
 <h2 id="network">Network and blocks</h2>
 <p>The console's address must be in the <b>allowed networks</b> (<a href="/docs/admin#network">Network and access</a>); other addresses are refused before TLS as for every request.</p>
 <p>A wrong, expired or revoked token counts toward the sign-in block of the address like a failed sign-in. So that a forgotten or expired token never locks the console out, add its address under <b>Trusted API clients</b> (<a href="/docs/admin#security">Sign-in and security</a>): from those addresses a wrong token gets 401 and is never counted toward the block; after 20 failed requests in a minute they get 429 until the minute is over. Sign-ins to the web interface from these addresses stay protected as usual. Only single addresses are accepted there, no networks.</p>
-<p>Each token may make 60 requests a minute; more get 429 with <code>Retry-After</code>.</p>
+<p>Each token may make 60 requests a minute (the service token of a FullZit connection 600); more get 429 with <code>Retry-After</code>.</p>
 
 <h2 id="endpoints">Endpoints</h2>
 <p>Send the token as <code>Authorization: Bearer pza_…</code>. All answers are JSON.</p>
 <p><code>GET /api/v1/zit/info</code> — what this server is:</p>
 <pre>{"product":"passzit","version":"0.9.12","api_version":1,
- "features":["zit.info","zit.summary","error.v1","trusted_api_clients"],
+ "features":["zit.info","zit.summary","error.v1","trusted_api_clients","connect.v1","service.vaults"],
  "instance_id":"6f1c…","token":{"name":"FullZit","scopes":["read"],"expires_at":"2027-03-16T10:00:00Z"}}</pre>
 <p><code>instance_id</code> is made once per installation and kept by the console backup: a server restored from a backup keeps it, a new installation gets a new one. A central console can tell from it that a server was replaced. Two servers restored from the same backup share it; a backup made before 0.9.12 has none, so the restored server makes a new one.</p>
 <p><code>GET /api/v1/zit/summary</code> — counts and states:</p>
@@ -38,6 +60,13 @@
  "backup":{"enabled":true,"status":"ok","last_run_at":"…","last_ok_at":"…"},
  "tls":{"expires_at":"…","self_signed":false}}</pre>
 <p><code>backup.status</code> is <code>ok</code>, <code>failed</code> (with <code>last_error</code>), <code>never</code> or <code>running</code>; <code>ok</code> is false when the last backup failed; <code>last_error</code> is then <code>write_failed</code> or <code>copy_failed</code> (the details are on the Console backup page). <code>without_2fa</code> counts enabled accounts that have not finished setting up two-factor sign-in.</p>
+<p>For FullZit connections:</p>
+<ul>
+  <li><code>GET /api/v1/connect</code> (no token) — <code>{"version":1}</code>: connecting with one click is offered.</li>
+  <li><code>POST /api/v1/connect/token</code> (no token) — exchanges the one-time code for the tokens; after 10 wrong codes in a minute 429. They never count toward the sign-in block.</li>
+  <li><code>DELETE /api/v1/connect</code> — FullZit ends its own connection.</li>
+  <li><code>GET /api/v1/service/vaults</code>, <code>…/vaults/{id}/items</code>, <code>…/vaults/{id}/items/{item}</code> — the vaults given to the service user, with its own token (<code>pzs_…</code>). Names, items and keys are encrypted. The two item calls need the header <code>X-Zit-Purpose</code> (percent-encoded UTF-8, up to 200 characters).</li>
+</ul>
 <p>Example:</p>
 <pre>curl -H "Authorization: Bearer pza_…" https://vault.example.com:8443/api/v1/zit/summary</pre>
 
@@ -46,8 +75,9 @@
 <pre>{"error":{"code":"expired_token","message":"The token has expired."}}</pre>
 <ul>
   <li><b>401</b> <code>unauthorized</code> (no token), <code>invalid_token</code> (unknown, revoked, its administrator is no longer one, or used from an address it does not allow — the audit log says which), <code>expired_token</code> — with <code>WWW-Authenticate: Bearer … error="invalid_token"</code> or <code>"expired_token"</code>. A central console should stop polling on the first 401.</li>
-  <li><b>403</b> <code>insufficient_scope</code> (the token's scope does not cover the endpoint; today every token has <code>read</code>) or <code>forbidden</code> (the address is outside the console's management access list).</li>
-  <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code> (only GET).</li>
+  <li><b>403</b> <code>insufficient_scope</code> (the token does not allow the endpoint) or <code>forbidden</code> (the address is outside the console's management access list).</li>
+  <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code>.</li>
+  <li><b>400</b> <code>invalid_grant</code> (a wrong, used or expired connect code) or <code>purpose_required</code>.</li>
   <li><b>429</b> <code>blocked</code> (the address is blocked after failed attempts) or <code>rate_limited</code>, with <code>Retry-After</code>.</li>
 </ul>
 <p>The vault API used by the web vault and the extension (<code>/api/…</code> outside <code>/api/v1/</code>) keeps its own format.</p>

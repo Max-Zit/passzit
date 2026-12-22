@@ -654,6 +654,9 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 	if err := lockAdmins(ctx, tx); err != nil {
 		return err
 	}
+	if err := lockConnections(ctx, tx); err != nil {
+		return err
+	}
 	if disabled {
 		// disabled users do not count as managers; the vaults they manage
 		// are locked first (vault rows before user rows, as everywhere),
@@ -692,7 +695,7 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 	if disabled || role != RoleAdmin {
 		// admin API tokens end with their administrator's rights and do
 		// not come back if the account becomes an administrator again
-		if _, err := tx.Exec(ctx, `UPDATE admin_tokens SET revoked_at=$2 WHERE created_by=$1 AND revoked_at IS NULL`, id, s.now()); err != nil {
+		if _, err := endTokensOf(ctx, tx, id, s.now()); err != nil {
 			return err
 		}
 	}
@@ -778,6 +781,9 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	}
 	defer tx.Rollback(ctx)
 	if err := lockAdmins(ctx, tx); err != nil {
+		return err
+	}
+	if err := lockConnections(ctx, tx); err != nil {
 		return err
 	}
 	// locked before the count, as in UpdateUser
@@ -922,6 +928,9 @@ func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockConnections(ctx, tx); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
 	if err != nil {
 		return err
@@ -929,10 +938,13 @@ func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	for _, q := range []string{`DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`, `UPDATE admin_tokens SET revoked_at=now() WHERE created_by=$1 AND revoked_at IS NULL`} {
+	for _, q := range []string{`DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`} {
 		if _, err := tx.Exec(ctx, q, userID); err != nil {
 			return err
 		}
+	}
+	if _, err := endTokensOf(ctx, tx, userID, s.now()); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

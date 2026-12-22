@@ -12,7 +12,7 @@ import { authFor, strength } from "./common.js";
 import { parse as totpParse, code as totpCode } from "./totp.js";
 import { readQR, authenticatorKeys } from "./qr.js";
 import { generate as sshGenerate, fingerprint as sshFingerprint } from "./sshkey.js";
-import { initSharing, loadKnown, completePending, createVault, openVault as openVaultDialog, rotateBanner, canEditVault, vaultLabel } from "./sharing.js";
+import { initSharing, loadKnown, completePending, createVault, openVault as openVaultDialog, rotateBanner, canEditVault, vaultLabel, openShareService } from "./sharing.js";
 import { initSends, openSends, itemText } from "./sends.js";
 import { initRequests, openRequests, refreshCount as refreshRequests } from "./requests.js";
 import { initDocs, docField } from "./docs.js";
@@ -330,7 +330,13 @@ async function openVault() {
   // requests waiting for this user (the badge), or the link of a notice
   await refreshRequests();
   render();
-  if (new URLSearchParams(location.search).get("requests")) openRequests("");
+  const query = new URLSearchParams(location.search);
+  if (query.get("requests")) openRequests("");
+  // FullZit links here after it was connected
+  if (/^\d{1,15}$/.test(query.get("share") || "")) {
+    history.replaceState(null, "", location.pathname);
+    await openShareService(query.get("share"));
+  }
 }
 
 // ---- "Connect with the web vault": the extension's popup opens
@@ -479,8 +485,13 @@ async function itemOp(id, op) {
   const res = await api(op === "purge" ? "DELETE" : "POST", path);
   ownRevision(res.revision);
   const it = S.items.get(id);
-  if (op === "purge") S.items.delete(id);
-  else if (it) { it.revision = res.revision; it.deleted_at = op === "trash" ? new Date().toISOString() : null; }
+  if (op === "purge") { S.items.delete(id); return; }
+  if (it) it.deleted_at = op === "trash" ? new Date().toISOString() : null;
+  // The server moves the item whatever its content is by now. Only when
+  // nothing lies in between is the content here the current one; otherwise
+  // it is fetched, and until then the old revision stays, so a save is
+  // refused instead of overwriting another device's change.
+  if (S.revision >= res.revision) { if (it) it.revision = res.revision; } else await sync(S.revision).catch(() => {});
 }
 
 // ---- folders inside a vault: items of type "folder" ({ name, parent }),
@@ -1877,10 +1888,10 @@ function accessLog(it) {
     try {
       const list = await api("GET", "/api/items/" + it.id + "/access");
       const what = { show: t("showed the password"), copy: t("copied a secret"), fill: t("filled it in"), view: t("opened it"), connect: t("connected with it"),
-        changed: t("changed the password"), restored: t("restored a former password"), rotated: t("changed the password on the device") };
-      const via = { web: t("web vault"), extension: t("browser extension"), console: t("from a MaxZit console (WatchZit)"), cli: t("command line") };
+        changed: t("changed the password"), restored: t("restored a former password"), rotated: t("changed the password on the device"), read: t("read it"), listed: t("read it with the whole vault") };
+      const via = { web: t("web vault"), extension: t("browser extension"), console: t("from a MaxZit console (WatchZit)"), cli: t("command line"), service: "FullZit" };
       body.replaceChildren(list.length ? el("ul", null, ...list.map((a) => el("li", null, el("b", { text: a.email }), " " + (what[a.action] || a.action) + " · ",
-        el("small", { class: "muted", text: [fmtDate(a.at), via[a.via] || "", a.device, a.ip].filter(Boolean).join(" · ") }))))
+        el("small", { class: "muted", text: [fmtDate(a.at), via[a.via] || "", a.device, a.ip].filter(Boolean).join(" · ") }), a.purpose ? el("div", { class: "small muted", text: t("Purpose, as FullZit gave it: %s", a.purpose) }) : null)))
         : el("p", { class: "muted", text: t("Nobody has used it yet.") }));
     } catch (e) { body.replaceChildren(el("p", { class: "muted", text: e.message })); }
   });

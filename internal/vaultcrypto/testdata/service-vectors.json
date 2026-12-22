@@ -1,0 +1,17 @@
+{
+  "fingerprint": "2f45 c7b0 227c 1221 8ace b07d 5435 ddf4 83e0 2b15",
+  "folder_data": "AQdLcEm6TK9VZaYLugkQfrUayRFIFmAGPOccUvRcVaP52lwa7otylTLsIaZx-chQxpgkiig290ncdUHw4GTTnA",
+  "folder_id": "1b2c3d4e-5f60-4718-a92b-3c4d5e6f7081",
+  "folder_plain": "{\"type\":\"folder\",\"name\":\"Switches\"}",
+  "item_data": "AdsNVYKzH7yjauOEAHJAKj0ljJauu1zcVwepAQKvREfirof4SATRtsb0pRxsw9CCiUN0U19Y4dyrU0IvhClbrsQmEWg4Aiwq1ubyznpOcAJ7YzmzuOTPDkVd3uxYfhcNeCpLZlr53CIKlzPfuDgtKfANJsIdfeu6UH4XZPsNxsVGLqqC9uUCRU8bu3VtTvfa0K0b-ra8tXF3J0LZWwR9iXXuYSjCA2qSR-yFpnhbi3TGvxNgIVUeRajhrzY7T5AkZX_7j2yV9BbAbQaubhDQR5ng23x_6Ld_XQIIUnkoGWsJlgg5a6aB2R0qPpqtLTp8tXOWAp1Q3s_b3WvFfslgmkEmCUDMkive27_areZNZJ7P9p92l5GU5fInUnQz0YdFzUu7WVW934CB8wUxcoTau6LVnEZr3LKHoP2KWZMXGSfQJSaLMjz3OhEmak_DAds2zoZG2wpK4TBjxRnR6Fda4g",
+  "item_id": "7a8b9c0d-1e2f-4a3b-9c4d-5e6f7a8b9c0d",
+  "item_plain": "{\"type\":\"login\",\"name\":\"Core switch\",\"login\":{\"username\":\"fullzit-upd\",\"password\":\"p\\\"ä ✓ test \",\"urls\":[\"https://192.0.2.10/\"]},\"connect\":{\"tool\":\"winbox\",\"host\":\"192.0.2.10\",\"port\":8291},\"notes\":\"\",\"fields\":[{\"name\":\"Site\",\"value\":\"HQ\",\"hidden\":false}],\"favorite\":false,\"folder\":\"1b2c3d4e-5f60-4718-a92b-3c4d5e6f7081\"}",
+  "name": "AfmysZOHl2ZDfkHnWg00VFq9h1VfgO8EyAKHh-gwTIBZusLSIlsjA9jVf2ieQQojRJigFreQ9nVu",
+  "name_plain": "Network devices – Firma Š",
+  "note": "TEST DATA ONLY: made-up keys and logins",
+  "private_key_pkcs8": "MC4CAQAwBQYDK2VuBCIEIMEGJeXx7T0-wJDgv6lFpxL4j1KzWMlQXWo0xfDgvOoH",
+  "public_key": "KGrdP4ZLOF0OrRTCgYr_h_7NQFQFxgz4Dq8zWu1yVjU",
+  "vault_id": "3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+  "vault_key": "LtHJYg2m3f3IzCfoaaO_CzxBeAyJTg91V6wHHR9yahA",
+  "wrapped_key": "jL9N3AfMF5DlFTP50UeygX3hS29jQeJIp3feWXQZoCQBFfuVIOMJ2A2fdGtJCt8IGOqnc29Bs7kvMns44gtb115eFHj-LlJuHYJGbbiuWc448JzwUyIkSB8UqXxA"
+}

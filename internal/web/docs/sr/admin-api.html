@@ -1,13 +1,35 @@
 <h1>Admin API</h1>
-<p class="lead">Centralna konzola kao što je FullZit čita stanje ovog servera preko <code>/api/v1/</code>: verziju, koliko ima korisnika i koliko njih nema prijavu u dva koraka, otvorene pozivnice, nove verzije i rezervnu kopiju konzole. Admin API nikad ne vidi podatke iz trezora.</p>
+<p class="lead">Centralna konzola kao što je FullZit čita stanje ovog servera preko <code>/api/v1/</code>: verziju, koliko ima korisnika i koliko njih nema prijavu u dva koraka, otvorene pozivnice, nove verzije i rezervnu kopiju konzole. Admin API token nikad ne vidi podatke iz trezora. FullZit može i da se <a href="#connect">poveže jednim klikom</a>, i tada može da dobije deljene trezore na čitanje, i dalje šifrovane.</p>
 
 <h2 id="boundary">Šta može, a šta ne</h2>
 <ul>
-  <li><b>Čita samo brojeve i stanja</b>. Admin API nema rutu do stavki, trezora, fascikli, priloga, tajnih linkova ni dnevnika revizije, i nijednu koja nešto menja.</li>
+  <li><b>Čita samo brojeve i stanja</b>. Admin API token nema rutu do stavki, trezora, fascikli, priloga, tajnih linkova ni dnevnika revizije, i nijednu koja nešto menja (osim prekida sopstvene FullZit veze).</li>
   <li><b>Ne može da čita ni dešifruje trezor</b>. Podaci trezora se šifruju u pregledaču i ekstenziji; server nema ključ koji ih otvara, a admin API token nije prijava: nikad ne dobija sesiju ni ključ trezora.</li>
   <li>Admin API token (<code>pza_…</code>) radi <b>samo na <code>/api/v1/</code></b>. Sve ostale rute ga odbijaju, a <code>/api/v1/</code> odbija kolačiće sesije i tokene uređaja iz ekstenzija (<code>pzd_…</code>).</li>
   <li>Odgovori ne sadrže e-mail adrese, imena ni nazive trezora.</li>
 </ul>
+
+<h2 id="connect">Povezivanje FullZit-a jednim klikom</h2>
+<p>FullZit-u ne treba ručno napravljen token: on i PassZit sami razmene tokene i ništa se ne kopira.</p>
+<ol>
+  <li>U FullZit-u pritisnite <b>Poveži</b> na ovom PassZit-u. Pregledač ovde otvara stranicu <b>Povezivanje FullZit-a</b> (samo za administratore; prvo se prijavite ako niste prijavljeni).</li>
+  <li>Prvi put <b>upišite adresu svog FullZit-a</b> onako kako stoji u njegovoj adresnoj traci. Bilo ko može da vam pošalje link do ove stranice sa svojom adresom; PassZit nastavlja samo kad je ono što upišete baš adresa koja traži pristup. Kasnije je poznaje i prikazuje.</li>
+  <li>Izaberite šta sme da radi. <b>Čitanje brojeva i stanja</b> je uvek uključeno. <b>Može da dobije trezore (samo čitanje)</b> je svaki put isključeno; vidite ispod.</li>
+  <li>Upišite trenutni kod iz aplikacije za autentifikaciju i pritisnite <b>Dozvoli</b>. Uz <b>Otkaži</b> FullZit ne dobija ništa.</li>
+</ol>
+<p>Tokeni važe 365 dana (90 dana ako se prijavljujete preko direktorijuma firme ili jedinstvene prijave) i samo sa adrese sa koje se FullZit povezuje. FullZit na vreme traži obnovu: tamo ponovo pritisnite <b>Poveži</b>; podeljeni trezori ostaju. Prestaju i ranije kao i svaki token ispod, na primer kad administrator koji je dozvolio vezu promeni master lozinku, i posle vraćanja iz rezervne kopije: i tada ponovo pritisnite <b>Poveži</b>.</p>
+<p><b>Podešavanja → FullZit veze</b> prikazuje svaku vezu sa pravima, ko ju je dozvolio, do kada važi i kada je poslednji put korišćena. <b>Prekini</b> odmah oduzima sve. Novu adresu administratorima javlja e-mail (ako je podešen), a svaki korak je u dnevniku revizije.</p>
+
+<h3 id="service">Davanje trezora FullZit-u</h3>
+<p>AI u FullZit-u može da ažurira mrežne uređaje prijavama iz PassZit-a. Za to je on <b>servisni korisnik</b>: ima svoj par ključeva, a privatni ključ ima samo FullZit. To nije običan korisnik: ne može da se prijavi, nema ulogu, grupu ni svoj trezor i nikad ne može ništa da promeni.</p>
+<ol>
+  <li>Pri povezivanju dozvolite <b>Može da dobije trezore (samo čitanje)</b>. Samo po sebi to ne otvara ništa: PassZit server nema ključeve trezora koje bi dao.</li>
+  <li>Zatim ga deli <b>upravnik deljenog trezora</b>: FullZit ima link do te stranice, ili otvorite trezor, pritisnite zupčanik pored naziva i izaberite <b>Podeli sa: FullZit …</b>. Prvi put uporedite otisak sa onim koji FullZit pokazuje za ovaj PassZit: to vas štiti ako je neko usput zamenio ključ.</li>
+  <li>Ključ trezora se zaključava za FullZit-ov ključ u vašem pregledaču. FullZit vidi samo trezore koje je dobio, nikad lične.</li>
+</ol>
+<p><b>Šta to znači:</b> ko upravlja tim FullZit-om može da pročita svaku prijavu u tim trezorima, i bez pitanja, i stavke koje se dodaju kasnije. Zato mu napravite poseban trezor (po jedan za svakog klijenta), sa nalozima napravljenim za njega koji smeju samo ono što je potrebno, i nikad tu ne stavljajte glavne administratorske prijave.</p>
+<p>FullZit uzima jednu po jednu prijavu i kaže zbog čega. Svako čitanje je u dnevniku revizije, a upravnici trezora ga vide kod stavke pod <b>Ko je koristio ovu stavku</b>. Svrha je izjava samog FullZit-a: PassZit može da dokaže koja je stavka pročitana i kada, ali ne i šta je sa njom urađeno.</p>
+<p>Trezor se oduzima na istom mestu, ili postavite datum kraja. Trezor zatim dobija nov ključ, jer je FullZit znao stari; ako tom FullZit-u više ne verujete, promenite i same prijave.</p>
 
 <h2 id="tokens">Pravljenje tokena</h2>
 <ol>
@@ -22,13 +44,13 @@
 <h2 id="network">Mreža i blokade</h2>
 <p>Adresa konzole mora biti među <b>dozvoljenim mrežama</b> (<a href="/docs/admin#network">Mreža i pristup</a>); ostale adrese se odbijaju pre TLS-a kao za svaki zahtev.</p>
 <p>Pogrešan, istekao ili opozvan token se broji u blokadu prijave adrese kao neuspela prijava. Da zaboravljen ili istekao token nikad ne zaključa konzolu, dodajte njenu adresu pod <b>Pouzdani API klijenti</b> (<a href="/docs/admin#security">Prijava i bezbednost</a>): sa tih adresa pogrešan token dobija 401 i nikad se ne broji u blokadu; posle 20 neuspelih zahteva u minuti dobijaju 429 do kraja tog minuta. Prijave u web interfejs sa tih adresa ostaju zaštićene kao i inače. Tu se prihvataju samo pojedinačne adrese, ne mreže.</p>
-<p>Svaki token sme da pošalje 60 zahteva u minuti; preko toga dobija 429 sa <code>Retry-After</code>.</p>
+<p>Svaki token sme da pošalje 60 zahteva u minuti (servisni token FullZit veze 600); preko toga dobija 429 sa <code>Retry-After</code>.</p>
 
 <h2 id="endpoints">Rute</h2>
 <p>Token se šalje kao <code>Authorization: Bearer pza_…</code>. Svi odgovori su JSON.</p>
 <p><code>GET /api/v1/zit/info</code> — šta je ovaj server:</p>
 <pre>{"product":"passzit","version":"0.9.12","api_version":1,
- "features":["zit.info","zit.summary","error.v1","trusted_api_clients"],
+ "features":["zit.info","zit.summary","error.v1","trusted_api_clients","connect.v1","service.vaults"],
  "instance_id":"6f1c…","token":{"name":"FullZit","scopes":["read"],"expires_at":"2027-03-16T10:00:00Z"}}</pre>
 <p><code>instance_id</code> se pravi jednom po instalaciji i čuva ga rezervna kopija konzole: server vraćen iz rezervne kopije ga zadržava, nova instalacija dobija novi. Po njemu centralna konzola vidi da je server zamenjen. Dva servera vraćena iz iste rezervne kopije ga dele; rezervna kopija napravljena pre 0.9.12 ga nema, pa vraćeni server pravi novi.</p>
 <p><code>GET /api/v1/zit/summary</code> — brojevi i stanja:</p>
@@ -38,6 +60,13 @@
  "backup":{"enabled":true,"status":"ok","last_run_at":"…","last_ok_at":"…"},
  "tls":{"expires_at":"…","self_signed":false}}</pre>
 <p><code>backup.status</code> je <code>ok</code>, <code>failed</code> (sa <code>last_error</code>), <code>never</code> ili <code>running</code>; <code>ok</code> je false kada poslednja rezervna kopija nije uspela; <code>last_error</code> je tada <code>write_failed</code> ili <code>copy_failed</code> (detalji su na stranici Rezervna kopija konzole). <code>without_2fa</code> broji omogućene naloge koji nisu završili podešavanje prijave u dva koraka.</p>
+<p>Za FullZit veze:</p>
+<ul>
+  <li><code>GET /api/v1/connect</code> (bez tokena) — <code>{"version":1}</code>: povezivanje jednim klikom je dostupno.</li>
+  <li><code>POST /api/v1/connect/token</code> (bez tokena) — menja jednokratni kod za tokene; posle 10 pogrešnih kodova u minuti 429. Nikad se ne broje u blokadu prijave.</li>
+  <li><code>DELETE /api/v1/connect</code> — FullZit prekida svoju vezu.</li>
+  <li><code>GET /api/v1/service/vaults</code>, <code>…/vaults/{id}/items</code>, <code>…/vaults/{id}/items/{item}</code> — trezori koje je dobio servisni korisnik, sa njegovim tokenom (<code>pzs_…</code>). Nazivi, stavke i ključevi su šifrovani. Dva poziva za stavke traže zaglavlje <code>X-Zit-Purpose</code> (UTF-8 kodiran procentima, do 200 znakova).</li>
+</ul>
 <p>Primer:</p>
 <pre>curl -H "Authorization: Bearer pza_…" https://vault.example.com:8443/api/v1/zit/summary</pre>
 
@@ -46,8 +75,9 @@
 <pre>{"error":{"code":"expired_token","message":"The token has expired."}}</pre>
 <ul>
   <li><b>401</b> <code>unauthorized</code> (nema tokena), <code>invalid_token</code> (nepoznat, opozvan, njegov administrator to više nije, ili korišćen sa adrese koju ne dozvoljava — revizioni log kaže šta je od toga), <code>expired_token</code> — uz <code>WWW-Authenticate: Bearer … error="invalid_token"</code> ili <code>"expired_token"</code>. Centralna konzola treba da prestane sa upitima posle prvog 401.</li>
-  <li><b>403</b> <code>insufficient_scope</code> (opseg tokena ne pokriva tu tačku; danas svaki token ima <code>read</code>) ili <code>forbidden</code> (adresa je van liste adresa za upravljanje konzolom).</li>
-  <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code> (samo GET).</li>
+  <li><b>403</b> <code>insufficient_scope</code> (token ne dozvoljava tu tačku) ili <code>forbidden</code> (adresa je van liste adresa za upravljanje konzolom).</li>
+  <li><b>404</b> <code>not_found</code>, <b>405</b> <code>method_not_allowed</code>.</li>
+  <li><b>400</b> <code>invalid_grant</code> (pogrešan, iskorišćen ili istekao kod za povezivanje) ili <code>purpose_required</code>.</li>
   <li><b>429</b> <code>blocked</code> (adresa je blokirana posle neuspelih pokušaja) ili <code>rate_limited</code>, uz <code>Retry-After</code>.</li>
 </ul>
 <p>API trezora koji koriste web trezor i ekstenzija (<code>/api/…</code> van <code>/api/v1/</code>) zadržava svoj format.</p>

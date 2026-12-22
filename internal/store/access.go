@@ -384,6 +384,8 @@ type AccessEntry struct {
 	Device string    `json:"device"`
 	Via    string    `json:"via"`
 	At     time.Time `json:"at"`
+	// Purpose is what a service (FullZit) says it read the item for.
+	Purpose string `json:"purpose,omitempty"`
 }
 
 // ItemActions are the uses clients report: shown, copied, filled, opened
@@ -426,7 +428,7 @@ func (s *Store) ItemAccessLog(ctx context.Context, userID int64, itemID string) 
 	if rights != "manage" {
 		return nil, ErrForbidden
 	}
-	rows, err := s.db.Query(ctx, `SELECT a.email, a.action, a.ip, a.device, a.via, a.at FROM item_access a
+	rows, err := s.db.Query(ctx, `SELECT a.email, a.action, a.ip, a.device, a.via, a.at, a.purpose FROM item_access a
 		JOIN vault_members m ON m.vault_id=a.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $3)
 			AND (CASE WHEN m.rights_until <= $3 THEN COALESCE(m.base_rights, m.rights) ELSE m.rights END)='manage'
 		WHERE a.item_id=$1 ORDER BY a.at DESC LIMIT 200`, itemID, userID, now)
@@ -435,7 +437,7 @@ func (s *Store) ItemAccessLog(ctx context.Context, userID int64, itemID string) 
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AccessEntry, error) {
 		var a AccessEntry
-		err := r.Scan(&a.Email, &a.Action, &a.IP, &a.Device, &a.Via, &a.At)
+		err := r.Scan(&a.Email, &a.Action, &a.IP, &a.Device, &a.Via, &a.At, &a.Purpose)
 		return a, err
 	})
 }

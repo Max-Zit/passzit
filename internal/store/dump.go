@@ -338,11 +338,22 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.admin_tokens') IS NOT NULL THEN UPDATE public.admin_tokens SET revoked_at = now() WHERE revoked_at IS NULL; END IF; END $$`); err != nil {
 				return fmt.Errorf("revoking admin API tokens: %w", err)
 			}
+			// (service users of a FullZit connection end with its token)
+			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.connect_codes') IS NOT NULL THEN DELETE FROM public.connect_codes; END IF; END $$`); err != nil {
+				return fmt.Errorf("removing connect codes: %w", err)
+			}
 			// nor do sessions: a device signed out after the backup must
 			// stay signed out, and one that stayed open knows newer
 			// revisions than the restored vault has
 			if _, err := tx.Exec(ctx, `DELETE FROM public.sessions`); err != nil {
 				return fmt.Errorf("ending the sessions: %w", err)
+			}
+			// nor what somebody refused or used up since: a request for
+			// emergency access that was rejected after the backup would
+			// open by itself, and a secret link opened once would open again
+			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.emergency_contacts') IS NOT NULL THEN
+				UPDATE public.emergency_contacts SET requested_at = NULL, approved_at = NULL; DELETE FROM public.sends; END IF; END $$`); err != nil {
+				return fmt.Errorf("ending emergency requests and secret links: %w", err)
 			}
 			return tx.Commit(ctx)
 		default:

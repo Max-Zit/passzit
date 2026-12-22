@@ -76,6 +76,14 @@ func uiTexts(t *testing.T) map[string]bool {
 		// requests for access (requests.go)
 		"A request for access is waiting", "%s asks for access (%s) for %d hours.", "Approve or reject it in the web vault under Tools → Access requests.",
 		"Your request for access was rejected", "%s rejected your request for access.", "Your request for access was approved", "%s approved your request for access (%s) for %d hours.", "The access ends by itself.",
+		// FullZit connections (connect.go)
+		"Connect FullZit", "FullZit connections", "This connection request is not valid. Start it again in FullZit.", "This page is too old. Start the connection again in FullZit.",
+		"This is not the address the request came from. If you did not start this in your own FullZit, somebody may be trying to trick you: press Cancel.",
+		"This FullZit is already connected under the address %s. Open FullZit under that address and press Connect there, or end that connection first under Settings → FullZit connections.",
+		"Cancelled. FullZit got no access.", "The server had a problem. Try again.", "The connection has already ended.", "The connection has ended.",
+		"Too many failed attempts. Try again later.", "The code is wrong or was already used.", "Set up two-factor sign-in with an authenticator app first.",
+		"FullZit was connected", "%s connected FullZit at %s with this PassZit.", "If this was not expected, end the connection under Settings → FullZit connections.",
+		"A FullZit connection was ended", "The one-time code of the connection with FullZit at %s was used twice, so somebody else may have it. The connection was ended; connect again in FullZit.",
 		// e-mail (notify.go: subjects and lines of mailText, settings checks)
 		"Test message", "This is a test message from PassZit. E-mail notifications work.",
 		"A change waits for a second administrator", "%s asks: %s.", "It runs only after a second administrator approves it under Approvals.",

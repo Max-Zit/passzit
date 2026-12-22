@@ -530,6 +530,9 @@ func (s *Server) Handler() http.Handler {
 	api("PUT /api/vaults/{id}/members", s.apiPutMember)
 	api("DELETE /api/vaults/{id}/members/{user}", s.apiRemoveMember)
 	api("POST /api/vaults/{id}/rotate", s.apiRotateVault)
+	api("GET /api/services", s.apiServices)
+	api("PUT /api/vaults/{id}/services", s.apiPutVaultService)
+	api("DELETE /api/vaults/{id}/services/{service}", s.apiRemoveVaultService)
 	api("PUT /api/vaults/{id}/groups", s.apiPutVaultGroup)
 	api("DELETE /api/vaults/{id}/groups/{group}", s.apiRemoveVaultGroup)
 	api("POST /api/items/{id}/move", s.apiMoveItem)
@@ -587,6 +590,12 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /settings/security", s.handleSecurity)
 	admin("POST /settings/security", s.handleSecuritySave)
 	admin("POST /settings/security/unblock", s.handleUnblock)
+	mux.HandleFunc("GET /connect", s.handleConnect) // checks the session itself
+	mux.HandleFunc("GET /connect/vaults/{id}", s.handleConnectVaults)
+	admin("POST /connect", s.handleConnectDecide)
+	admin("GET /settings/fullzit", s.handleConnections)
+	admin("POST /settings/fullzit/{id}/end", s.handleConnectionEnd)
+
 	admin("GET /settings/api", s.handleAPITokens)
 	admin("POST /settings/api", s.handleAPITokenCreate)
 	admin("POST /settings/api/{id}/revoke", s.handleAPITokenRevoke)

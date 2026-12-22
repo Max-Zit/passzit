@@ -81,13 +81,51 @@ var adminAPIRoutes = map[string]adminAPIRoute{
 // so an unknown endpoint answers 401 too until a valid token comes.
 func (s *Server) adminAPI() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tok, ok := s.adminAPIAuth(w, r)
+		read := r.Method == http.MethodGet || r.Method == http.MethodHead
+		// The two calls of a console that has no token yet (CONNECT v1).
+		switch r.URL.Path {
+		case connectAPI:
+			if read {
+				writeJSON(w, http.StatusOK, map[string]int{"version": 1})
+				return
+			}
+			if r.Method != http.MethodDelete {
+				w.Header().Set("Allow", "GET, HEAD, DELETE")
+				writeV1Error(w, http.StatusMethodNotAllowed, "method_not_allowed", "Only GET and DELETE are supported.", "")
+				return
+			}
+		case connectTokenAPI:
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				writeV1Error(w, http.StatusMethodNotAllowed, "method_not_allowed", "Only POST is supported.", "")
+				return
+			}
+			s.v1ConnectToken(w, r)
+			return
+		}
+		tok, svc, ok := s.adminAPIAuth(w, r)
 		if !ok {
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), adminTokenKey{}, tok))
 		h, known := adminAPIRoutes[r.URL.Path]
+		// Each kind of token has its own endpoints; both may ask what this
+		// server is.
+		service := strings.HasPrefix(r.URL.Path, servicePrefix)
+		if (svc != nil) != service && !(svc != nil && r.URL.Path == "/api/v1/zit/info") && (service || known || r.URL.Path == connectAPI) {
+			writeV1Error(w, http.StatusForbidden, "insufficient_scope", "The token does not allow this endpoint.", "")
+			return
+		}
 		switch {
+		case r.URL.Path == connectAPI:
+			s.v1ConnectEnd(w, r, tok)
+		case service && read:
+			s.serviceAPI(w, r, svc)
+		case service:
+			w.Header().Set("Allow", "GET, HEAD")
+			writeV1Error(w, http.StatusMethodNotAllowed, "method_not_allowed", "Only GET is supported.", "")
+		case svc != nil && known && read:
+			s.v1InfoFor(w, r, tok, svc)
 		case !known:
 			writeV1Error(w, http.StatusNotFound, "not_found", "No such endpoint.", "")
 		case r.Method != http.MethodGet && r.Method != http.MethodHead:
@@ -104,7 +142,10 @@ func (s *Server) adminAPI() http.Handler {
 // adminAPIAuth checks the bearer token. Wrong tokens count toward the
 // address block like failed sign-ins, except from trusted API clients
 // (Settings → Sign-in and security): those get 401 and a rate limit.
-func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (*store.AdminToken, bool) {
+//
+// The token of a service user comes back as svc, with the read token of
+// its connection: that one decides whether it is valid and from where.
+func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (_ *store.AdminToken, svc *store.ServiceUser, _ bool) {
 	ctx := r.Context()
 	ip := clientIP(r)
 	trusted := s.trustedAPIClient(ctx, ip)
@@ -113,7 +154,7 @@ func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (*store.Ad
 		if until := s.guard.blocked(ctx, ip); !until.IsZero() {
 			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(until.Sub(now).Seconds()))))
 			writeV1Error(w, http.StatusTooManyRequests, "blocked", "Too many failed attempts from this address.", "")
-			return nil, false
+			return nil, nil, false
 		}
 	}
 	h := r.Header.Get("Authorization")
@@ -122,16 +163,16 @@ func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (*store.Ad
 	if h == "" || !strings.EqualFold(scheme, "Bearer") || raw == "" {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="PassZit admin API"`)
 		writeV1Error(w, http.StatusUnauthorized, "unauthorized", "An admin API token is required.", "")
-		return nil, false
+		return nil, nil, false
 	}
-	fail := func(errCode, code, msg string, counted func()) (*store.AdminToken, bool) {
+	fail := func(errCode, code, msg string, counted func()) (*store.AdminToken, *store.ServiceUser, bool) {
 		if trusted {
 			// never a block; past the limit 429 until the minute ends (a
 			// valid token from the same address is not held up)
 			if ok, wait := s.apiLimits.take("fail:"+ip, now, adminAPITrustedFails); !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(wait))
 				writeV1Error(w, http.StatusTooManyRequests, "rate_limited", "Too many failed requests from this address.", "")
-				return nil, false
+				return nil, nil, false
 			}
 		} else {
 			s.guard.fail(ctx, ip, "", "admin API token")
@@ -141,16 +182,24 @@ func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (*store.Ad
 		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="PassZit admin API", error="`+errCode+`"`)
 		writeV1Error(w, http.StatusUnauthorized, code, msg, "")
-		return nil, false
+		return nil, nil, false
 	}
-	t, err := s.store.AdminTokenByToken(ctx, raw)
+	var t *store.AdminToken
+	var err error
+	if strings.HasPrefix(raw, store.ServiceTokenPrefix) {
+		if svc, err = s.store.ServiceByToken(ctx, raw); err == nil {
+			t = &svc.Token
+		}
+	} else {
+		t, err = s.store.AdminTokenByToken(ctx, raw)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return fail("invalid_token", "invalid_token", "The token is not valid.", nil)
 	}
 	if err != nil {
 		s.log.Error("admin API token check failed", "err", err)
 		writeV1Error(w, http.StatusInternalServerError, "internal", "Internal error.", "")
-		return nil, false
+		return nil, nil, false
 	}
 	switch {
 	case t.RevokedAt != nil || !t.OwnerActive:
@@ -164,15 +213,24 @@ func (s *Server) adminAPIAuth(w http.ResponseWriter, r *http.Request) (*store.Ad
 			_ = s.store.Audit(ctx, "-", ip, "admin_token.denied", "admin_token:"+t.Prefix, "admin API token "+t.Name+" used from an address it does not allow")
 		})
 	}
-	if ok, wait := s.apiLimits.take("tok:"+strconv.FormatInt(t.ID, 10), now, adminAPIPerToken); !ok {
+	key, limit := "tok:"+strconv.FormatInt(t.ID, 10), adminAPIPerToken
+	if svc != nil {
+		key, limit = "svc:"+strconv.FormatInt(svc.ID, 10), servicePerToken
+	}
+	if ok, wait := s.apiLimits.take(key, now, limit); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
 		writeV1Error(w, http.StatusTooManyRequests, "rate_limited", "Too many requests with this token; wait a moment.", "")
-		return nil, false
+		return nil, nil, false
 	}
-	if err := s.store.TouchAdminToken(ctx, t, ip); err != nil {
+	if svc != nil {
+		err = s.store.TouchService(ctx, svc, ip)
+	} else {
+		err = s.store.TouchAdminToken(ctx, t, ip)
+	}
+	if err != nil {
 		s.log.Warn("recording the admin API token use failed", "err", err)
 	}
-	return t, true
+	return t, svc, true
 }
 
 // trustedAPIClient tells whether the address is a trusted API client.
@@ -206,6 +264,8 @@ func tokenAllows(t *store.AdminToken, ip string) bool {
 // ---- endpoints
 
 type v1TokenInfo struct {
+	// Kind is "service" for the token of a service user, else absent.
+	Kind      string    `json:"kind,omitempty"`
 	Name      string    `json:"name"`
 	Scopes    []string  `json:"scopes"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -221,10 +281,17 @@ type v1InfoResp struct {
 }
 
 // adminAPIFeatures lists what this server's admin API offers.
-var adminAPIFeatures = []string{"zit.info", "zit.summary", "error.v1", "trusted_api_clients"}
+var adminAPIFeatures = []string{"zit.info", "zit.summary", "error.v1", "trusted_api_clients", "connect.v1", "service.vaults"}
 
 func (s *Server) v1Info(w http.ResponseWriter, r *http.Request) {
-	t := adminTokenFrom(r)
+	s.v1InfoFor(w, r, adminTokenFrom(r), nil)
+}
+
+func (s *Server) v1InfoFor(w http.ResponseWriter, r *http.Request, t *store.AdminToken, svc *store.ServiceUser) {
+	ti := v1TokenInfo{Name: t.Name, Scopes: t.Scopes, ExpiresAt: t.ExpiresAt.UTC()}
+	if svc != nil {
+		ti.Kind, ti.Name, ti.Scopes = "service", svc.Name, []string{"service:read"}
+	}
 	id, err := s.store.InstanceID(r.Context())
 	if err != nil {
 		s.log.Error("instance id", "err", err)
@@ -232,7 +299,7 @@ func (s *Server) v1Info(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, v1InfoResp{Product: "passzit", Version: s.Version, APIVersion: adminAPIVersion, Features: adminAPIFeatures,
-		InstanceID: id, Token: v1TokenInfo{Name: t.Name, Scopes: t.Scopes, ExpiresAt: t.ExpiresAt.UTC()}})
+		InstanceID: id, Token: ti})
 }
 
 type v1Update struct {
@@ -355,6 +422,16 @@ func (l *windowLimits) window(key string, now time.Time) rateWindow {
 
 func (l *windowLimits) wait(w rateWindow, now time.Time) int {
 	return max(1, int(w.start.Add(time.Minute).Sub(now).Seconds()+0.999))
+}
+
+// give takes back one counted request of this window.
+func (l *windowLimits) give(key string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := l.window(key, now); w.n > 0 {
+		w.n--
+		l.m[key] = w
+	}
 }
 
 // take counts one request; false (and the seconds to wait) over the limit.

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/max-zit/passzit/internal/store"
@@ -101,6 +102,8 @@ func (s *Server) apiDeleteVault(w http.ResponseWriter, r *http.Request) {
 type vaultMembersResp struct {
 	Members []store.Member     `json:"members"`
 	Groups  []store.VaultGroup `json:"groups"`
+	// Services are the FullZit consoles that may read the vault.
+	Services []store.VaultService `json:"services"`
 }
 
 func (s *Server) apiVaultMembers(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +119,12 @@ func (s *Server) apiVaultMembers(w http.ResponseWriter, r *http.Request) {
 		s.sharingErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, vaultMembersResp{Members: m, Groups: g})
+	v, err := s.store.VaultServices(r.Context(), id)
+	if err != nil {
+		s.sharingErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, vaultMembersResp{Members: m, Groups: g, Services: append([]store.VaultService{}, v...)})
 }
 
 func (s *Server) apiPutMember(w http.ResponseWriter, r *http.Request) {
@@ -210,21 +218,47 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, limit int64) (re
 	return s.bodySlot(w, r, limit, uploads)
 }
 
+// userSlots counts the slots each user holds or waits for: one person takes
+// at most half of a kind, so slow requests of one never stop the others.
+var userSlots = struct {
+	mu sync.Mutex
+	n  map[string]int
+}{n: map[string]int{}}
+
 func (s *Server) bodySlot(w http.ResponseWriter, r *http.Request, limit int64, slots chan struct{}) (release func(), ok bool) {
 	if limit < bigBodySize {
 		return func() {}, true
+	}
+	busy := func() (func(), bool) {
+		w.Header().Set("Retry-After", "30")
+		apiError(w, http.StatusServiceUnavailable, "busy", s.msg(r, "The server is busy with other large requests. Try again in a minute."))
+		return nil, false
+	}
+	key := strconv.Itoa(cap(slots)) + "|" + strconv.FormatInt(userFrom(r).ID, 10)
+	userSlots.mu.Lock()
+	if userSlots.n[key] >= cap(slots)/2 {
+		userSlots.mu.Unlock()
+		return busy()
+	}
+	userSlots.n[key]++
+	userSlots.mu.Unlock()
+	free := func() {
+		userSlots.mu.Lock()
+		defer userSlots.mu.Unlock()
+		if userSlots.n[key]--; userSlots.n[key] <= 0 {
+			delete(userSlots.n, key)
+		}
 	}
 	t := time.NewTimer(bigBodyWait)
 	defer t.Stop()
 	select {
 	case slots <- struct{}{}:
-		return func() { <-slots }, true
+		return func() { <-slots; free() }, true
 	case <-r.Context().Done():
 	case <-t.C:
 	}
-	w.Header().Set("Retry-After", "30")
-	apiError(w, http.StatusServiceUnavailable, "busy", s.msg(r, "The server is busy with other large requests. Try again in a minute."))
-	return nil, false
+	free()
+	return busy()
 }
 
 func (s *Server) apiRotateVault(w http.ResponseWriter, r *http.Request) {
@@ -255,7 +289,7 @@ func (s *Server) apiRotateVault(w http.ResponseWriter, r *http.Request) {
 		s.sharingErr(w, r, err)
 		return
 	}
-	s.audit(r, "vault.rotate", "vault:"+id, "new vault key (%d members, %d items sealed again)", len(q.Members), len(q.Items))
+	s.audit(r, "vault.rotate", "vault:"+id, "new vault key (%d members, %d services, %d items sealed again)", len(q.Members), len(q.Services), len(q.Items))
 	writeJSON(w, http.StatusOK, revResp{Revision: rev})
 }
 

@@ -518,3 +518,7 @@ dialog.docdlg { width: min(980px, calc(100vw - 32px)); }
 .docpage th { background: var(--panel-2); }
 .docpage hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
 .side-foot .src-link { color: inherit; }
+
+/* the consent page of a FullZit connection */
+.connect { max-width: 720px; }
+.connect-host { font-size: 22px; overflow-wrap: anywhere; margin: 4px 0 12px; }

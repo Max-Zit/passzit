@@ -642,7 +642,9 @@ type Rotation struct {
 	KeyVersion int              `json:"key_version"`
 	Data       string           `json:"data"`
 	Members    map[int64]string `json:"members"`
-	Items      []RotatedItem    `json:"items"`
+	// Services: the new key sealed to every service user of the vault.
+	Services map[int64]string `json:"services,omitempty"`
+	Items    []RotatedItem    `json:"items"`
 }
 
 // RotateVault applies a rotation in one transaction. It must cover all
@@ -701,6 +703,9 @@ func (s *Store) RotateVault(ctx context.Context, actor int64, vaultID string, r 
 		if _, err := tx.Exec(ctx, `UPDATE vault_members SET wrapped_key=$3, revision=pz_rev() WHERE vault_id=$1 AND user_id=$2`, vaultID, id, k); err != nil {
 			return 0, err
 		}
+	}
+	if err := s.rotateServices(ctx, tx, vaultID, r.Services); err != nil {
+		return 0, err
 	}
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM items WHERE vault_id=$1`, vaultID).Scan(&n); err != nil {
@@ -773,7 +778,7 @@ func (s *Store) RotationLimit(ctx context.Context, userID int64, vaultID string)
 	var items, members int
 	var data int64
 	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM items WHERE vault_id=$1), (SELECT COALESCE(sum(length(data)), 0) FROM items WHERE vault_id=$1),
-		(SELECT count(*) FROM vault_members WHERE vault_id=$1)`, vaultID).Scan(&items, &data, &members); err != nil {
+		(SELECT count(*) FROM vault_members WHERE vault_id=$1) + (SELECT count(*) FROM service_members WHERE vault_id=$1)`, vaultID).Scan(&items, &data, &members); err != nil {
 		return 0, err
 	}
 	return rotationLimit(items, data, members), nil
@@ -1323,6 +1328,15 @@ func (s *Store) SetKnownKeys(ctx context.Context, userID int64, data string) err
 // ExpireMemberships ends time-limited access that ran out; those vaults
 // need a new key.
 func (s *Store) ExpireMemberships(ctx context.Context) (int, error) {
+	n, err := s.expireMembers(ctx)
+	if err != nil {
+		return n, err
+	}
+	m, err := s.expireServices(ctx)
+	return n + m, err
+}
+
+func (s *Store) expireMembers(ctx context.Context) (int, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, err
