@@ -44,7 +44,7 @@ docker compose exec passzit passzit-server -setup-token</pre>
 <pre>sudo systemctl stop passzit-server
 sudo runuser -u passzit -- sh -c 'set -a; . /etc/passzit/server.env; passzit-server -data-dir /var/lib/passzit -restore /putanja/passzit-backup-….pzb -restore-passphrase-file /putanja/lozinka.txt'
 sudo systemctl start passzit-server</pre>
-<p>Vraćanje prvo pročita i proveri celu rezervnu kopiju, zatim zamenjuje bazu u jednom koraku i vraća datoteke — oštećena ili odsečena rezervna kopija, ili baza koja ne uspe, ne menja ništa. Zamenjuju se samo tabele PassZit-a; tabele drugih programa u istoj bazi ostaju. Novija verzija PassZit-a migrira vraćenu bazu pri pokretanju.</p>
+<p>Vraćanje prvo pročita i proveri celu rezervnu kopiju, zatim zamenjuje bazu u jednom koraku i vraća datoteke — oštećena ili odsečena rezervna kopija, ili baza koja ne uspe, ne menja ništa. Zamenjuju se samo tabele PassZit-a; tabele drugih programa u istoj bazi ostaju. Sve prijave se završavaju: svi se ponovo prijavljuju, i ekstenzije u pregledaču. Novija verzija PassZit-a migrira vraćenu bazu pri pokretanju.</p>
 <p>Konzola pravi samo šifrovane rezervne kopije. Nešifrovana datoteka rezervne kopije odbija se kada je data lozinka (to nije kopija na koju mislite — neko ju je možda podmetnuo na njeno mesto); onu koju ste sami napravili vraćate samo sa <code>--allow-unencrypted</code> i bez lozinke. Appliance meni vraća samo šifrovane rezervne kopije.</p>
 <p>Rezervna kopija sadrži sertifikat konzole starog servera. Kada novi server ima drugu adresu, pre pokretanja uklonite <code>/var/lib/passzit/tls/console.crt</code> i <code>console.key</code>: PassZit tada pravi sertifikat za svoje adrese.</p>
 

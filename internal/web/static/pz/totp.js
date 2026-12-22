@@ -34,7 +34,8 @@ export function parse(input) {
     cfg.digits = parseInt(q.get("digits") || "6", 10);
     cfg.period = parseInt(q.get("period") || "30", 10);
     cfg.issuer = q.get("issuer") || "";
-    cfg.label = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
+    cfg.label = u.pathname.replace(/^\/+/, "");
+    try { cfg.label = decodeURIComponent(cfg.label); } catch (e) { /* a stray "%": the name as it is */ }
     if (![6, 7, 8].includes(cfg.digits) || !(cfg.period >= 10 && cfg.period <= 300)) throw new Error("bad parameters");
   }
   cfg.key = base32(secret);

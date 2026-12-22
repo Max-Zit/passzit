@@ -294,7 +294,8 @@ async function poll() {
   if (document.hidden || !S.keys || S.editing) return;
   try {
     const { revision } = await api("GET", "/api/revision");
-    if (revision > S.revision) { await sync(S.revision); render(); }
+    // after this page's own saves nothing is new: what is shown stays as it is
+    if (revision > S.revision && await sync(S.revision)) render();
     if (await completePending(false)) { await sync(S.revision); render(); }
   } catch (e) { /* next time */ }
 }
@@ -382,6 +383,7 @@ async function connectExtension() {
 
 async function sync(since) {
   const d = await api("GET", "/api/sync" + (since ? "?since=" + since : ""));
+  const news = d.full || d.folders.length > 0 || d.removed.some((id) => S.items.has(id)) || d.items.some((it) => (S.items.get(it.id) || {}).revision !== it.revision);
   if (d.full) { S.items.clear(); S.folders.clear(); }
   // The vault list is always complete: vaults gained, lost, renamed or with a new key.
   const vaults = new Map();
@@ -419,7 +421,17 @@ async function sync(since) {
   }
   for (const it of d.items) S.items.set(it.id, await decryptItem(it));
   for (const [id, it] of S.items) if (!S.vaults.has(it.vault_id)) S.items.delete(id);
-  S.revision = Math.max(S.revision, d.revision);
+  // a full sync replaced everything: what this page knew beyond it is gone
+  S.revision = d.full ? d.revision : Math.max(S.revision, d.revision);
+  return news;
+}
+
+// ownRevision takes note of a change this page made. S.revision says "all
+// up to here is known", so it moves only when nothing lies in between: a
+// change another device saved meanwhile has a lower number, and jumping
+// over it would hide it for good. Otherwise the next poll fetches both.
+function ownRevision(rev) {
+  if (rev === S.revision + 1) S.revision = rev;
 }
 
 async function decryptItem(it) {
@@ -445,7 +457,7 @@ async function saveItem(item, data) {
   const now = new Date().toISOString();
   const saved = { id, vault_id: vaultID, revision: res.revision, created_at: item.created_at || now, updated_at: now, deleted_at: null, data };
   S.items.set(id, saved);
-  S.revision = Math.max(S.revision, res.revision);
+  ownRevision(res.revision);
   return saved;
 }
 
@@ -458,14 +470,14 @@ async function moveItem(item, toVault, data) {
   const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision, key_version: v.keyVersion });
   const saved = Object.assign({}, item, { vault_id: toVault, revision: res.revision, updated_at: new Date().toISOString(), data });
   S.items.set(item.id, saved);
-  S.revision = Math.max(S.revision, res.revision);
+  ownRevision(res.revision);
   return saved;
 }
 
 async function itemOp(id, op) {
   const path = "/api/items/" + id + (op === "purge" ? "" : "/" + op);
   const res = await api(op === "purge" ? "DELETE" : "POST", path);
-  S.revision = Math.max(S.revision, res.revision);
+  ownRevision(res.revision);
   const it = S.items.get(id);
   if (op === "purge") S.items.delete(id);
   else if (it) { it.revision = res.revision; it.deleted_at = op === "trash" ? new Date().toISOString() : null; }
@@ -594,7 +606,7 @@ async function migrateFolders() {
       }
       if (!left) {
         const res = await api("DELETE", "/api/folders/" + fid);
-        S.revision = Math.max(S.revision, res.revision);
+        ownRevision(res.revision);
         S.folders.delete(fid);
       }
     }
@@ -1690,6 +1702,7 @@ function openImport() {
         go.disabled = false;
         return; // the summary first, then a second click imports
       }
+      await sync(S.revision); // a repeated import sees what the first try saved
       const n = await runImport(parsed.items, skip.checked, into.value, (msg) => { summary.replaceChildren(el("p", { text: msg })); });
       d.close();
       toast(t("%d items imported.", n.done) + (parsed.dropped ? " " + t("Files and documentation were not imported.") : "") +
@@ -1775,10 +1788,13 @@ function openExport() {
     go.classList.add("loading");
     await nextFrame();
     try {
+      // the salt and key derivation of now: they change with the master
+      // password and with a stronger policy, also in another tab
+      const acct = await api("GET", "/api/account");
       try {
-        await api("POST", "/api/account/verify", { current_auth: await authFor(S.acct, master.value) });
+        await api("POST", "/api/account/verify", { current_auth: await authFor(acct, master.value) });
       } catch (e) {
-        throw new Error(t("The current master password is wrong."));
+        throw e.status === 403 ? new Error(t("The current master password is wrong.")) : e;
       }
       // items of vaults with "use" rights only are not for reading: not exported
       const items = [...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i) && !useOnly(i))

@@ -67,27 +67,43 @@ function finish(it) {
 
 // ---- CSV of browsers and other password managers, recognised by the headers
 
+// Per value the names in order of preference: a file with a "username" and
+// an "email" column has the user name in the first, wherever they stand.
 const HEADERS = {
-  name: ["name", "title", "account", "item name"],
+  name: ["name", "title", "item name", "account"],
   url: ["url", "login_uri", "login uri", "website", "web site", "uri", "urls", "login url", "hostname", "web address"],
-  username: ["username", "login_username", "user name", "user", "login", "email", "e-mail", "login name"],
+  username: ["username", "login_username", "user name", "login name", "user", "login", "email", "e-mail"],
   password: ["password", "login_password", "pass", "passwort"],
   notes: ["note", "notes", "extra", "comments", "comment"],
-  totp: ["totp", "login_totp", "otpauth", "otp", "one-time password"],
-  folder: ["folder", "grouping", "group", "category", "collections"],
+  totp: ["totp", "login_totp", "otpauth", "otpurl", "otp url", "otp", "otpsecret", "otp secret", "one-time password"],
+  folder: ["folder", "grouping", "group", "category", "collections", "vault"],
   favorite: ["favorite", "fav", "favourite"],
   type: ["type"],
   fields: ["fields"],
 };
 
+// Columns that say nothing about a login: dates, internal ids and flags of
+// the program that made the file.
+const NOISE = new Set(["httprealm", "formactionorigin", "guid", "timecreated", "timelastused", "timepasswordchanged", "createtime", "modifytime",
+  "created", "modified", "last modified", "created at", "updated at", "icon", "reprompt", "archived"]);
+const SECRETISH = /pass|secret|token|\bpin\b|code|cvv|cvc|key|otp/i;
+
+// columns finds the columns of each value, the preferred one first.
 function columns(header) {
   const h = header.map((x) => x.trim().toLowerCase());
   const map = {};
   for (const [k, names] of Object.entries(HEADERS)) {
-    const i = h.findIndex((x) => names.includes(x));
-    if (i >= 0) map[k] = i;
+    const list = [];
+    for (const n of names) h.forEach((x, i) => { if (x === n) list.push(i); });
+    if (list.length) map[k] = list;
   }
   return map;
+}
+
+// splitURLs: some programs put several addresses into one cell, on lines
+// or with commas. A comma in the query of an address is part of it.
+function splitURLs(v) {
+  return v.includes("?") ? v.split(/\n+|,\s*(?=[a-z][a-z0-9+.-]*:\/\/)/i) : v.split(/[\n,]+/);
 }
 
 // The columns of PassZit's own CSV export. Newer exports add
@@ -128,7 +144,19 @@ export function fromCSV(text) {
     if (own === 1) return v[0] === "'" && FORMULA.test(v.slice(1)) ? v.slice(1) : v;
     return v;
   };
-  const get = (r, k) => unescape(col[k] !== undefined ? r[col[k]] || "" : "");
+  // the first column of a value that is filled in this row
+  const at = (r, k) => (col[k] || []).find((i) => r[i]);
+  const get = (r, k) => { const i = at(r, k); return i === undefined ? "" : unescape(r[i]); };
+  // what no value took goes into fields, so nothing is lost unnoticed
+  const rest = (r, it) => {
+    const used = new Set(Object.keys(HEADERS).map((k) => at(r, k)));
+    const have = new Set([...used].map((i) => (i === undefined ? "" : r[i])));
+    rows[0].forEach((name, i) => {
+      const n = name.trim();
+      if (used.has(i) || !r[i] || have.has(r[i]) || NOISE.has(n.toLowerCase())) return;
+      it.fields.push({ name: n || "Column " + (i + 1), value: r[i], hidden: SECRETISH.test(n) });
+    });
+  };
   const jsonCol = own === 2 ? OWN_HEADER.length : -1;
   const items = [];
   for (const r of rows.slice(1)) {
@@ -144,7 +172,7 @@ export function fromCSV(text) {
     it.login.username = get(r, "username");
     it.login.password = get(r, "password");
     it.login.totp = get(r, "totp");
-    it.login.urls = lastpassNote ? [] : url.split(/[\n,]+/);
+    it.login.urls = lastpassNote ? [] : splitURLs(url);
     const exact = jsonCol >= 0 ? ownFields(unescape(r[jsonCol] || "")) : null;
     if (exact) it.fields = exact;
     else {
@@ -152,6 +180,7 @@ export function fromCSV(text) {
         const m = line.match(/^([^:]+):\s?(.*)$/);
         if (m) it.fields.push({ name: m[1], value: m[2], hidden: false });
       }
+      if (!own) rest(r, it);
     }
     items.push(finish(it));
   }
@@ -296,5 +325,7 @@ export function detect(text) {
 // dedupeKey tells items apart for "skip what is already in the vault".
 export function dedupeKey(d) {
   const l = d.login || {};
-  return [d.type, (d.name || "").toLowerCase(), (l.username || "").toLowerCase(), hostName((l.urls || [])[0] || ""), l.password || "", d.type === "note" ? d.notes : ""].join("\u0000");
+  return [d.type, (d.name || "").toLowerCase(), (l.username || "").toLowerCase(), hostName((l.urls || [])[0] || ""), l.password || "", d.type === "note" ? d.notes : "",
+    // cards, identities and keys are told apart by what they hold
+    ...[d.card, d.identity, d.ssh].map((x) => (x ? Object.keys(x).sort().map((k) => x[k] || "").join("\u0001") : ""))].join("\u0000");
 }

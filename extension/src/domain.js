@@ -80,12 +80,24 @@ const bare = (u) => !/^[a-z][a-z0-9+.-]*:\/\//i.test(String(u || "").trim());
 const local = (h) => isIP(h) || !h.includes(".");
 
 // exact tells whether an item's website is the page's own host and port:
-// the only match that is filled without asking (keyboard shortcut). An
-// address of a device saved without a port counts for all its ports.
+// the only match that is filled without asking (keyboard shortcut). An IP
+// address or intranet name over plain HTTP is never exact: in another
+// network (a hotel's Wi-Fi) the same address is somebody else's device.
 export function exact(itemURL, pageURL) {
   if (match(itemURL, pageURL) !== "host") return false;
   const a = parse(itemURL), b = parse(pageURL);
-  return a.host === b.host || (local(a.hostname) && bare(itemURL) && !a.port);
+  return a.host === b.host && !localNet(pageURL);
+}
+
+// localNet: a page over plain HTTP whose address exists only inside a
+// network. This computer itself is always the same.
+const LAN = /\.(local|lan|home|internal|intranet|corp|localdomain|home\.arpa|fritz\.box)$/;
+export function localNet(pageURL) {
+  const p = parse(pageURL);
+  if (!p || p.protocol === "https:") return false;
+  const h = p.hostname;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "[::1]" || /^127\./.test(h)) return false;
+  return local(h) || h === "fritz.box" || LAN.test(h);
 }
 
 // isIPHost tells whether a URL host name is an IP address (v4 or [v6]).

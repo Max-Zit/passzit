@@ -81,7 +81,8 @@ export function entropy(o) {
   }
   let pool = 0;
   for (const k of ["lower", "upper", "digits", "symbols"]) if (opt[k]) pool += SETS[k].length + (opt.similar ? (SIMILAR[k] || "").length : 0);
-  return Math.round(Math.max(4, Math.min(128, opt.length | 0)) * Math.log2(Math.max(pool, 2)));
+  if (!pool) pool = SETS.lower.length; // as password() does
+  return Math.round(Math.max(4, Math.min(128, opt.length | 0)) * Math.log2(pool));
 }
 
 const PREFS = "pz.generator";

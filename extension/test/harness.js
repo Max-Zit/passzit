@@ -274,8 +274,9 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("console: device with a saved login taken", (await inConsole(["ssh", "10.20.30.40"])) === "taken");
   const oq = await answerAsk("consoleOpen", true, true);
   step("console: PassZit asks before it opens the device", oq && oq.info && oq.info.host === "10.20.30.40" && oq.info.name === "Probe server" && oq.info.origin === new URL(consoleSite).origin, JSON.stringify(oq));
+  const probe = (await bg("search", { q: "Probe server" })).items[0];
   let remembered = false;
-  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40"); if (!remembered) await sleep(100); }
+  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40 " + probe.id); if (!remembered) await sleep(100); }
   step("console: the yes is remembered for this device", remembered, JSON.stringify((await settings()).openAllowed));
   await api.tabs.remove(cp.id).catch(() => {});
   await saveSettings({ openAllowed: [] });
@@ -344,6 +345,21 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
     try { await bg("pending", { index: 0, action: "save" }); } catch (e) { return e.message; }
     throw new Error("updated a login of a shared vault");
   });
+  // into a shared vault only after a yes that names it; a refused save
+  // keeps the offer (it has the only copy of the new password)
+  await attempt("a shared vault needs a yes first", async () => {
+    try { await bg("pending", { index: 0, action: "update", target: offer1.targets[0].id }); } catch (e) { return e.message; }
+    throw new Error("updated without a yes");
+  });
+  step("the vault is shown as not accepted, the offer still waits", !offer1.targets[0].accepted && (await bg("status")).pending === 1);
+  await attempt("nor does it take an authenticator key without a yes", async () => {
+    try { await bg("addTotp", { uri: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP", id: offer1.targets[0].id }); } catch (e) { return e.message; }
+    throw new Error("saved without a yes");
+  });
+  await fetch(server + "/harness-fail?on=1");
+  const failed = await bg("pending", { index: 0, action: "new" }).then(() => "saved", (e) => e.message);
+  await fetch(server + "/harness-fail?on=0");
+  step("a failed save keeps the offer", failed !== "saved" && (await bg("status")).pending === 1, failed);
   await attempt("save the offer as a new login", () => bg("pending", { index: 0, action: "new" }).then(() => "saved"));
   const teamPw = async () => (await bg("secret", { id: team.id, field: "password" })).value;
   step("the shared login keeps its password", (await teamPw()) === "Team-Bob-1");

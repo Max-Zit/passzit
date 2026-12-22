@@ -400,7 +400,8 @@ let pageHost = ""; // the host of the tab the popup shows logins for
 
 async function doFill(m) {
   // a login of another host or port of this site: the user confirms first
-  if (!m.exact && !window.confirm(t("This login was saved for %s. Fill it into %s?", m.savedHost || m.site || m.name, pageHost))) return;
+  if (!m.exact && !window.confirm(m.localNet ? t("%s is an address of a local network. In another network it can be a different device. Fill the login here?", pageHost)
+    : t("This login was saved for %s. Fill it into %s?", m.savedHost || m.site || m.name, pageHost))) return;
   try {
     const filled = await bg("fill", { id: m.id, anyHost: !m.exact });
     // The one-time code went into the page, or there is none.
@@ -430,7 +431,7 @@ async function scanPage(p) {
   const save = async (m) => {
     if (m && m.hasTotp && !window.confirm(t("%s already has an authenticator key. Replace it?", m.name || m.site))) return;
     try {
-      await bg("addTotp", { uri, id: m ? m.id : "" });
+      await withVault(m && m.vault, (accept) => bg("addTotp", { uri, id: m ? m.id : "", accept }));
       toast(t("The authenticator key was saved."));
       showMain();
     } catch (e) { showErr(err, e); }
@@ -443,7 +444,7 @@ async function scanPage(p) {
     el("p", { class: "small", text: t("Save it in a login of this site:") }),
     el("ul", { class: "list" }, ...p.matches.map((m) => el("li", { class: "row" },
       el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
-      el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: m.username || m.site })),
+      el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, m.vault].filter(Boolean).join(" · ") })),
       el("span", { class: "acts" }, el("button", { type: "button", class: "fill", onclick: () => save(m) }, t("Save")))))),
     err,
     el("div", { class: "btns" },
@@ -459,13 +460,24 @@ async function copySecret(id, field) {
   } catch (e) { toast(e.message); }
 }
 
+// withVault runs a save; the first one into a shared vault is answered with
+// 428: then the user is asked, with the vault's name, and it runs again.
+async function withVault(vault, run) {
+  try { return await run(false); } catch (e) {
+    if (e.status !== 428) throw e;
+    if (!window.confirm(t("Save this in the shared vault \"%s\"? Everyone who has access to that vault will know it. Go on only if you know this vault.", vault || "?"))) throw e;
+    return run(true);
+  }
+}
+
 // offer: a captured login to save, or a new password for a saved login.
 // The vault of each login is named; with logins in several vaults (or a
 // shared one only) the user picks which one changes.
 function offer(o) {
   const err = errBox();
   const act = async (action, target) => {
-    try { await bg("pending", { index: o.i, id: o.id, action, target: target || "" }); if (action !== "dismiss") toast(t("Saved.")); showMain(); } catch (e) { showErr(err, e); }
+    const x = target && (o.targets || []).find((y) => y.id === target);
+    try { await withVault(x && x.vault, (accept) => bg("pending", { index: o.i, id: o.id, action, target: target || "", accept })); if (action !== "dismiss") toast(t("Saved.")); showMain(); } catch (e) { showErr(err, e); }
   };
   const targets = o.targets || [];
   const dismiss = el("button", { type: "button", class: "secondary", onclick: () => act("dismiss") }, t("Not now"));

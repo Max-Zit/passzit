@@ -123,6 +123,26 @@ try {
   // an export of an older PassZit (ten columns): one apostrophe before a formula character comes off
   r = tr.detect("folder,favorite,type,name,url,username,password,totp,notes,fields\n,,login,O,,u,'-x9,,,PIN: 1\n");
   expect("older export", r.items[0].login.password === "-x9" && r.items[0].fields[0].name === "PIN" && r.items[0].fields[0].value === "1", r.items);
+  // Proton Pass: the user name wins over the e-mail address, which is kept
+  r = tr.detect("name,url,email,username,password,note,totp,createTime,modifyTime,vault\nP,\"https://p.example/a?x=1,2\",me@x.com,boss,pw,n,T,1700,1701,Work\n");
+  expect("proton csv", r.items[0].login.username === "boss" && r.items[0].login.urls.length === 1 && r.items[0].login.urls[0] === "https://p.example/a?x=1,2" && r.items[0].folder === "Work" && r.items[0].login.totp === "T" &&
+    r.items[0].fields.length === 1 && r.items[0].fields[0].name === "email" && r.items[0].fields[0].value === "me@x.com", r.items);
+  // only an e-mail address: it is the user name
+  r = tr.detect("name,url,email,username,password\nP,https://p.example,me@x.com,,pw\n");
+  expect("proton csv email", r.items[0].login.username === "me@x.com" && r.items[0].fields.length === 0, r.items);
+  // Dashlane: the authenticator key and the further user names are kept
+  r = tr.detect("username,username2,username3,title,password,note,url,category,otpSecret\nu1,u2,,D,pw,,https://d.example,Cat,JBSWY3DPEHPK3PXP\n");
+  expect("dashlane csv", r.items[0].login.totp === "JBSWY3DPEHPK3PXP" && r.items[0].login.username === "u1" && r.items[0].fields.length === 1 && r.items[0].fields[0].value === "u2" && r.items[0].folder === "Cat", r.items);
+  // Chrome, Firefox and Bitwarden: as before, nothing about dates or ids
+  r = tr.detect("name,url,username,password,note\nC,https://c.example/login,u,pw,hi\n");
+  expect("chrome csv", r.items[0].login.urls[0] === "https://c.example/login" && r.items[0].notes === "hi" && r.items[0].fields.length === 0, r.items);
+  r = tr.detect("url,username,password,httpRealm,formActionOrigin,guid,timeCreated,timeLastUsed,timePasswordChanged\nhttps://f.example,u,pw,,https://f.example,{1},1,2,3\n");
+  expect("firefox csv", r.items[0].login.password === "pw" && r.items[0].fields.length === 0, r.items);
+  r = tr.detect('folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\nF,1,login,B,,"PIN: 1",0,"https://b.example,https://b2.example",u,pw,T\n');
+  expect("bitwarden csv", r.items[0].login.urls.length === 2 && r.items[0].fields.length === 1 && r.items[0].favorite && r.items[0].login.totp === "T", r.items);
+  // a column nobody knows, with something secret in it
+  r = tr.detect("title,username,password,Card PIN\nX,u,pw,1234\n");
+  expect("unknown column", r.items[0].fields.length === 1 && r.items[0].fields[0].hidden && r.items[0].fields[0].value === "1234", r.items);
   // Bitwarden files with lists that are not lists
   r = tr.detect(JSON.stringify({ encrypted: false, folders: { a: 1 }, items: [{ type: 1, name: 5, folderId: "__proto__", login: { username: "u", uris: "https://x.com" }, fields: { name: "x" } }, null] }));
   expect("bitwarden shapes", r.items.length === 1 && r.items[0].name === "5" && r.items[0].login.urls.length === 0 && r.items[0].fields.length === 0 && r.items[0].folder === "", r.items);
@@ -133,6 +153,23 @@ try {
   try { await tr.importEncrypted(det.encrypted, "wrong-password-1"); } catch (e) { wrong = e.name; }
   expect("encrypted export", back.items[0].name === "x" && wrong === "DecryptError" && !enc.includes('"x"'), { back, wrong });
   try { tr.detect("just some text"); imp.push("garbage accepted"); } catch (e) { /* refused */ }
+  // small things of 0.9.14
+  const totp = await import("/static/pz/totp.js");
+  const gen = await import("/static/pz/generator.js");
+  const { exact } = await import("/ext/domain.js");
+  expect("otpauth label", totp.parse("otpauth://totp/50%?secret=JBSWY3DPEHPK3PXP").label === "50%");
+  expect("strength", gen.entropy({ length: 20, lower: false, upper: false, digits: false, symbols: false }) === gen.entropy({ length: 20, lower: true, upper: false, digits: false, symbols: false }));
+  const f = pz.kdfAtLeast({ alg: "argon2id", m: 19456, t: 5, p: 1 });
+  expect("kdf floor", f.m === 65536 && f.t === 5 && pz.kdfAtLeast({ alg: "pbkdf2", t: 600000 }).alg === "argon2id" && pz.kdfAtLeast(null).m === 65536 && pz.kdfAtLeast({ alg: "argon2id", m: 262144, t: 3, p: 4 }).m === 262144, f);
+  const { localNet } = await import("/ext/domain.js");
+  expect("local network", localNet("http://router.lan/") && localNet("http://fritz.box/") && localNet("http://nas.local:5000/") && !localNet("https://nas.local/") && !localNet("http://localhost:8080/") && !localNet("http://127.0.0.1/") && !localNet("http://shop.example/") &&
+    !exact("http://router.lan", "http://router.lan/") && exact("http://127.0.0.1:81", "http://127.0.0.1:81/"));
+  r = tr.detect('name,url,username,password\nM,"https://a.example,b.example",u,p\n');
+  expect("mixed addresses", r.items[0].login.urls.length === 2, r.items);
+  const card = (n) => ({ type: "card", name: "Visa", card: { number: n } });
+  expect("same name, other card", tr.dedupeKey(card("1")) !== tr.dedupeKey(card("2")) && tr.dedupeKey(card("1")) === tr.dedupeKey(card("1")));
+  expect("exact", !exact("192.168.1.1", "http://192.168.1.1/") && !exact("192.168.1.1", "http://192.168.1.1:8080/") && !exact("http://nas", "http://nas/") && exact("https://192.168.1.1", "https://192.168.1.1/") &&
+    exact("192.168.1.1", "https://192.168.1.1/") && !exact("192.168.1.1", "https://192.168.1.1:8443/") && exact("http://shop.example", "http://shop.example/") && exact("github.com", "https://github.com/login"));
   out.imports = imp;
   // mutation fuzzing of the importers (files people bring from other
   // programs): damaged input may be refused with an Error, never crash

@@ -248,21 +248,33 @@ export function printKey(key) {
   w.print();
 }
 
+let recovering = null; // { email, key, start } of a recovery whose last step failed
+
 onSubmit("f-recover", async (f) => {
   const pw = checkNewPassword(f);
   const email = f.email.value.trim();
   let rk;
   try { rk = await pz.recoveryKeys(f.recovery.value); } catch (e) { throw new Error(t("This is not a recovery key.")); }
-  const start = await api("POST", "/api/recover/start", { email, recovery_auth: pz.b64u(rk.auth), code: f.code ? f.code.value.trim() : "" });
+  // the key and the code were accepted already, only the last step failed:
+  // the same ticket finishes it (the code would not work twice)
+  const start = recovering && recovering.email === email && recovering.key === f.recovery.value ? recovering.start : await api("POST", "/api/recover/start", { email, recovery_auth: pz.b64u(rk.auth), code: f.code ? f.code.value.trim() : "" });
   let accountKey;
   try {
     accountKey = await pz.open(rk.wrap, start.recovery_wrapped_key, pz.AAD.accountKey());
   } catch (e) {
     throw new Error(t("The recovery key does not open this account."));
   }
-  const keys = await deriving(null, () => pz.rewrap(pw, accountKey, start.kdf));
+  const keys = await deriving(null, () => pz.rewrap(pw, accountKey, pz.kdfAtLeast(start.kdf)));
   pz.wipe(accountKey);
-  await api("POST", "/api/recover/finish", Object.assign({ ticket: start.ticket }, keys));
+  step("recover");
+  recovering = { email, key: f.recovery.value, start };
+  try {
+    await api("POST", "/api/recover/finish", Object.assign({ ticket: start.ticket }, keys));
+  } catch (e) {
+    if (e.status === 401) recovering = null; // the ticket ran out
+    throw e;
+  }
+  recovering = null;
   f.password.value = f.password2.value = "";
   step("recovered");
 });

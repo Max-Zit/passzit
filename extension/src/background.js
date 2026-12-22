@@ -4,7 +4,7 @@
 // fills them into the page when the user asks.
 import * as pz from "./pz/crypto.js";
 import { api, settings, saveSettings, call, loadTexts, t, sameServer, deviceName, consoleSecure, hostPattern, hostAllowed } from "./ext.js";
-import { match, exact, parse } from "./domain.js";
+import { match, exact, parse, localNet } from "./domain.js";
 import { newPasskey, sign as passkeySign, rpCheck } from "./passkeys.js";
 import { parse as totpParse, code as totpCode } from "./pz/totp.js";
 
@@ -125,7 +125,8 @@ async function sync(full) {
   }
   for (const id of d.removed) S.items.delete(id);
   for (const it of d.items) S.items.set(it.id, await decryptItem({ id: it.id, vault_id: it.vault_id, revision: it.revision, deleted_at: it.deleted_at, raw: it.data }));
-  S.revision = Math.max(S.revision, d.revision);
+  // a full sync replaced everything: what was known beyond it is gone
+  S.revision = whole ? d.revision : Math.max(S.revision, d.revision);
   recheckPending();
   await persist();
   badge().catch(() => {});
@@ -172,6 +173,8 @@ async function saveItem(item, data, again) {
   const vaultID = item.vault_id || personalVault();
   const key = S.vaultKeys.get(vaultID);
   if (!key) throw new Error(t("This vault cannot be opened."));
+  // checked here for every save, also the second try after a new key
+  if (!(await vaultAccepted(vaultID))) throw Object.assign(new Error(t("Confirm that this goes into the shared vault.")), { status: 428 });
   const id = item.id || pz.uuid();
   const raw = await pz.sealJSON(key, data, pz.AAD.item(vaultID, id));
   const body = { vault_id: vaultID, data: raw, revision: item.revision || 0 };
@@ -192,11 +195,17 @@ async function saveItem(item, data, again) {
       await sync(true);
       const cur = item.id ? S.items.get(item.id) : null;
       if (item.id && !cur) throw new Error(t("Not found."));
-      return saveItem(cur ? Object.assign({}, item, { vault_id: cur.vault_id, revision: cur.revision }) : Object.assign({}, item, { vault_id: vaultID }), data, true);
+      // the new key gave every item a new revision: only its content tells
+      // whether somebody changed it since this change was begun
+      if (cur && JSON.stringify(cur.data) !== JSON.stringify(item.data)) throw new Error(t("This item was changed in the meantime. Open it again and repeat the change."));
+      // a new item goes to the own vault as it is known after the sync
+      return saveItem(cur ? Object.assign({}, item, { vault_id: cur.vault_id, revision: cur.revision }) : item, data, true);
     }
   }
   S.items.set(id, { id, vault_id: vaultID, revision: res.revision, deleted_at: null, raw, data });
-  S.revision = Math.max(S.revision, res.revision);
+  // S.revision says "all up to here is known": it moves only when nothing
+  // lies in between, or a change of another device would never be fetched
+  if (res.revision === S.revision + 1) S.revision = res.revision;
   await persist();
 }
 
@@ -327,7 +336,7 @@ function matchesFor(url) {
     // exact: this very host and port (filled without asking); other hosts
     // of the site and other ports are listed, but filling them asks first
     // (savedHost: the address it was saved for)
-    if (best) out.push(Object.assign(summary(it, best), { exact: same, savedHost: saved }));
+    if (best) out.push(Object.assign(summary(it, best), { exact: same, savedHost: saved, localNet: best === "host" && localNet(url), vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id) }));
   }
   return out.sort((a, b) => (a.match === b.match ? 0 : a.match === "host" ? -1 : 1) || a.name.localeCompare(b.name));
 }
@@ -805,7 +814,7 @@ async function consoleConnect(itemId, tabId) {
 async function offerConsoleOpen(req, origin, device, tab) {
   const it = consoleLogin(req);
   if (!it) return false;
-  const key = origin + " " + req.tool + " " + req.host.toLowerCase();
+  const key = origin + " " + req.tool + " " + req.host.toLowerCase() + " " + it.id;
   if ((await settings()).openAllowed.includes(key)) { consoleConnect(it.id, tab); return true; }
   askUser("consoleOpen", { origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
     user: (it.data.login && it.data.login.username) || it.data.connect.user || "" }, tab).then(async (r) => {
@@ -815,7 +824,7 @@ async function offerConsoleOpen(req, origin, device, tab) {
       if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
     }
     const again = consoleLogin(req);
-    if (again) consoleConnect(again.id, tab);
+    if (again && again.id === it.id) consoleConnect(again.id, tab); // the login the user saw
   }).catch(() => {});
   return true;
 }
@@ -1113,15 +1122,61 @@ async function historyCount(s) {
   try { return Math.max(1, Math.min(100, (await call(s.server, s.token, "GET", "/api/account")).history_count || 10)); } catch (e) { return 10; }
 }
 
+// vaultMark names a shared vault and its key: a vault that comes back with
+// another key (also after a key change) is asked about again.
+async function vaultMark(id) {
+  const k = S.vaultKeys.get(id);
+  return k ? id + " " + pz.b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", k))) : "";
+}
+
+// A shared vault's key is known to others, and a server under somebody
+// else's control could even make one up: the first save into it (a changed
+// password, an authenticator key) needs a yes that names the vault.
+async function vaultAccepted(id) {
+  if (id === S.personal) return true;
+  const mark = await vaultMark(id);
+  return !!mark && (await settings()).vaultsOK.includes(mark);
+}
+
+async function acceptVault(id) {
+  const mark = await vaultMark(id);
+  const ok = (await settings()).vaultsOK;
+  if (mark && !ok.includes(mark)) await saveSettings({ vaultsOK: ok.concat(mark).slice(-500) });
+}
+
+const saving = new Set(); // ids of the offers being saved right now
+
 // savePending acts on a save offer: "update" (or "save" of an offer that
 // is an update) changes the login target — one of the offer's logins; with
 // none given, the first one of the own vault —, "new" saves a new login in
 // the own vault, "dismiss" drops the offer.
-async function savePending(index, action, id, target) {
+// The offer stays until the save worked: after a failure (no connection, a
+// full vault) it holds the only copy of a password the website already has.
+async function savePending(index, action, id, target, accept) {
   livePending();
-  const at = id ? S.pending.findIndex((x) => x.id === id) : index;
-  const p = S.pending[at];
-  if (!p) throw new Error(t("This offer is no longer open."));
+  const p = S.pending[id ? S.pending.findIndex((x) => x.id === id) : index];
+  if (!p || saving.has(p)) throw new Error(t("This offer is no longer open."));
+  saving.add(p);
+  try {
+    if (action === "save" || action === "update" || action === "new") {
+      try {
+        await saveOffer(p, action, target, accept);
+      } catch (e) {
+        if (e.status !== 409 || e.code !== "stale") throw e;
+        // changed on another device meanwhile: once more on the new version
+        await sync(false);
+        await saveOffer(p, action, target, accept);
+      }
+    }
+    S.pending = S.pending.filter((x) => x !== p);
+  } finally {
+    saving.delete(p);
+  }
+  await persist();
+  await badge();
+}
+
+async function saveOffer(p, action, target, accept) {
   let it = null;
   if (action === "save" || action === "update") {
     const ids = (p.updates || []).filter((x) => S.items.get(x));
@@ -1130,26 +1185,23 @@ async function savePending(index, action, id, target) {
     if (!pick && ids.length) throw new Error(t("Choose the login to update."));
     it = pick ? S.items.get(pick) : null;
   }
-  S.pending.splice(at, 1);
-  if (action === "save" || action === "update" || action === "new") {
-    const now = new Date().toISOString();
-    if (it) {
-      const d = JSON.parse(JSON.stringify(it.data));
-      const s = await settings();
-      const keep = await historyCount(s);
-      d.history = (d.history || []).concat([{ password: d.login.password, changed: now, by: s.email }]).slice(-keep);
-      d.login.password = p.password;
-      d.passwordChanged = now;
-      d.passwordChangedBy = s.email;
-      await saveItem(it, d);
-      reportUse(it.id, "changed");
-    } else {
-      await saveItem({}, { type: "login", name: p.host, folder: "", favorite: false, notes: "", fields: [], history: [], passwordChanged: now,
-        login: { username: p.username, password: p.password, urls: [p.url] } });
-    }
+  const now = new Date().toISOString();
+  if (it) {
+    if (it.data.login.password === p.password) return; // saved already
+    if (accept) await acceptVault(it.vault_id);
+    const d = JSON.parse(JSON.stringify(it.data));
+    const s = await settings();
+    const keep = await historyCount(s);
+    d.history = (d.history || []).concat([{ password: d.login.password, changed: now, by: s.email }]).slice(-keep);
+    d.login.password = p.password;
+    d.passwordChanged = now;
+    d.passwordChangedBy = s.email;
+    await saveItem(it, d);
+    reportUse(it.id, "changed");
+  } else {
+    await saveItem({}, { type: "login", name: p.host, folder: "", favorite: false, notes: "", fields: [], history: [], passwordChanged: now,
+      login: { username: p.username, password: p.password, urls: [p.url] } });
   }
-  await persist();
-  await badge();
 }
 
 // ---- messages from the popup and the capture script
@@ -1230,10 +1282,11 @@ const handlers = {
     return { url, console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
       forms: p && consoleSecure(new URL(p.origin)) ? formItems() : [],
       device, deviceMatches: device ? devicesFor(device) : [], helper: await helperAllowed(),
-      pending: livePending().map((x, i) => {
+      pending: await Promise.all(livePending().map(async (x, i) => {
         const targets = updateTargets(x);
+        for (const y of targets) y.accepted = await vaultAccepted(S.items.get(y.id).vault_id);
         return { i, id: x.id || "", host: x.host, username: x.username, update: targets.length > 0, targets };
-      }) };
+      })) };
   },
   async connect(msg) { return await connectItem(msg.id); },
   // the popup allows the console of the current tab (after the browser's
@@ -1297,6 +1350,7 @@ const handlers = {
     if (msg.id) {
       const it = S.items.get(msg.id);
       if (!it || !it.data || !it.data.login) throw new Error(t("Not found."));
+      if (msg.accept === true) await acceptVault(it.vault_id);
       const d = JSON.parse(JSON.stringify(it.data));
       d.login.totp = msg.uri;
       await saveItem(it, d);
@@ -1309,7 +1363,7 @@ const handlers = {
       login: { username: label.trim(), password: "", urls: [page.origin], totp: msg.uri } });
     return { ok: true };
   },
-  async pending(msg) { await savePending(msg.index, msg.action, msg.id ? String(msg.id) : "", msg.target ? String(msg.target) : ""); return { ok: true }; },
+  async pending(msg) { await savePending(msg.index, msg.action, msg.id ? String(msg.id) : "", msg.target ? String(msg.target) : "", msg.accept === true); return { ok: true }; },
   // the unlock window of a console's "Open with" (by the id in its
   // address): what waits, and going on once the user unlocked there
   async openPendingInfo(msg) {

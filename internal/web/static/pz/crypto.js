@@ -120,6 +120,14 @@ export function kdfBelow(a, b) {
   return a.alg === "argon2id" ? a.m < b.m || a.t < b.t : a.t < b.t;
 }
 
+// kdfAtLeast raises key derivation settings to DEFAULT_KDF wherever they
+// fall short: for a new password whose settings only the server names and
+// this browser cannot compare with earlier ones (recovery).
+export function kdfAtLeast(kdf) {
+  if (!validKDF(kdf) || kdf.alg !== "argon2id") return Object.assign({}, DEFAULT_KDF);
+  return Object.assign({}, kdf, { m: Math.max(kdf.m, DEFAULT_KDF.m), t: Math.max(kdf.t, DEFAULT_KDF.t) });
+}
+
 // masterKey derives the 32-byte master key from the password.
 export async function masterKey(password, salt, kdf) {
   if (!validKDF(kdf)) throw new Error("unsupported key derivation settings");

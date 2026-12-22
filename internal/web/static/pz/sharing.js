@@ -86,7 +86,7 @@ export async function grantMember(vaultID, user, rights, expiresAt) {
     ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Add the person anyway?", user.email, k.fp)
     : t("Fingerprint of %s: %s. The person sees it under My account. Add?", user.email, k.fp);
   if (!(await confirmBox(q, t("Add"), k.status === "changed"))) return false;
-  await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: user.user_id, wrapped_key: await sealFor(user.public_key, v.key, vaultID), rights, expires_at: expiresAt });
+  await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: user.user_id, wrapped_key: await sealFor(user.public_key, v.key, vaultID), rights, expires_at: expiresAt, key_version: v.keyVersion });
   await remember(user.user_id, user.email, k.fp);
   warnings.delete(user.user_id);
   return true;
@@ -163,7 +163,7 @@ async function sealPending(force) {
     if (k.status === "new" && !(ok && ok.has(p.user_id))) continue;
     const v = C.S.vaults.get(p.vault_id);
     try {
-      await api("PUT", "/api/vaults/" + p.vault_id + "/members", { user_id: p.user_id, wrapped_key: await sealFor(p.public_key, v.key, p.vault_id), rights: p.rights, group_id: p.group_id });
+      await api("PUT", "/api/vaults/" + p.vault_id + "/members", { user_id: p.user_id, wrapped_key: await sealFor(p.public_key, v.key, p.vault_id), rights: p.rights, group_id: p.group_id, key_version: v.keyVersion });
       await remember(p.user_id, p.email, k.fp);
       done++;
     } catch (e) { console.warn("pending access", e); }
@@ -174,12 +174,7 @@ async function sealPending(force) {
 // ---- a new vault key (after someone left)
 
 export async function rotate(vaultID) {
-  const v = C.S.vaults.get(vaultID);
-  if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
-  const items = [...C.S.items.values()].filter((i) => i.vault_id === vaultID);
-  if (items.some((i) => !i.data)) throw new Error(t("Some items of this vault cannot be decrypted; the key cannot be replaced."));
-  // the name is sealed again with the new key: a name that did not open would be lost
-  if (v.nameBad) throw new Error(t("The name of this vault cannot be decrypted; the key cannot be replaced."));
+  rotatable(vaultID);
   needKnown();
   const { members } = await api("GET", "/api/vaults/" + vaultID + "/members");
   const key = pz.random(32);
@@ -203,12 +198,36 @@ export async function rotate(vaultID) {
     sealed[m.user_id] = await sealFor(m.public_key, key, vaultID);
     await remember(m.user_id, m.email, k.fp);
   }
-  const out = [];
-  for (const it of items) out.push({ id: it.id, data: await pz.sealJSON(key, it.data, pz.AAD.item(vaultID, it.id)) });
-  await api("POST", "/api/vaults/" + vaultID + "/rotate", {
-    key_version: v.keyVersion, data: await pz.seal(key, pz.utf8(v.name || ""), pz.AAD.vaultName(vaultID)), members: sealed, items: out,
-  });
+  // The questions above may have taken minutes: the items are fetched again
+  // right before they are sealed, and each goes with the revision that was
+  // sealed. One saved in between makes the server refuse (409): once more.
+  for (let again = false; ; again = true) {
+    await C.sync(C.S.revision);
+    const { v, items } = rotatable(vaultID);
+    const out = [];
+    for (const it of items) out.push({ id: it.id, revision: it.revision, data: await pz.sealJSON(key, it.data, pz.AAD.item(vaultID, it.id)) });
+    try {
+      await api("POST", "/api/vaults/" + vaultID + "/rotate", {
+        key_version: v.keyVersion, data: await pz.seal(key, pz.utf8(v.name || ""), pz.AAD.vaultName(vaultID)), members: sealed, items: out,
+      });
+      break;
+    } catch (e) {
+      if (again || e.status !== 409 || e.code !== "stale") throw e;
+    }
+  }
   await C.sync(0);
+}
+
+// rotatable returns a vault and its items when its key can be replaced:
+// everything in it must open, or it would be lost with the old key.
+function rotatable(vaultID) {
+  const v = C.S.vaults.get(vaultID);
+  if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
+  const items = [...C.S.items.values()].filter((i) => i.vault_id === vaultID);
+  if (items.some((i) => !i.data)) throw new Error(t("Some items of this vault cannot be decrypted; the key cannot be replaced."));
+  // the name is sealed again with the new key: a name that did not open would be lost
+  if (v.nameBad) throw new Error(t("The name of this vault cannot be decrypted; the key cannot be replaced."));
+  return { v, items };
 }
 
 // rotateBanner asks managers to replace the key of a vault that needs it.
@@ -236,7 +255,9 @@ export async function openVault(vaultID) {
       data = await api("GET", "/api/vaults/" + vaultID + "/members");
       if (manage) [dir, groups] = await Promise.all([api("GET", "/api/directory"), api("GET", "/api/groups")]);
     } catch (e) { body.replaceChildren(el("div", { class: "flash err" }, icon("alert"), el("span", { text: e.message }))); return; }
-    body.replaceChildren(...(await vaultBody(vaultID, v, manage, data, dir, groups, refresh, d)).filter(Boolean));
+    // the vault as it is now: removing someone gave it a new key, and a
+    // person added next must get that one
+    body.replaceChildren(...(await vaultBody(vaultID, C.S.vaults.get(vaultID) || v, manage, data, dir, groups, refresh, d)).filter(Boolean));
   };
   await refresh();
 }
@@ -369,7 +390,7 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, refresh, dlg) {
           ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Add the person anyway?", u.email, k.fp)
           : t("Fingerprint of %s: %s. The person sees it under My account. Add?", u.email, k.fp);
         if (!(await confirmBox(q, t("Add"), k.status === "changed"))) return;
-        await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: u.id, wrapped_key: await sealFor(u.public_key, v.key, vaultID), rights: r.value, expires_at: endOfDay(until) });
+        await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: u.id, wrapped_key: await sealFor(u.public_key, v.key, vaultID), rights: r.value, expires_at: endOfDay(until), key_version: v.keyVersion });
         await remember(u.id, u.email, k.fp);
         warnings.delete(u.id);
         toast(t("Added."));

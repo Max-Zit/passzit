@@ -7,11 +7,14 @@ export const api = globalThis.browser && globalThis.browser.runtime ? globalThis
 // only reaches encrypted data; the master password is never stored)
 
 export async function settings() {
-  // openAllowed: "origin tool host" of the console devices the user lets
-  // "Open with" open without asking each time
-  const s = await api.storage.local.get({ server: "", email: "", token: "", device: "", offerSave: false, siteBadge: false, consoles: [], passkeys: false, openAllowed: [] });
+  // openAllowed: "origin tool host item" of the console devices the user
+  // lets "Open with" open with that login without asking each time;
+  // vaultsOK: the shared vaults (id and a hash of the key) the user agreed
+  // to save changed website passwords in
+  const s = await api.storage.local.get({ server: "", email: "", token: "", device: "", offerSave: false, siteBadge: false, consoles: [], passkeys: false, openAllowed: [], vaultsOK: [] });
   if (!Array.isArray(s.consoles)) s.consoles = [];
   if (!Array.isArray(s.openAllowed)) s.openAllowed = [];
+  if (!Array.isArray(s.vaultsOK)) s.vaultsOK = [];
   return s;
 }
 

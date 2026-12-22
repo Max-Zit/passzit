@@ -85,6 +85,12 @@ item         = JSON (name, URLs, user, password, notes, TOTP secret, custom fiel
   server. Mitigation: the client shows key fingerprints of members, keeps the
   confirmed fingerprints (sealed with the account key) and reports a changed
   key of a known person before anything is sealed to it.
+- **Shared vaults a server makes up:** a vault key sealed to a public key does
+  not prove who sealed it, so a malicious server could add a shared vault whose
+  key it knows. New items never go into a vault that is not the own one by
+  themselves, and the extension asks before it saves a changed password in a
+  shared vault for the first time (bound to the key of that vault). A signature
+  of the manager is planned.
 - **Honest limit of every web vault:** the server delivers the web vault's
   JavaScript, so a fully compromised server could serve modified code. The
   extension's code comes from the store/package and cannot be changed by the
