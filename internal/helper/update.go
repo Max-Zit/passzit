@@ -78,6 +78,15 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	}
 	stamp := time.Now().UTC().Format("20060102-150405")
 	dump := filepath.Join(bdir, "passzit-"+installed+"-"+stamp+".dump")
+	// The console stops first: what it saved after the backup would be lost
+	// without a word when the update is rolled back.
+	stopped := true
+	_, _ = h.Run(ctx, "systemctl", "stop", "passzit-server")
+	defer func() {
+		if stopped {
+			_, _ = h.Run(context.WithoutCancel(ctx), "systemctl", "start", "passzit-server")
+		}
+	}()
 	h.logf("backing up the database to %s", dump)
 	dumpFn, restoreFn := h.dumpDB, h.restoreDB
 	if h.Dump != nil {
@@ -92,6 +101,7 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	}
 	h.prune(bdir)
 	h.logf("installing %s", f.Name)
+	stopped = false // from here it is started below, or by the rollback
 	ierr := h.installPackage(ctx, format, req.Version, pkg)
 	if ierr == nil {
 		_, ierr = h.Run(ctx, "systemctl", "restart", "passzit-server")
