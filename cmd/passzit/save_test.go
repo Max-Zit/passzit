@@ -22,7 +22,7 @@ func TestSaveItemOldServer(t *testing.T) {
 		bodies = append(bodies, m)
 		if status != 0 {
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"error":"The vault got a new key in the meantime. Reload and try again.","code":"stale_key"}`))
+			_, _ = w.Write([]byte(`{"error":"stale_key","message":"The vault got a new key in the meantime. Reload and try again."}`))
 			return
 		}
 		var q struct {
@@ -34,7 +34,7 @@ func TestSaveItemOldServer(t *testing.T) {
 		dec.DisallowUnknownFields()
 		if dec.Decode(&q) != nil {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"The request could not be read.","code":"bad_request"}`))
+			_, _ = w.Write([]byte(`{"error":"bad_request","message":"The request could not be read."}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"revision":9}`))

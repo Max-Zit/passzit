@@ -298,7 +298,18 @@ func rotateOne(c *config, it rawItem, length int) error {
 		return err
 	}
 	if err := changeOnDevice(rt.Method, addr, user, old, nw); err != nil {
-		return err
+		// an error does not mean that nothing changed: the connection may
+		// have ended after the device took the new password
+		var untouched *notStartedError
+		switch {
+		case errors.As(err, &untouched): // no sign-in, so nothing was changed
+			return err
+		case sshCheck(addr, user, nw) == nil: // it did: go on and save it
+		case sshCheck(addr, user, old) == nil:
+			return err
+		default:
+			return keepUnconfirmed(c, it, nw, err)
+		}
 	}
 	verifyErr := sshCheck(addr, user, nw)
 	// save: the old password into the history, the new one in place
@@ -336,12 +347,34 @@ func rotateOne(c *config, it rawItem, length int) error {
 	return nil
 }
 
-// oldServerRefusal is how servers before 0.9.11 answer a request with a
-// field they do not know (they refuse unknown fields).
-const oldServerRefusal = "The request could not be read."
+// unconfirmedField is the item field that holds a new password when it is
+// not known whether the device took it.
+const unconfirmedField = "New password (not confirmed)"
+
+// keepUnconfirmed saves a new password the device may or may not have
+// taken as a hidden field of the item; the item's password stays. A field
+// left by an earlier attempt keeps its place in the list, so no password
+// that may be the right one is lost.
+func keepUnconfirmed(c *config, it rawItem, nw string, cause error) error {
+	fields, _ := it.Data["fields"].([]any)
+	it.Data["fields"] = append(fields, map[string]any{"name": unconfirmedField + " " + time.Now().UTC().Format("2006-01-02 15:04 UTC"), "value": nw, "hidden": true})
+	plain, err := json.Marshal(it.Data)
+	var sealed string
+	if err == nil {
+		sealed, err = vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
+	}
+	if err == nil {
+		err = saveItem(c, it, sealed)
+	}
+	if err != nil {
+		return fmt.Errorf("%w; the device answers to neither password now and may have the NEW password %q, but saving it failed (%v): write it down", cause, nw, err)
+	}
+	return fmt.Errorf("%w; the device answers to neither password now. It may have the new one: that is saved in the item as the hidden field %q", cause, unconfirmedField)
+}
 
 // saveItem saves the rotated item, naming the vault key it is sealed with.
 // Servers before 0.9.11 do not know key_version and refuse the request
+// ("bad_request")
 // although nothing else is wrong; the device already has the new password
 // then, so the save is repeated without it (those servers do not check the
 // key anyway). A newer server answers a stale key with 409, never this.
@@ -349,7 +382,7 @@ func saveItem(c *config, it rawItem, sealed string) error {
 	body := map[string]any{"vault_id": it.VaultID, "data": sealed, "revision": it.Revision, "key_version": it.KeyVersion}
 	err := call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, nil)
 	var ae *apiError
-	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Message == oldServerRefusal {
+	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Code == "bad_request" {
 		delete(body, "key_version")
 		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, nil)
 	}
@@ -410,17 +443,43 @@ func sshConfig(user, password string) *ssh.ClientConfig {
 }
 
 func sshCheck(addr, user, password string) error {
-	cl, err := ssh.Dial("tcp", addr, sshConfig(user, password))
+	cl, err := sshDial(addr, user, password)
 	if err != nil {
 		return err
 	}
 	return cl.Close()
 }
 
-func changeOnDevice(method, addr, user, old, nw string) error {
-	cl, err := ssh.Dial("tcp", addr, sshConfig(user, old))
+// deviceTime is how long one connection to a device may last in all: a
+// device that stops answering must not hold up the command (and the only
+// copy of a new password) for ever. Tests shorten it.
+var deviceTime = 90 * time.Second
+
+// sshDial signs in to a device; the connection ends after deviceTime.
+func sshDial(addr, user, password string) (*ssh.Client, error) {
+	cfg := sshConfig(user, password)
+	conn, err := net.DialTimeout("tcp", addr, 20*time.Second)
 	if err != nil {
-		return fmt.Errorf("SSH sign-in with the current password: %w", err)
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(deviceTime))
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// notStartedError is a failure before anything was sent to the device.
+type notStartedError struct{ error }
+
+func (e *notStartedError) Unwrap() error { return e.error }
+
+func changeOnDevice(method, addr, user, old, nw string) error {
+	cl, err := sshDial(addr, user, old)
+	if err != nil {
+		return &notStartedError{fmt.Errorf("SSH sign-in with the current password: %w", err)}
 	}
 	defer cl.Close()
 	s, err := cl.NewSession()
@@ -446,7 +505,7 @@ func changeOnDevice(method, addr, user, old, nw string) error {
 	case "linux":
 		err = passwdOverPTY(s, out, old, nw)
 	default:
-		return fmt.Errorf("unknown method %q", method)
+		return &notStartedError{fmt.Errorf("unknown method %q", method)}
 	}
 	if err != nil {
 		msg := strings.TrimSpace(out.String())

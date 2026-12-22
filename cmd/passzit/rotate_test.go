@@ -6,8 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,6 +19,8 @@ import (
 	"unicode/utf16"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/max-zit/passzit/internal/vaultcrypto"
 )
 
 // fakeDevice is an SSH server with one account whose password can change
@@ -24,6 +29,9 @@ type fakeDevice struct {
 	mu       sync.Mutex
 	user, pw string
 	addr     string
+	// how a change ends: "" normal, "drop": the connection ends after the
+	// device took the password, "other": it got some other password
+	after string
 }
 
 func startDevice(t *testing.T, user, pw string) *fakeDevice {
@@ -71,6 +79,9 @@ func (d *fakeDevice) set(old, nw string) bool {
 		return false
 	}
 	d.pw = nw
+	if d.after == "other" {
+		d.pw = "Somebody-Else-1"
+	}
 	return true
 }
 
@@ -97,7 +108,12 @@ func (d *fakeDevice) serve(c net.Conn, cfg *ssh.ServerConfig) {
 				case "exec":
 					_ = req.Reply(true, nil)
 					cmd := string(req.Payload[4:])
-					status(d.run(ch, cmd))
+					code := d.run(ch, cmd)
+					if d.after != "" {
+						_ = c.Close()
+						return
+					}
+					status(code)
 					return
 				default:
 					_ = req.Reply(false, nil)
@@ -204,5 +220,81 @@ func TestDue(t *testing.T) {
 	}
 	if (rawItem{Data: map[string]any{}}).due(now) {
 		t.Error("no setting: never due")
+	}
+}
+
+// rotateOne never loses a new password: a change the device made although
+// the connection failed is saved, one that cannot be checked is kept in a
+// hidden field, and a device that was not reached changes nothing.
+func TestRotateKeepsPassword(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	key := vaultcrypto.Random(32)
+	const vid, id = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	for _, c := range []struct {
+		name, after   string
+		offline       bool
+		ok            bool
+		saves, hidden int
+	}{
+		{name: "normal", ok: true, saves: 1},
+		{name: "connection lost after the change", after: "drop", ok: true, saves: 1},
+		{name: "neither password works", after: "other", saves: 1, hidden: 1},
+		{name: "device not reached", offline: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dev := startDevice(t, "admin", "Old-Pass-1")
+			dev.after = c.after
+			host, port, _ := net.SplitHostPort(dev.addr)
+			if c.offline {
+				l, _ := net.Listen("tcp", "127.0.0.1:0")
+				_, port, _ = net.SplitHostPort(l.Addr().String())
+				_ = l.Close()
+			}
+			var saved []map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "PUT" {
+					var q struct {
+						Data string `json:"data"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&q)
+					plain, err := vaultcrypto.Open(key, q.Data, vaultcrypto.AADItem(vid, id))
+					if err != nil {
+						t.Error(err)
+					}
+					var m map[string]any
+					_ = json.Unmarshal(plain, &m)
+					saved = append(saved, m)
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer srv.Close()
+			it := rawItem{ID: id, VaultID: vid, Key: key, Rights: "edit", Data: map[string]any{
+				"login":    map[string]any{"username": "admin", "password": "Old-Pass-1"},
+				"connect":  map[string]any{"tool": "ssh", "host": host, "port": port},
+				"rotation": map[string]any{"method": "linux", "days": 30.0},
+			}}
+			err := rotateOne(&config{Server: srv.URL, Token: "t"}, it, 24)
+			if (err == nil) != c.ok || len(saved) != c.saves {
+				t.Fatalf("err %v, %d saves", err, len(saved))
+			}
+			if len(saved) == 0 {
+				return
+			}
+			pw := saved[0]["login"].(map[string]any)["password"].(string)
+			fields, _ := saved[0]["fields"].([]any)
+			if len(fields) != c.hidden {
+				t.Fatalf("fields %v", fields)
+			}
+			if c.ok && pw != dev.password() {
+				t.Fatalf("saved %q, the device has %q", pw, dev.password())
+			}
+			if c.hidden == 1 {
+				f := fields[0].(map[string]any)
+				if pw != "Old-Pass-1" || f["hidden"] != true || strings.Contains(err.Error(), f["value"].(string)) {
+					t.Fatalf("password %q, field %v, message %v", pw, f, err)
+				}
+			}
+		})
 	}
 }

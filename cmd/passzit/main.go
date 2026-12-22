@@ -156,6 +156,7 @@ func (c *config) save() error {
 
 type apiError struct {
 	Status  int
+	Code    string
 	Message string
 }
 
@@ -184,16 +185,21 @@ func call(server, token, method, path string, body, out any) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if resp.StatusCode >= 300 {
 		var e struct {
-			Error string `json:"error"`
+			Error   string `json:"error"`
+			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		if e.Error == "" {
-			e.Error = resp.Status
+		msg := e.Message
+		if msg == "" {
+			msg = e.Error
+		}
+		if msg == "" {
+			msg = resp.Status
 		}
 		if resp.StatusCode == http.StatusUnauthorized && token != "" {
-			e.Error += " (sign in again: passzit login)"
+			msg += " (sign in again: passzit login)"
 		}
-		return &apiError{resp.StatusCode, e.Error}
+		return &apiError{resp.StatusCode, e.Error, msg}
 	}
 	if out != nil {
 		return json.Unmarshal(raw, out)
