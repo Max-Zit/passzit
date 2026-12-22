@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "ポートは 1–65535 にしてください",
   "the public address must look like https://vault.example.com": "公開アドレスは https://vault.example.com の形式にしてください",
   "the request is not open any more": "この申請はもう受付中ではありません",
+  "the salt is too short": "ソルトが短すぎます",
   "the server's SAML key is missing; save the settings again": "サーバーの SAML 鍵がありません。設定をもう一度保存してください",
   "the session length must be 1–24 hours": "セッションの長さは 1–24 時間にしてください",
   "the trash must keep items for 1–365 days": "ごみ箱の保持期間は 1–365 日にしてください",

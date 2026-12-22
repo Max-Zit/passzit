@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "bağlantı noktası 1–65535 olmalıdır",
   "the public address must look like https://vault.example.com": "genel adres https://vault.example.com gibi görünmelidir",
   "the request is not open any more": "istek artık açık değil",
+  "the salt is too short": "tuz değeri çok kısa",
   "the server's SAML key is missing; save the settings again": "sunucunun SAML anahtarı eksik; ayarları yeniden kaydedin",
   "the session length must be 1–24 hours": "oturum süresi 1–24 saat olmalıdır",
   "the trash must keep items for 1–365 days": "çöp kutusu öğeleri 1–365 gün tutmalıdır",

@@ -431,7 +431,7 @@ func (s *Store) ItemAccessLog(ctx context.Context, userID int64, itemID string) 
 	rows, err := s.db.Query(ctx, `SELECT a.email, a.action, a.ip, a.device, a.via, a.at, a.purpose FROM item_access a
 		JOIN vault_members m ON m.vault_id=a.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $3)
 			AND (CASE WHEN m.rights_until <= $3 THEN COALESCE(m.base_rights, m.rights) ELSE m.rights END)='manage'
-		WHERE a.item_id=$1 ORDER BY a.at DESC LIMIT 200`, itemID, userID, now)
+		WHERE a.item_id=$1 ORDER BY a.at DESC, a.id DESC LIMIT 200`, itemID, userID, now)
 	if err != nil {
 		return nil, err
 	}

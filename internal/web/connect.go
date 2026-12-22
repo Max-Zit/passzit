@@ -185,6 +185,8 @@ type connectData struct {
 	Addr  string // as typed
 	// Has2FA: the administrator can confirm with an authenticator code.
 	Has2FA bool
+	// NoCode: a test server without second factors asks for none.
+	NoCode bool
 	// AskVaults: FullZit sent a key, so it may be given vaults. Vaults is
 	// how many the connection has now; NewKey: the key is another one.
 	AskVaults, WantVaults, HadService, NewKey bool
@@ -279,7 +281,7 @@ func (s *Server) showConnect(w http.ResponseWriter, r *http.Request, status int,
 		s.serverError(w, r, err)
 		return
 	}
-	d.UnknownProxy = unknownProxy(r)
+	d.UnknownProxy, d.NoCode = unknownProxy(r), s.noCode(u)
 	d.Has2FA, d.AskVaults, d.Days = u.TOTPEnabled, d.Q.PublicKey != "", s.connectLife(r, u)
 	if err == nil {
 		d.Known, d.HadService, d.Vaults = true, c.Service, c.Vaults
@@ -384,12 +386,19 @@ func (s *Server) connectBack(w http.ResponseWriter, r *http.Request, q connectRe
 	http.Redirect(w, r, q.RedirectURI+"?"+url.Values{key: {value}, "state": {q.State}}.Encode(), http.StatusSeeOther) // #nosec G710 -- see above
 }
 
+// noCode: second factors are off on this test server (--dev-no-2fa) and
+// the user has none.
+func (s *Server) noCode(u *store.User) bool { return s.DevNo2FA && !u.TOTPEnabled }
+
 // confirmCode checks a current authenticator code of the signed-in user,
 // so an open browser alone is not enough. The same limits as the sign-in
 // apply to guessing it. msg is empty when the code is right.
 func (s *Server) confirmCode(r *http.Request, u *store.User, code, what string) (msg string, status int) {
 	if until := s.guard.blocked(r.Context(), clientIP(r)); !until.IsZero() || s.guard.userThrottled(u.Email) {
 		return "Too many failed attempts. Try again later.", http.StatusTooManyRequests
+	}
+	if s.noCode(u) {
+		return "", 0
 	}
 	if !u.TOTPEnabled {
 		return "Set up two-factor sign-in with an authenticator app first.", http.StatusBadRequest

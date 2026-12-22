@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "порт должен быть 1–65535",
   "the public address must look like https://vault.example.com": "публичный адрес должен выглядеть как https://vault.example.com",
   "the request is not open any more": "запрос больше не открыт",
+  "the salt is too short": "соль слишком короткая",
   "the server's SAML key is missing; save the settings again": "отсутствует SAML-ключ сервера; сохраните настройки снова",
   "the session length must be 1–24 hours": "длительность сеанса должна быть 1–24 часа",
   "the trash must keep items for 1–365 days": "корзина должна хранить элементы 1–365 дней",

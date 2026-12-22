@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "de poort moet 1–65535 zijn",
   "the public address must look like https://vault.example.com": "het openbare adres moet eruitzien als https://vault.example.com",
   "the request is not open any more": "de aanvraag is niet meer open",
+  "the salt is too short": "de salt is te kort",
   "the server's SAML key is missing; save the settings again": "de SAML-sleutel van de server ontbreekt; sla de instellingen opnieuw op",
   "the session length must be 1–24 hours": "de sessieduur moet 1–24 uur zijn",
   "the trash must keep items for 1–365 days": "de prullenbak moet items 1–365 dagen bewaren",

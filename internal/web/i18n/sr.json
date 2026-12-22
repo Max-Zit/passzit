@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "port mora biti 1–65535",
   "the public address must look like https://vault.example.com": "javna adresa mora izgledati kao https://vault.example.com",
   "the request is not open any more": "zahtev više nije otvoren",
+  "the salt is too short": "so je prekratka",
   "the server's SAML key is missing; save the settings again": "nedostaje SAML ključ servera; ponovo sačuvajte podešavanja",
   "the session length must be 1–24 hours": "trajanje sesije mora biti 1–24 sata",
   "the trash must keep items for 1–365 days": "korpa mora čuvati stavke 1–365 dana",

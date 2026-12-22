@@ -5,3 +5,7 @@
 0815e64a3efe7ae797a1976193ee8ac7aca6b322:tools/release/build.sh:generic-api-key:45
 # Fingerprint of the public Debian CD signing key (debian.org/CD/verify), not a secret.
 4fbbabca2a37b95ca1a642ad23214c20eeca865c:packaging/appliance/build-iso.sh:generic-api-key:24
+# Test vectors for service users (made-up keys and logins, also used by FullZit's tests), not secrets.
+189b4cd5462ee159bd8ae04ea66920f7c3b78416:internal/vaultcrypto/testdata/service-vectors.json:generic-api-key:11
+189b4cd5462ee159bd8ae04ea66920f7c3b78416:internal/vaultcrypto/testdata/service-vectors.json:generic-api-key:15
+189b4cd5462ee159bd8ae04ea66920f7c3b78416:internal/vaultcrypto/testdata/service-vectors.json:generic-api-key:16

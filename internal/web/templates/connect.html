@@ -33,9 +33,9 @@
     <p class="small muted">{{.T "Valid for %d days, and only from the address FullZit connects from. You can end it any time under Settings → FullZit connections." $d.Days}}</p>
     {{if $d.Has2FA}}
     <label>{{.T "Authenticator code"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" required class="mono"></label>
-    {{else}}<div class="flash err">{{template "icon" "alert"}}<span>{{.T "Set up two-factor sign-in with an authenticator app first."}}</span></div>{{end}}
+    {{else if not $d.NoCode}}<div class="flash err">{{template "icon" "alert"}}<span>{{.T "Set up two-factor sign-in with an authenticator app first."}}</span></div>{{end}}
     <div class="row">
-      {{if $d.Has2FA}}<button class="primary" name="action" value="allow">{{template "icon" "check"}}{{.T "Allow"}}</button>{{end}}
+      {{if or $d.Has2FA $d.NoCode}}<button class="primary" name="action" value="allow">{{template "icon" "check"}}{{.T "Allow"}}</button>{{end}}
       <button class="secondary" name="action" value="cancel" formnovalidate>{{.T "Cancel"}}</button>
     </div>
   </form>

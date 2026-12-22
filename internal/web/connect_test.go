@@ -720,6 +720,29 @@ func TestConnectAgain(t *testing.T) {
 	}
 }
 
+// Without the test mode, an administrator without a second factor cannot
+// allow anything (the code is asked for on the server, not only the page).
+func TestConnectNeedsSecondFactor(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	if _, err := e.st.Pool().Exec(context.Background(), `UPDATE users SET totp_enabled=false`); err != nil {
+		t.Fatal(err)
+	}
+	f := e.fullzit()
+	req, page := f.open(admin)
+	if strings.Contains(page, `value="allow"`) {
+		t.Fatal("Allow without a second factor")
+	}
+	v := url.Values{"req": {req}, "addr": {"fullzit.example.com"}, "action": {"allow"}}
+	if code, loc, _ := admin.post("/connect", v); code != http.StatusBadRequest || loc != "" {
+		t.Fatalf("allowed without a second factor: %d", code)
+	}
+	e.srv.DevNo2FA = true
+	if code, _, _ := admin.post("/connect", v); code != http.StatusSeeOther {
+		t.Fatalf("test mode: %d", code)
+	}
+}
+
 func TestTypedOrigin(t *testing.T) {
 	for in, want := range map[string]string{
 		"fullzit.example.com": fzOrigin, " https://FullZit.Example.com/ ": fzOrigin, "fullzit.example.com:443": fzOrigin,

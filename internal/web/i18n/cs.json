@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "port musí být 1–65535",
   "the public address must look like https://vault.example.com": "veřejná adresa musí vypadat jako https://vault.example.com",
   "the request is not open any more": "žádost již není otevřená",
+  "the salt is too short": "sůl je příliš krátká",
   "the server's SAML key is missing; save the settings again": "chybí SAML klíč serveru; uložte nastavení znovu",
   "the session length must be 1–24 hours": "délka relace musí být 1–24 hodin",
   "the trash must keep items for 1–365 days": "koš musí uchovávat položky 1–365 dní",

@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "le port doit être entre 1 et 65535",
   "the public address must look like https://vault.example.com": "l'adresse publique doit ressembler à https://vault.example.com",
   "the request is not open any more": "la demande n'est plus ouverte",
+  "the salt is too short": "le sel est trop court",
   "the server's SAML key is missing; save the settings again": "la clé SAML du serveur manque ; enregistrez à nouveau les paramètres",
   "the session length must be 1–24 hours": "la durée de session doit être de 1 à 24 heures",
   "the trash must keep items for 1–365 days": "la corbeille doit conserver les éléments 1 à 365 jours",

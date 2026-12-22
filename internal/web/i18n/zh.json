@@ -1450,6 +1450,7 @@
   "the port must be 1–65535": "端口必须为 1–65535",
   "the public address must look like https://vault.example.com": "公开地址格式应类似 https://vault.example.com",
   "the request is not open any more": "该请求已不再处于待处理状态",
+  "the salt is too short": "盐值太短",
   "the server's SAML key is missing; save the settings again": "缺少服务器的 SAML 密钥；请重新保存设置",
   "the session length must be 1–24 hours": "会话时长必须为 1–24 小时",
   "the trash must keep items for 1–365 days": "回收站必须保留条目 1–365 天",
