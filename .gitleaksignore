@@ -9,3 +9,5 @@
 189b4cd5462ee159bd8ae04ea66920f7c3b78416:internal/vaultcrypto/testdata/service-vectors.json:generic-api-key:11
 189b4cd5462ee159bd8ae04ea66920f7c3b78416:internal/vaultcrypto/testdata/service-vectors.json:generic-api-key:15
 189b4cd5462ee159bd8ae04ea66920f7c3b78416:internal/vaultcrypto/testdata/service-vectors.json:generic-api-key:16
+# A line of SQL (held_at=EXCLUDED.held_at after "wrapped_key"), no secret.
+f4b486ec7d271dc4618265f1d5d7707f515bc6f1:internal/store/sharing.go:generic-api-key:1089
