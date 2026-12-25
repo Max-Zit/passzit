@@ -67,7 +67,7 @@ const usage = `PassZit command line client %s
   passzit logout                                   sign this computer out
 
 --login picks one of several sign-ins of an item by its user name; kind and
-address can be added to it (ssh:admin, admin@10.0.0.1).
+address can be added to it (ssh:admin, web:admin@10.0.0.1:8443).
 Without PASSZIT_SESSION the commands ask for the master password.
 `
 
@@ -521,6 +521,7 @@ type item struct {
 	Rights    string // the user's rights in the item's vault
 	Personal  bool   // in the own personal vault
 	Signs     []item // with several sign-ins: the item as each of them
+	Sign      string // the id of that sign-in ("": the main one)
 }
 
 type itemData struct {
@@ -618,6 +619,12 @@ func (it item) user() string {
 	return ""
 }
 
+// matchesMain looks where a search looked before an item could have several
+// sign-ins; matches looks at all of them and at every website.
+func (it item) matchesMain(q string) bool {
+	return strings.Contains(strings.ToLower(it.Data.Name+"\n"+it.user()+"\n"+it.where()), strings.ToLower(q))
+}
+
 func (it item) matches(q string) bool {
 	hay := []string{it.Data.Name}
 	for _, s := range it.signIns() {
@@ -667,7 +674,9 @@ func shortID(id string) string {
 }
 
 // find picks one item by id (or at least its first 8 characters, if only
-// one item starts with them), exact name, or a single match.
+// one item starts with them), exact name, or a single match. The other
+// sign-ins and websites of the items count only when nothing else matches,
+// so what found one item keeps finding it.
 func find(items []item, q string) (item, error) {
 	var exact, part, prefix []item
 	for _, it := range items {
@@ -680,8 +689,15 @@ func find(items []item, q string) (item, error) {
 		}
 		if strings.EqualFold(it.Data.Name, q) {
 			exact = append(exact, it)
-		} else if it.matches(q) {
+		} else if it.matchesMain(q) {
 			part = append(part, it)
+		}
+	}
+	if len(prefix)+len(exact)+len(part) == 0 {
+		for _, it := range items {
+			if it.matches(q) {
+				part = append(part, it)
+			}
 		}
 	}
 	switch {

@@ -323,13 +323,17 @@ export async function importEncrypted(file, password) {
 export function exportCSV(items) {
   const rows = [[...OWN_HEADER, OWN_FIELDS, OWN_INNER]];
   for (const d of items) {
-    const l = d.login || {};
+    let l = d.login || {};
     const fields = d.fields || [];
+    const signs = signIns(d);
+    if (signs[0] && signs[0].id) { // nothing in the main sign-in: the first of the others stands in its line
+      l = signs.shift().data.login;
+    }
     rows.push([d.folderName || "", d.favorite ? "1" : "", d.type || "login", d.name || "", (l.urls || []).join("\n"), l.username || "", l.password || "",
       l.totp || "", d.notes || "", fields.map((f) => f.name + ": " + f.value).join("\n"),
       fields.length ? JSON.stringify(fields.map((f) => ({ name: f.name || "", value: f.value || "", hidden: !!f.hidden }))) : "", ""]);
     // a table has one login in a line: further sign-ins follow with the same name
-    for (const s of signIns(d)) {
+    for (const s of signs) {
       const x = s.id && s.data.login;
       if (x) rows.push([d.folderName || "", "", "login", d.name || "", (x.urls || []).join("\n"), x.username || "", x.password || "", x.totp || "", "", "", "", ""]);
     }

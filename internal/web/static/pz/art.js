@@ -36,7 +36,7 @@ export const TILES = { web: ["#60a5fa", "#1d4ed8"], ssh: ["#4ade80", "#15803d"],
   winbox: ["#22d3ee", "#0e7490"], telnet: ["#a3e635", "#4d7c0f"], cred: ["#c4b5fd", "#7c3aed"], sshkey: ["#34d399", "#047857"], note: ["#fde68a", "#a16207"],
   card: ["#f472b6", "#be185d"], identity: ["#cbd5e1", "#64748b"] };
 export function tileArt(kind, symbol) {
-  const [light, dark] = TILES[kind] || ["#cbd5e1", "#64748b"];
+  const [light, dark] = Object.hasOwn(TILES, kind) ? TILES[kind] : ["#cbd5e1", "#64748b"];
   return [["M6.5 1h11A5.5 5.5 0 0 1 23 6.5V12H1V6.5A5.5 5.5 0 0 1 6.5 1Z", dark],
     ["M1 6.5h22v11a5.5 5.5 0 0 1-5.5 5.5h-11A5.5 5.5 0 0 1 1 17.5Z", light],
     ...(symbol || []).map((d) => [d, "", DARK, 2.3, "translate(4.9 7.3) scale(.59)"])];

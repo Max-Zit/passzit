@@ -10,11 +10,11 @@ const server = q.get("server"), email = q.get("email"), pw = q.get("pw"), site =
 const out = { steps: [] };
 const step = (name, ok, info) => { out.steps.push({ name, ok: !!ok, info: info === undefined ? "" : String(info) }); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// stuck: report how far it came before the test gives up (90 seconds)
+// stuck: report how far it came before the test gives up (160 seconds)
 const stuck = setTimeout(() => {
   step("harness", false, "stuck after: " + (out.steps.at(-1) || { name: "the start" }).name);
   fetch(server + "/harness-result", { method: "POST", body: JSON.stringify(out) });
-}, 80 * 1000);
+}, 150 * 1000);
 
 async function openTab(url) {
   const tab = await api.tabs.create({ url, active: false });
@@ -37,13 +37,15 @@ async function attempt(name, fn) {
 
 // answerAsk answers PassZit's question window (popup.html?ask=…) as the
 // user would; returns what it asked, or null when no window opened.
-async function answerAsk(kind, ok, remember) {
+// before runs while the question is open.
+async function answerAsk(kind, ok, remember, before) {
   for (let i = 0; i < 50; i++) {
     for (const w of await api.windows.getAll({ populate: true })) for (const tb of w.tabs || []) {
       const m = /[?&]ask=([^&]+)/.exec(tb.url || "");
       if (!m) continue;
       const info = await bg("askInfo", { id: m[1] }).catch(() => null);
       if (!info || info.kind !== kind) continue;
+      if (before) await before();
       await bg("askAnswer", { id: m[1], ok, remember: !!remember });
       await api.windows.remove(w.id).catch(() => {});
       return info;
@@ -51,6 +53,13 @@ async function answerAsk(kind, ok, remember) {
     await sleep(100);
   }
   return null;
+}
+
+// device changes the item with several sign-ins like another device would.
+async function device(body) {
+  const r = await fetch(server + "/harness-device", { method: "POST", body: JSON.stringify(body) });
+  if (!r.ok) throw new Error("harness-device: " + r.status);
+  return r.text();
 }
 
 // mode=optional: the extension starts without host permissions, like one
@@ -265,6 +274,33 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("vault page: the answer names the sign-in, no password", sy && sy !== "timeout" && sy.sign === "ssh1" && !JSON.stringify(sy).includes("Bzadmin-1"), JSON.stringify(sy));
   const wrong = [await inPage(signIn2, [webAdmin.id, "web2"]), await inPage(signIn2, [webAdmin.id, "nope"]), await inPage(signIn2, [webAdmin.id, "a#b"]), await inPage(connectIn, [webAdmin.id])];
   step("vault page: a sign-in without a connection opens nothing", wrong.every((x) => x && x.ok === false) && !(await sent()).host, JSON.stringify(wrong));
+  // the item changes while the question is open: what the user did not see
+  // is not opened
+  const ssh = { tool: "ssh", host: "10.20.30.50", port: 2222 };
+  const sshChange = (set) => device({ sign: "ssh1", set }).then(() => bg("sync"));
+  for (const [what, set] of [["program", { connect: { ...ssh, tool: "telnet" } }], ["address", { connect: { ...ssh, host: "10.66.66.66" } }], ["port", { connect: { ...ssh, port: 23 } }], ["user", { username: "root" }], ["trash", null]]) {
+    const wait = inPage(signIn2, [webAdmin.id, "ssh1"]);
+    const asked = await answerAsk("pageConnect", true, false, () => (set ? sshChange(set) : device({ trash: "trash" }).then(() => bg("sync"))));
+    const got = await wait;
+    step("vault page: changed while asked (" + what + "): not opened", asked && got && got.ok === false && !(await sent()).host, JSON.stringify(got));
+    if (set) await sshChange({ connect: ssh, username: "bzadmin" }); else { await device({ trash: "restore" }); await bg("sync"); }
+  }
+  // an item with very many sign-ins, as a member of a shared vault could
+  // write one: the search stays quick, and a save keeps them all
+  await device({ many: 20000 });
+  await bg("sync");
+  const t0 = performance.now();
+  const lots = (await bg("search", { q: "Hostile many" })).items;
+  const ms = Math.round(performance.now() - t0);
+  step("very many sign-ins: listed up to a limit, quickly", lots.length > 0 && lots.length <= 100 && ms < 3000, lots.length + " in " + ms + " ms");
+  await device({ many: -1 });
+  await device({ many: 2000 });
+  await bg("sync");
+  const lots2 = (await bg("search", { q: "Hostile many" })).items;
+  await attempt("very many sign-ins: a save", () => bg("addTotp", { uri: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP", id: lots2[0].id.split("#")[0] }).then(() => "saved"));
+  const kept = await device({ many: -1 });
+  step("very many sign-ins: a save cuts none off", kept === "2000", kept);
+  await bg("sync");
   // a vault tab the popup opens gets them at once (one unlock)
   await bg("openVault");
   const g = (await api.storage.session.get("pzVaultTab").catch(() => ({}))).pzVaultTab;
@@ -345,6 +381,12 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   for (let i = 0; i < 30 && !m2.host; i++) { await sleep(100); m2 = await sent(); }
   step("console: SSH gets the SSH user and password", m2.user === "bzadmin" && m2.password === "Ssh-Bzadmin-1", JSON.stringify(Object.assign({}, m2, { password: "…" })));
   step("console: the yes holds for this sign-in", (await settings()).openAllowed.some((x) => x.includes(" " + sshAdmin.id + " 2222 bzadmin")), JSON.stringify((await settings()).openAllowed));
+  await saveSettings({ openAllowed: [] });
+  step("console: a program of the console's own takes the login too", (await inConsole(["custom", "10.20.30.50"])) === "taken");
+  await answerAsk("consoleOpen", true, false, () => sshChange({ connect: { ...ssh, tool: "winscp" } }));
+  await sleep(700);
+  step("console: another program than the one shown is not opened", !(await sent()).host);
+  await sshChange({ connect: ssh });
   await api.tabs.remove(cp.id).catch(() => {});
   await saveSettings({ openAllowed: [] });
   // locked: PassZit takes it and asks to unlock in a small window first
@@ -471,6 +513,29 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("saved as an update, not a second login", bobs.items.length === 2, bobs.items.length);
   step("the update went to the own vault, not the shared one", (await teamPw()) === "Team-Bob-1");
   step("all logins still there", (await bg("search", { q: "" })).items.length === 4 + extra);
+  // two sign-ins of one item with the same user name on one host: the popup
+  // can tell them apart, the one saved for this very page comes first
+  const pageAt = other.replace("/login", "/signup");
+  const web2 = (set) => device({ sign: "web2", set });
+  await web2({ username: "admin", urls: [pageAt] });
+  await bg("sync");
+  await submit("admin", "Twice-Pass-1", other);
+  const tw = (((await bg("page")).pending || [])[0] || {}).targets || [];
+  step("same user twice: the login of this page first, each with its address", tw.length === 2 && tw[0].id === webReport.id && tw[1].id === webAdmin.id && tw.every((x) => x.sign === "web") &&
+    tw[0].address.endsWith("/testsite/signup") && tw[1].address.endsWith("/testsite/login"), JSON.stringify(tw));
+  // another device saved the new password in one of them meanwhile: the
+  // second try after the conflict leaves the other one alone
+  await web2({ password: "Twice-Pass-1" });
+  const again = await bg("pending", { index: 0, action: "update", target: webAdmin.id }).then(() => "done", (e) => e.message);
+  step("saved by another device meanwhile: no other login is changed", again === "done" && (await bg("status")).pending === 0 && (await bg("secret", { id: webAdmin.id, field: "password" })).value === "Web-Admin-1", again);
+  // the login got another user name meanwhile: it does not take the password
+  await submit("admin", "Twice-Pass-2", other);
+  await web2({ username: "somebody", password: "Web-Report-1" });
+  const moved = await bg("pending", { index: 0, action: "update", target: webReport.id }).then(() => "saved", (e) => e.message);
+  step("the login belongs to another user meanwhile: refused", moved !== "saved" && (await bg("secret", { id: webReport.id, field: "password" })).value === "Web-Report-1" && (await bg("status")).pending === 1, moved);
+  await bg("pending", { index: 0, action: "dismiss" });
+  await web2({ username: "report", urls: [other], password: "Web-Report-1" });
+  await bg("sync");
   // several sign-ins: a changed password goes into the one with that user
   // name (what the item holds then is checked on the server's side)
   for (const [user, pass, item] of [["admin", "Web-Admin-2", webAdmin], ["report", "Web-Report-2", webReport]]) {

@@ -139,10 +139,10 @@ function showMarks() {
   if (!n) { bar.replaceChildren(); return; }
   const may = marks().some((id) => canMove(C.S.items.get(id)));
   const merge = n > 1 && marks().every((id) => canMove(C.S.items.get(id)) && C.S.items.get(id).data.type === "login");
-  bar.replaceChildren(el("b", { text: t("%d selected", n) }),
+  bar.replaceChildren(...[el("b", { text: t("%d selected", n) }),
     may ? button(t("Move to…"), { class: "secondary sm", icon: "move", onclick: () => moveDialog({ items: marks() }) }) : null,
     merge ? button(t("Merge into one item"), { class: "secondary sm", icon: "layers", onclick: () => mergeDialog(marks()) }) : null,
-    button(t("Clear the selection"), { class: "ghost sm", icon: "x", onclick: clearMarks }));
+    button(t("Clear the selection"), { class: "ghost sm", icon: "x", onclick: clearMarks })].filter(Boolean));
 }
 
 // markBar is the line above the list with what is marked.

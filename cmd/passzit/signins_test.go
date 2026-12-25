@@ -62,7 +62,7 @@ func TestRotateFurtherSignIn(t *testing.T) {
 	main, other := s.data["login"], s.entry(1)
 	delete(other, "rotation")
 	out, _, err := output(t, func() error { return cmdRotate([]string{"--due"}) })
-	if err != nil || !strings.Contains(out, "changed: Backup (ssh:bzadmin@127.0.0.1)") {
+	if err != nil || !strings.Contains(out, "changed: Backup (ssh:bzadmin@"+dev.addr+")") {
 		t.Fatalf("%q %v", out, err)
 	}
 	e := s.entry(0)
@@ -139,7 +139,8 @@ func TestRotateWhichSignIn(t *testing.T) {
 	dev := startDevice(t, "root", "Old-Pass-1")
 	s := startServer(t, "personal", dev)
 	s.twoLogins(dev, "admin", "root")
-	if err := cmdRotate([]string{"Backup"}); err == nil || !strings.Contains(err.Error(), "ssh:admin@127.0.0.1, ssh:root@127.0.0.1") {
+	s.entry(1)["connect"].(map[string]any)["tool"] = "winscp" // its port is the SSH port too
+	if err := cmdRotate([]string{"Backup"}); err == nil || !strings.Contains(err.Error(), "ssh:admin@"+dev.addr+", winscp:root@"+dev.addr) {
 		t.Fatal(err)
 	}
 	if out, _, err := output(t, func() error { return cmdRotate([]string{"--dry-run", "--login=ADMIN", "Backup"}) }); err != nil || !strings.Contains(out, "ssh:admin@") || strings.Contains(out, "root") {
@@ -257,4 +258,190 @@ func FuzzSignIns(f *testing.F) {
 		_ = it.matches("x")
 		_, _ = chooseSignIn(it, "notes", "")
 	})
+}
+
+// Without ids a sign-in is known by its place only. When the list changes
+// while the device gets the new password, no other sign-in takes it: it
+// stays in the hidden field, and the message says so.
+func TestRotateListMoves(t *testing.T) {
+	setup := func(t *testing.T) (*fakeDevice, *fakeServer) {
+		dev := startDevice(t, "b", "Old-Pass-1")
+		s := startServer(t, "personal", dev)
+		s.twoLogins(dev, "a", "b", "c")
+		for i := range 3 {
+			delete(s.entry(i), "id")
+		}
+		return dev, s
+	}
+	t.Run("one before it is removed", func(t *testing.T) {
+		dev, s := setup(t)
+		s.put = func(n int, w http.ResponseWriter) bool {
+			if n == 2 {
+				s.data["logins"] = s.list("logins")[1:]
+				s.revision++
+			}
+			return false
+		}
+		if err := cmdRotate([]string{"Backup", "--login", "b"}); err == nil || dev.password() == "Old-Pass-1" {
+			t.Fatalf("%v, device %q", err, dev.password())
+		}
+		f := s.list("fields")
+		if len(f) != 1 || f[0].(map[string]any)["value"] != dev.password() || s.entry(0)["password"] != "Old-Pass-1" || s.entry(1)["password"] != "Old-Pass-1" {
+			t.Fatalf("%v", s.data)
+		}
+	})
+	t.Run("the main one is exchanged", func(t *testing.T) {
+		dev := startDevice(t, "root", "Old-Pass-1")
+		s := startServer(t, "personal", dev)
+		main := s.data
+		s.twoLogins(dev, "other")
+		s.data["login"], s.data["connect"], s.data["rotation"] = main["login"], main["connect"], main["rotation"]
+		s.put = func(n int, w http.ResponseWriter) bool {
+			if n == 2 { // the same password, another account
+				s.data["login"].(map[string]any)["username"], s.entry(0)["username"] = "other", "root"
+				s.revision++
+			}
+			return false
+		}
+		_, msg, err := output(t, func() error { return cmdRotate([]string{"Backup", "--login", "root"}) })
+		f := s.list("fields")
+		if err == nil || !strings.Contains(msg, "the device has the NEW password") || !strings.Contains(msg, "hidden field") || strings.Contains(msg, dev.password()) ||
+			len(f) != 1 || f[0].(map[string]any)["value"] != dev.password() || s.password() != "Old-Pass-1" || s.entry(0)["password"] != "Old-Pass-1" {
+			t.Fatalf("%v %q %v", err, msg, s.data)
+		}
+		// without the field the message is the only copy
+		dev.pw = "Old-Pass-1"
+		s.data["login"].(map[string]any)["username"], s.entry(0)["username"] = "root", "other"
+		s.data["fields"], s.puts = nil, 0
+		s.put = func(n int, w http.ResponseWriter) bool {
+			if n == 2 {
+				s.data["login"].(map[string]any)["username"], s.data["fields"] = "other", nil
+				s.revision++
+			}
+			return false
+		}
+		if _, msg, err := output(t, func() error { return cmdRotate([]string{"Backup", "--login", "root"}) }); err == nil || !strings.Contains(msg, dev.password()) {
+			t.Fatalf("lost: %v %q", err, msg)
+		}
+	})
+	t.Run("replaced during the question", func(t *testing.T) {
+		dev := startDevice(t, "root", "Old-Pass-1")
+		s := startServer(t, "shared", dev)
+		answer(t, true, "yes\n")
+		reads := 0
+		s.synced = func() {
+			if reads++; reads == 2 { // after the user said yes to 127.0.0.1
+				s.data["connect"].(map[string]any)["host"] = "localhost"
+				s.revision++
+			}
+		}
+		if err := cmdRotate([]string{"Switch"}); err == nil || s.puts != 0 || dev.password() != "Old-Pass-1" {
+			t.Fatalf("%v, %d saves, device %q", err, s.puts, dev.password())
+		}
+	})
+}
+
+// A device merged from two items has one account twice: both get the new
+// password, in one save. Another account, and the same one behind another
+// SSH port, do not.
+func TestRotateSameAccountTwice(t *testing.T) {
+	dev := startDevice(t, "root", "Old-Pass-1")
+	s := startServer(t, "personal", dev)
+	s.twoLogins(dev, "root", "root", "root", "root")
+	s.entry(1)["id"], s.entry(1)["connect"].(map[string]any)["tool"] = "scp", "winscp"
+	s.entry(2)["id"], s.entry(2)["connect"].(map[string]any)["port"] = "nat", 2201.0
+	s.entry(3)["id"], s.entry(3)["password"] = "pw", "Another-1"
+	for _, i := range []int{2, 3} {
+		delete(s.entry(i), "rotation")
+	}
+	out, errOut, err := output(t, func() error { return cmdRotate([]string{"--due"}) })
+	if err != nil || strings.Count(out, "changed: Backup") != 2 && !strings.Contains(out, "already changed: ") {
+		t.Fatalf("%q %q %v", out, errOut, err)
+	}
+	for i := range 2 {
+		if h, _ := s.entry(i)["history"].([]any); s.entry(i)["password"] != dev.password() || len(h) != 1 || s.entry(i)["passwordChanged"] == nil {
+			t.Fatalf("entry %d: %v", i, s.entry(i))
+		}
+	}
+	if s.entry(2)["password"] != "Old-Pass-1" || s.entry(3)["password"] != "Another-1" || s.puts != 2 || s.password() != "Web-Pass-1" {
+		t.Fatalf("%d saves: %v", s.puts, s.data)
+	}
+}
+
+func TestSameAccountPorts(t *testing.T) {
+	at := func(tool, host string, port any) map[string]any {
+		return map[string]any{"username": "adm", "password": "old", "connect": map[string]any{"tool": tool, "host": host, "port": port}}
+	}
+	list := []any{at("rdp", "SRV", 0.0), at("rdp", "srv", 3390.0), at("ssh", "srv", 22.0), at("winscp", "srv", 0.0), at("ssh", "srv2", 0.0), map[string]any{"username": "adm", "password": "old", "urls": []any{"https://srv"}}}
+	d := map[string]any{"type": "login", "login": map[string]any{"username": "adm", "password": "old"}, "connect": map[string]any{"tool": "vnc", "host": "srv"}, "logins": list}
+	n := 0
+	sameAccount(d, device{addr: "srv:22", user: "adm", old: "old"}, func(h, l map[string]any) { n++; l["password"] = "new" })
+	got := []any{d["login"].(map[string]any)["password"]}
+	for _, e := range list {
+		got = append(got, e.(map[string]any)["password"])
+	}
+	if want := []any{"new", "new", "old", "new", "new", "old", "old"}; !reflect.DeepEqual(got, want) || n != 4 {
+		t.Fatalf("%v", got)
+	}
+	sameAccount(d, device{addr: "srv:2201", user: "adm", old: "old"}, func(h, l map[string]any) { t.Fatal("behind another port") })
+}
+
+// Sign-ins that differ only in the port, or in nothing, can be named.
+func TestLoginNames(t *testing.T) {
+	refs := []signInRef{newRef("", "admin", "", "", "", "https://10.0.0.1:8443/x"), newRef("w2", "admin", "", "", "", "10.0.0.1:9443"), newRef("v6", "admin", "ssh", "fd00::1", "2222", ""),
+		newRef("t1", "admin", "ssh", "sw", "0", ""), newRef("t2", "admin", "ssh", "sw", "", "")}
+	for want, i := range map[string]int{"admin@10.0.0.1:8443": 0, "web:admin@10.0.0.1:9443": 1, "w2": 1, "ssh:admin@[fd00::1]:2222": 2, "admin@fd00::1": 2, "t2": 4} {
+		if got, err := pickSignIn(refs, want); err != nil || got != i {
+			t.Errorf("%s: %d %v", want, got, err)
+		}
+	}
+	if _, err := pickSignIn(refs, "admin@10.0.0.1"); err == nil || !strings.Contains(err.Error(), "web:admin@10.0.0.1:9443") || !strings.Contains(err.Error(), "ssh:admin@sw (t2)") {
+		t.Error(err)
+	}
+	// an id made to look like a user name does not take its place
+	refs[4].id = "ADMIN"
+	refs[0].user, refs[0].id = "ADMIN2", ""
+	if _, err := pickSignIn([]signInRef{{user: "root", kind: "ssh"}, {id: "root", user: "x", kind: "ssh"}}, "root"); err == nil {
+		t.Error("an id stands in for a user name")
+	}
+}
+
+// An item with thousands of entries does not hold up the commands, and
+// what they do not show is not lost in a save.
+func TestManySignIns(t *testing.T) {
+	dev := startDevice(t, "root", "Old-Pass-1")
+	s := startServer(t, "personal", dev)
+	s.twoLogins(dev, "root")
+	for i := range 20000 {
+		s.data["logins"] = append(s.list("logins"), map[string]any{"username": i})
+	}
+	b, _ := json.Marshal(s.data)
+	start := time.Now()
+	var it item
+	it.readSignIns(b)
+	if len(it.Signs) != maxSignIns+1 {
+		t.Fatalf("%d sign-ins", len(it.Signs))
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %s", d)
+	}
+	if err := cmdRotate([]string{"Backup", "--login", "root"}); err != nil || len(s.list("logins")) != 20001 || s.entry(0)["password"] != dev.password() {
+		t.Fatalf("%v, %d left", err, len(s.list("logins")))
+	}
+}
+
+// What found one item before items had several sign-ins still does.
+func TestFindNarrowFirst(t *testing.T) {
+	a, b := item{ID: "a", Personal: true}, item{ID: "b", Personal: true}
+	a.Data = itemData{Name: "One", Login: &loginData{Username: "octo", URLs: []string{"https://git.example"}}}
+	b.Data = itemData{Name: "Two", Login: &loginData{Username: "x", URLs: []string{"https://two.example", "https://git.example/two", "https://only.example"}}}
+	if it, err := find([]item{a, b}, "git.example"); err != nil || it.ID != "a" {
+		t.Fatalf("%v %v", it.ID, err)
+	}
+	if it, err := find([]item{a, b}, "only.example"); err != nil || it.ID != "b" {
+		t.Fatalf("%v %v", it.ID, err)
+	}
+	if !b.matches("git.example") {
+		t.Fatal("list looks everywhere")
+	}
 }

@@ -53,6 +53,7 @@ func init() {
 		}
 		catalogs[l.Code] = m
 	}
+	jsTexts = append(jsTexts, jsLabels()...)
 }
 
 func validLang(code string) bool {
@@ -101,6 +102,34 @@ var jsTexts = func() []string {
 	sort.Strings(out)
 	return out
 }()
+
+// jsLabels are the texts the scripts keep in lists and translate later
+// (t(k.label)): strings that are known to the catalogs and in no t("…").
+func jsLabels() []string {
+	have := map[string]bool{}
+	for _, k := range jsTexts {
+		have[k] = true
+	}
+	var out []string
+	str := regexp.MustCompile("\"((?:[^\"\\\\\\n]|\\\\.)+)\"")
+	_ = fs.WalkDir(staticFS, "static", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return err
+		}
+		b, _ := staticFS.ReadFile(p)
+		for _, line := range strings.Split(string(b), "\n") {
+			for _, m := range str.FindAllStringSubmatch(line, -1) {
+				var s string
+				if json.Unmarshal([]byte("\""+m[1]+"\""), &s) == nil && !have[s] && catalogs[Languages[1].Code][s] != "" {
+					have[s] = true
+					out = append(out, s)
+				}
+			}
+		}
+		return nil
+	})
+	return out
+}
 
 // handleI18n serves the translations of the browser scripts.
 func (s *Server) handleI18n(w http.ResponseWriter, r *http.Request) {

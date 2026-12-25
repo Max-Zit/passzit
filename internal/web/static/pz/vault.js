@@ -17,7 +17,7 @@ import { initRequests, openRequests, refreshCount as refreshRequests } from "./r
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn } from "./item.js";
-import { initSignIns, KIND_ICONS, TOOL_NAMES, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, newPassword, moreSignIns } from "./signins.js";
+import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, newPassword, moreSignIns } from "./signins.js";
 import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange } from "./arrange.js";
 
 // The largest sealed item the server takes (store.MaxItemData).
@@ -1010,7 +1010,13 @@ function tagsOf(d) {
   return [...kinds.slice(0, SHOW - 1).map(kindTag), el("span", { class: "vtag more", title: rest.map((k) => kindTag(k).textContent).join(", "), text: "+" + rest.length })];
 }
 
+// itemRow is the line of an item. One that cannot be drawn (its content is
+// written by others) does not take the list with it.
 function itemRow(it, depth, extra) {
+  try { return drawRow(it, depth, extra); } catch (e) { return drawRow(Object.assign({}, it, { data: null }), depth, extra); }
+}
+
+function drawRow(it, depth, extra) {
   const d = it.data || {};
   const kind = kindOf(d);
   const sub = [subtitle(d), extra].filter(Boolean).join(" · ");
@@ -1025,7 +1031,7 @@ function itemRow(it, depth, extra) {
     // its connections: one button for each program
     const cons = connectionsOf(d);
     for (const tool of new Set(cons.map((s) => s.data.connect.tool))) {
-      const of = cons.filter((s) => s.data.connect.tool === tool), label = t("Connect with %s", TOOL_NAMES[tool] || tool);
+      const of = cons.filter((s) => s.data.connect.tool === tool), label = t("Connect with %s", toolName(tool));
       const b = rowBtn(kindIcon(tool), label, of.length === 1 ? () => connectItem(it, of[0].id) : (btn) => popMenu(btn, label, choices(of, (s) => connectItem(it, s.id))), of.length > 1);
       if (of.length > 1) b.append(el("small", { text: String(of.length) }));
       acts.append(b);
@@ -1228,7 +1234,7 @@ function renderDetail() {
   if (d.passkey) rows.push(field(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · ") + (d.passkey.created ? " · " + t("Created %s", fmtDate(d.passkey.created)) : ""), { copy: false }));
   for (const s of many ? [] : connectionsOf(d)) {
     const c = s.data.connect;
-    rows.push(field(t("Remote connection"), (TOOL_NAMES[c.tool] || c.tool) + " · " + (c.user ? c.user + "@" : "") + c.host + (c.port ? ":" + c.port : ""), { copy: false }));
+    rows.push(field(t("Remote connection"), (toolName(c.tool)) + " · " + (c.user ? c.user + "@" : "") + c.host + (c.port ? ":" + c.port : ""), { copy: false }));
   }
   if (d.notes) rows.push(el("div", { class: "vfield" }, el("label", { text: t("Notes") }), noShow ? el("p", { class: "small muted", text: t("Hidden: you may use this item, not read it.") }) : el("pre", { class: "vnotes", text: d.notes })));
   rows.push(docField(it, noShow));
@@ -1264,7 +1270,7 @@ function signInBlock(it, s) {
   const l = v.login || {}, href = safeHref((l.urls || []).find((u) => safeHref(u)));
   const head = el("div", { class: "row vsignhead" }, el("span", { class: "row vtags" }, ...signInTags(v)), el("b", { text: signInName(v) }));
   if (!it.deleted_at) {
-    if (c) head.append(button(t("Connect with %s", TOOL_NAMES[c.tool] || c.tool), { class: "secondary sm", icon: KIND_ICONS[c.tool] || "terminal", onclick: () => connectItem(it, s.id) }));
+    if (c) head.append(button(t("Connect with %s", toolName(c.tool)), { class: "secondary sm", icon: toolIcon(c.tool), onclick: () => connectItem(it, s.id) }));
     if (href) head.append(button(t("Open the website"), { class: "secondary sm", icon: "globe", onclick: () => window.open(href, "_blank", "noopener,noreferrer") }));
   }
   const changed = changedText(v).replace(/^ · /, "");
@@ -1869,7 +1875,7 @@ function openImport() {
         // files and documentation stay on the server they came from (the items
         // only point to them there): they are not imported
         let dropped = 0;
-        parsed = { format: "PassZit", items: (payload.items || []).map((d) => {
+        parsed = { format: "PassZit", items: (payload.items || []).map(tidyItem).filter(Boolean).map((d) => {
           const x = Object.assign({}, d, { folder: d.folderName || "" });
           if ((x.attachments || []).length || x.doc) dropped++;
           delete x.attachments; delete x.doc;

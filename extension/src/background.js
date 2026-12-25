@@ -303,11 +303,16 @@ function signIn(id) {
   return data ? pickSignIn(it, sign, data) : null;
 }
 
-// allSignIns lists those of all items that are not in the trash.
+// allSignIns lists those of all items that are not in the trash; several
+// tells whether the item has others too. A member of a shared vault can
+// write an item with thousands: only the first ones are looked at (they
+// all stay in the item).
+const MAX_LISTED = 100;
 function* allSignIns() {
   for (const it of S.items.values()) {
     if (!it.data || it.deleted_at || it.data.type === "folder") continue;
-    for (const s of signIns(it.data)) yield pickSignIn(it, s.id, s.data);
+    const all = signIns(it.data);
+    for (const s of all.slice(0, MAX_LISTED)) yield Object.assign(pickSignIn(it, s.id, s.data), { several: all.length > 1 });
   }
 }
 
@@ -315,17 +320,50 @@ function* allSignIns() {
 // sign-ins stay as they are.
 function saveSignIn(it, data) { return saveItem(it.base, withSignIn(it.base.data, it.sign, data)); }
 
+// connectionOf is where the connection of a sign-in goes and as whom: what a
+// question shows. The item may change while the user reads it, so the answer
+// holds only while this is still the same.
+function connectionOf(it) {
+  const c = it && !it.deleted_at && it.data.connect;
+  return c && c.tool ? JSON.stringify([it.id, it.vault_id, c.tool, c.host || "", c.port || 0, (it.data.login && it.data.login.username) || c.user || ""]) : "";
+}
+
 // ---- matching
 
-function summary(it, how) {
+// signKind is the kind of a sign-in: its program, "web" or "".
+function signKind(d) {
+  return d.connect && d.connect.tool ? d.connect.tool : (d.login && d.login.urls || []).some(Boolean) ? "web" : "";
+}
+
+function pagePath(u) {
+  try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u : "https://" + u).pathname.replace(/\/+$/, ""); } catch (e) { return ""; }
+}
+
+// nearness of a saved website to a page: 2 the very address, 1 its host and
+// port, 0 another one.
+function nearness(u, url) {
+  const a = parse(u), b = parse(url);
+  if (!a || !b || a.host !== b.host) return 0;
+  return pagePath(u) === pagePath(url) ? 2 : 1;
+}
+
+// addressOf tells sign-ins with the same user name apart: the address of the
+// connection, or the website (the one closest to the page url).
+function addressOf(d, url) {
+  if (d.connect && d.connect.tool) return ((d.connect.host || "") + (d.connect.port ? ":" + d.connect.port : "")).slice(0, 120);
+  const urls = (d.login && d.login.urls || []).filter((u) => parse(u));
+  const u = url ? urls.slice().sort((a, b) => nearness(b, url) - nearness(a, url))[0] : urls[0];
+  return u ? (parse(u).host + pagePath(u)).slice(0, 120) : "";
+}
+
+function summary(it, how, url) {
   const d = it.data;
-  const several = signIns(it.base.data).length > 1;
   const c = d.connect && d.connect.tool ? { tool: d.connect.tool, host: d.connect.host || "", port: d.connect.port || 0 } : null;
   return { id: it.id, name: d.name || "", username: d.login && d.login.username || (c && d.connect.user) || "", type: d.type, match: how || "",
     vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id),
     site: (parse((d.login && d.login.urls || [])[0]) || {}).hostname || (c ? c.host : ""), hasPassword: !!(d.login && d.login.password), hasTotp: !!(d.login && d.login.totp), favorite: !!d.favorite, connect: c,
     // which one it is, for items with several
-    sign: !several ? "" : c ? c.tool : (d.login && d.login.urls || []).some(Boolean) ? "web" : "" };
+    sign: it.several ? signKind(d) : "", address: addressOf(d, url) };
 }
 
 // devicesFor lists the items that belong to a device: a connection to its
@@ -375,7 +413,7 @@ async function helperAllowed() {
 
 async function connectItem(id, via) {
   const it = S.keys ? signIn(id) : null;
-  if (!it || !it.data.connect) throw new Error(t("Not found."));
+  if (!it || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
   if (!(await helperAllowed())) throw new Error(t("Switch on \"Open connections\" in the settings first."));
   armLock();
   const d = it.data, c = d.connect;
@@ -412,7 +450,7 @@ function matchesFor(url) {
     // exact: this very host and port (filled without asking); other hosts
     // of the site and other ports are listed, but filling them asks first
     // (savedHost: the address it was saved for)
-    if (best) out.push(Object.assign(summary(it, best), { exact: same, savedHost: saved, localNet: best === "host" && localNet(url) }));
+    if (best) out.push(Object.assign(summary(it, best, url), { exact: same, savedHost: saved, localNet: best === "host" && localNet(url) }));
   }
   return out.sort((a, b) => (a.match === b.match ? 0 : a.match === "host" ? -1 : 1) || a.name.localeCompare(b.name));
 }
@@ -891,8 +929,10 @@ async function offerConsoleOpen(req, origin, device, tab) {
   const user = (it.data.login && it.data.login.username) || it.data.connect.user || "", port = it.data.connect.port || 0;
   // the answer holds for this login as it is: with another user or port the
   // user is asked again
-  const key = origin + " " + req.tool + " " + req.host.toLowerCase() + " " + it.id + " " + port + " " + user;
-  if ((await settings()).openAllowed.includes(key)) { consoleConnect(it.id, tab); return true; }
+  const key = origin + " " + req.tool + (req.tool === "custom" ? "/" + it.data.connect.tool : "") + " " + req.host.toLowerCase() + " " + it.id + " " + port + " " + user;
+  const shown = connectionOf(it);
+  const open = () => { if (connectionOf(consoleLogin(req)) === shown) consoleConnect(it.id, tab); };
+  if ((await settings()).openAllowed.includes(key)) { open(); return true; }
   askUser("consoleOpen", { origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
     user, port, vault: vaultName(it.vault_id) }, tab).then(async (r) => {
     if (!r.ok || !S.keys) return;
@@ -900,9 +940,7 @@ async function offerConsoleOpen(req, origin, device, tab) {
       const cur = await settings();
       if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
     }
-    const again = consoleLogin(req);
-    const c = again && again.data.connect; // the login the user saw
-    if (again && again.id === it.id && (c.port || 0) === port && ((again.data.login && again.data.login.username) || c.user || "") === user) consoleConnect(again.id, tab);
+    open(); // the login the user saw, or nothing
   }).catch(() => {});
   return true;
 }
@@ -1100,7 +1138,8 @@ async function syncCapture() {
 // first: a login in a shared vault is changed only when the user picks it
 // (its manager may have put it there). Only a login of this very host is
 // offered for an update (another host of the same site must not change it).
-function savedAs(url, username, password) {
+// page is the address of the page: the login saved for it comes first.
+function savedAs(url, username, password, page) {
   const ids = [];
   for (const m of matchesFor(url)) {
     if (m.match !== "host") continue;
@@ -1109,14 +1148,22 @@ function savedAs(url, username, password) {
     if (it.data.login.password === password) return true;
     ids.push(it);
   }
-  return ids.sort((a, b) => (b.vault_id === S.personal) - (a.vault_id === S.personal) ||
+  const near = (it) => Math.max(0, ...(it.data.login.urls || []).map((u) => nearness(u, page || url)));
+  return ids.sort((a, b) => (b.vault_id === S.personal) - (a.vault_id === S.personal) || near(b) - near(a) ||
     vaultName(a.vault_id).localeCompare(vaultName(b.vault_id), undefined, { sensitivity: "base" })).map((it) => it.id);
+}
+
+// takesOffer tells whether a login still is what a save offer can update: the
+// item may have changed since the offer was made.
+function takesOffer(it, p) {
+  return !!(it && !it.deleted_at && it.data.login && (it.data.login.username || "") === p.username && (it.data.login.urls || []).some((u) => match(u, p.url) === "host"));
 }
 
 // updateTargets are the logins a save offer can update, for the popup.
 function updateTargets(p) {
-  return (p.updates || []).map((id) => signIn(id)).filter((it) => it && it.data.login)
-    .map((it) => ({ id: it.id, name: it.data.name || "", vault: vaultName(it.vault_id), own: it.vault_id === S.personal }));
+  return (p.updates || []).map((id) => signIn(id)).filter((it) => takesOffer(it, p))
+    .map((it) => ({ id: it.id, name: it.data.name || "", vault: vaultName(it.vault_id), own: it.vault_id === S.personal,
+      sign: signIns(it.base.data).length > 1 ? signKind(it.data) : "", address: addressOf(Object.assign({}, it.data, { connect: null }), p.page || p.url) }));
 }
 
 // recheckPending looks again at the save offers once the vault is open or
@@ -1125,7 +1172,8 @@ function updateTargets(p) {
 function recheckPending() {
   if (!S.keys) return;
   S.pending = livePending().filter((p) => {
-    const known = savedAs(p.url, p.username, p.password);
+    const known = savedAs(p.url, p.username, p.password, p.page);
+    p.updates = [];
     if (known === true) return false;
     p.updates = known;
     delete p.update; // the one id of 0.9.5 and before
@@ -1146,7 +1194,7 @@ async function capture(msg, sender) {
   const username = String(msg.username || "").slice(0, 500);
   let updates = [];
   if (S.keys) {
-    const known = savedAs(pageURL, username, msg.password);
+    const known = savedAs(pageURL, username, msg.password, pageURL);
     if (known === true) return; // already saved
     updates = known;
   }
@@ -1155,7 +1203,7 @@ async function capture(msg, sender) {
   const rest = livePending().filter((p) => !(p.site === page.site && p.username === username));
   const same = rest.filter((p) => p.site === page.site);
   S.pending = rest.filter((p) => p.site !== page.site || same.indexOf(p) >= same.length - 1).slice(-4);
-  S.pending.push({ id: pz.b64u(pz.random(9)), url: page.origin, site: page.site, host: page.hostname, username, password: msg.password, updates, at: Date.now() });
+  S.pending.push({ id: pz.b64u(pz.random(9)), url: page.origin, page: page.origin + sp.pathname.slice(0, 500), site: page.site, host: page.hostname, username, password: msg.password, updates, at: Date.now() });
   if (S.keys) await persist();
   await badge();
 }
@@ -1249,13 +1297,18 @@ async function savePending(index, action, id, target, accept) {
   saving.add(p);
   try {
     if (action === "save" || action === "update" || action === "new") {
+      // chosen once: a second try never goes to another login
+      const to = action === "new" ? "" : offerTarget(p, target);
       try {
-        await saveOffer(p, action, target, accept);
+        await saveOffer(p, to, accept);
       } catch (e) {
         if (e.status !== 409 || e.code !== "stale") throw e;
         // changed on another device meanwhile: once more on the new version
         await sync(false);
-        await saveOffer(p, action, target, accept);
+        if (S.pending.includes(p)) await saveOffer(p, to, accept);
+        // the sync dropped the offer: saved already by the other device, or
+        // too old by now
+        else if (!S.keys || savedAs(p.url, p.username, p.password) !== true) throw new Error(t("This offer is no longer open."));
       }
     }
     S.pending = S.pending.filter((x) => x !== p);
@@ -1266,15 +1319,18 @@ async function savePending(index, action, id, target, accept) {
   await badge();
 }
 
-async function saveOffer(p, action, target, accept) {
-  let it = null;
-  if (action === "save" || action === "update") {
-    const ids = (p.updates || []).filter((x) => signIn(x));
-    const pick = target ? ids.find((x) => x === target) : ids.find((x) => signIn(x).vault_id === S.personal);
-    if (target && !pick) throw new Error(t("Not found."));
-    if (!pick && ids.length) throw new Error(t("Choose the login to update."));
-    it = pick ? signIn(pick) : null;
-  }
+// offerTarget is the id of the login an offer updates ("": a new one).
+function offerTarget(p, target) {
+  const ids = (p.updates || []).filter((x) => takesOffer(signIn(x), p));
+  const pick = target ? ids.find((x) => x === target) : ids.find((x) => signIn(x).vault_id === S.personal);
+  if (target && !pick) throw new Error(t("Not found."));
+  if (!pick && ids.length) throw new Error(t("Choose the login to update."));
+  return pick || "";
+}
+
+async function saveOffer(p, to, accept) {
+  const it = to ? signIn(to) : null;
+  if (to && !takesOffer(it, p)) throw new Error(t("Not found."));
   const now = new Date().toISOString();
   if (it) {
     if (it.data.login.password === p.password) return; // saved already
@@ -1555,10 +1611,12 @@ const handlers = {
     const id = msg.id + (sign ? "#" + sign : "");
     const it = signIn(id);
     if (!it || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
-    const c = it.data.connect;
+    const c = it.data.connect, shown = connectionOf(it);
     const r = await askUser("pageConnect", { origin: senderPage(sender).origin, name: it.data.name || "", host: c.host || "", tool: c.tool || "",
       user: (it.data.login && it.data.login.username) || c.user || "", port: c.port || 0, vault: vaultName(it.vault_id) }, sender.tab.id);
     if (!r.ok || !S.keys) throw new Error(t("Not opened: this was not confirmed in the PassZit window."));
+    // the item may have changed while the question was open
+    if (connectionOf(signIn(id)) !== shown) throw new Error(t("This item was changed in the meantime. Open it again and repeat the change."));
     const res = await connectItem(id);
     if (!res.copy) return { ok: true };
     const copiedOK = await writeClipboard(res.value || "");

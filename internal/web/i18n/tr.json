@@ -207,6 +207,7 @@
   "Change the password on the device": "Cihazdaki parolayı değiştir",
   "Change to the vault key": "Kasa anahtarına geç",
   "Changed %s": "Değiştirildi %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "Bu arada başka bir cihazda değiştirildi ve çöp kutusuna taşınmadı: %s",
   "Check accounts in the directory": "Hesapları dizinde denetle",
   "Check now": "Şimdi denetle",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "Yedeği Ayarlar → Konsol yedeği altında kontrol edin. Bu bildirim, bir yedek başarılı olana kadar günde bir kez gelir.",

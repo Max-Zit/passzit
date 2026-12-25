@@ -66,8 +66,9 @@ try {
   w.open = (u) => { opened.push(u); return null; };
   w.addEventListener("message", (e) => { if (e.data && /^pz-connect/.test(e.data.type)) posted.push(e.data); });
 
+  step("an item with a strange program is shown", !!row("Strange") && !!row("Strange 2"));
   step("every kind has its tag", tags("Two") === "SSH,Web" && tags("One") === "Web", tags("Two"));
-  step("the chips count it under each kind", chip("SSH") === "3" && chip("Websites") === "4" && chip("All") === "7", [chip("SSH"), chip("Websites"), chip("All")]);
+  step("the chips count it under each kind", chip("SSH") === "3" && chip("Websites") === "4" && chip("All") === "9", [chip("SSH"), chip("Websites"), chip("All")]);
   step("both users are shown", row("Two").querySelector("small").textContent === "admin, bzadmin", row("Two").querySelector("small").textContent);
 
   // copying asks which one
@@ -157,7 +158,7 @@ try {
   click(row("Plain").querySelector("a"));
   click(row("One").querySelector("a"), { ctrlKey: true });
   await until("the marks", () => shown(doc().getElementById("vmarks")));
-  step("a note cannot be merged", !byText("button", "Merge into one item", doc()));
+  step("a note cannot be merged", !byText("button", "Merge into one item", doc()) && !/null/.test(doc().getElementById("vmarks").textContent), doc().getElementById("vmarks").textContent);
   await press("Clear the selection");
   click(row("Backup - 10.0.0.3 - SSH").querySelector("a"));
   click(row("Backup - 10.0.0.3 - Web").querySelector("a"), { ctrlKey: true });
@@ -189,7 +190,7 @@ try {
   type(doc().querySelector(".vsearch"), "");
   click(nav("Password health"));
   await until("the health check", () => /strong, unique/.test(top().innerText));
-  step("every sign-in is checked", /of 8 logins/.test(top().innerText), top().innerText.replace(/\s+/g, " ").slice(0, 120));
+  step("every sign-in is checked", /of 10 logins/.test(top().innerText), top().innerText.replace(/\s+/g, " ").slice(0, 120));
   await label("Close");
 
   // the modules by themselves: hostile data, merging, export
@@ -202,6 +203,16 @@ try {
   step("an unknown sign-in is nobody's", signInData(h, "nope") === null && signInData(h, "__proto__") === null);
   const back = withSignIn(h, "ok", Object.assign({}, signInData(h, "ok"), { login: { username: "u", password: "p", totp: "", urls: [] } }));
   step("one changed, the others stay", back.logins[1].password === "p" && back.logins[0] === h.logins[0] && back.login === h.login);
+  const { mergePlan } = await import("/static/pz/signins.js");
+  const it = (id, data) => ({ id, vault_id: "v", data: Object.assign({ type: "login", name: id, notes: "", fields: [] }, data) });
+  const cred = { username: "r", password: "p", urls: [] }, dev = { tool: "ssh", host: "h", port: 0 };
+  let p = mergePlan([it("a", { login: cred, connect: dev }), it("b", { login: cred, connect: dev, rotation: { method: "linux", days: 30 } })]);
+  step("the automatic change is kept", !p.data.logins && p.data.rotation && p.data.rotation.days === 30, JSON.stringify(p.data));
+  p = mergePlan([it("a", { login: { username: "", password: "", urls: [] }, doc: { file: { id: "x" } } }), it("b", { login: cred, connect: dev })]);
+  step("no empty main sign-in", p.keep.id === "a" && !p.data.logins && p.data.login.username === "r" && p.data.connect.host === "h", JSON.stringify(p.data));
+  p = mergePlan([it("a", { login: { username: "x", password: "1", urls: ["https://h"] } }), it("b", { login: { username: "y", password: "2", urls: [] }, connect: dev })]);
+  step("other credentials never get into the main connection", !p.data.connect && p.data.logins[0].connect.host === "h" && p.data.logins[0].password === "2");
+  step("two passkeys are refused", !!mergePlan([it("a", { login: cred, passkey: {} }), it("b", { login: cred, passkey: {} })]).error);
   const { exportCSV, detect } = await import("/static/pz/transfer.js");
   const csv = detect(exportCSV([{ type: "login", name: "Two", login: { username: "a", password: "1", urls: [] }, logins: [{ id: "s", username: "b", password: "2" }] }]));
   step("a CSV file has a line for each", csv.items.length === 2 && csv.items[1].login.username === "b" && csv.items[1].login.password === "2", JSON.stringify(csv.items));

@@ -11,6 +11,9 @@ dpkg -i passzit-server_*.deb
 install -m 0755 passzit-firstboot /usr/local/sbin/passzit-firstboot
 install -m 0644 passzit-firstboot.service /etc/systemd/system/passzit-firstboot.service
 systemctl enable passzit-firstboot.service
+# The first start sets the database password and switches the server on; until
+# then it would only start with a wrong one and start again.
+systemctl disable passzit-server.service
 # Automatic security updates of Debian.
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 # Where to get the source code of the GPL software, and the exact Debian

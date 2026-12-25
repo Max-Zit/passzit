@@ -207,6 +207,7 @@
   "Change the password on the device": "Passwort auf dem Gerät ändern",
   "Change to the vault key": "Auf den Tresorschlüssel umstellen",
   "Changed %s": "Geändert %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "Inzwischen auf einem anderen Gerät geändert und nicht in den Papierkorb verschoben: %s",
   "Check accounts in the directory": "Konten im Verzeichnis prüfen",
   "Check now": "Jetzt prüfen",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "Prüfen Sie die Sicherung unter Einstellungen → Konsolensicherung. Dieser Hinweis kommt einmal am Tag, bis eine Sicherung gelingt.",

@@ -207,6 +207,7 @@
   "Change the password on the device": "Měnit heslo na zařízení",
   "Change to the vault key": "Změnit na klíč trezoru",
   "Changed %s": "Změněno %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "Mezitím změněno na jiném zařízení a nepřesunuto do koše: %s",
   "Check accounts in the directory": "Kontrolovat účty v adresáři",
   "Check now": "Zkontrolovat nyní",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "Zkontrolujte zálohu v části Nastavení → Záloha konzole. Toto upozornění přichází jednou denně, dokud se záloha nepodaří.",

@@ -207,6 +207,7 @@
   "Change the password on the device": "Menjaj lozinku na uređaju",
   "Change to the vault key": "Pređi na ključ trezora",
   "Changed %s": "Izmenjeno %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "U međuvremenu promenjeno na drugom uređaju i nije premešteno u korpu: %s",
   "Check accounts in the directory": "Proveravaj naloge u direktorijumu",
   "Check now": "Proveri sada",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "Proverite rezervnu kopiju u delu Podešavanja → Rezervna kopija konzole. Ovo obaveštenje stiže jednom dnevno dok neka kopija ne uspe.",

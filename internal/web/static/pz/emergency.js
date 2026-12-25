@@ -209,7 +209,7 @@ function grantedRows(d, from) {
   const connection = (c) => {
     if (c && c.tool) add(t("Remote connection"), c.tool.toUpperCase() + " · " + (c.user ? c.user + "@" : "") + (c.host || "") + (c.port ? ":" + c.port : ""));
   };
-  if (d.type === "login" && d.login) {
+  if (d.type === "login") {
     const signs = signIns(d);
     for (const s of signs) {
       const l = s.data.login || {}, c = s.data.connect;
@@ -218,7 +218,7 @@ function grantedRows(d, from) {
       add(t("Password"), l.password, true);
       for (const u of l.urls || []) add(t("Website"), u);
       if (l.totp) out.push(codeRow(l.totp));
-      if (signs.length > 1) connection(c);
+      connection(c);
     }
   }
   if (d.type === "card" && d.card) {
@@ -246,7 +246,7 @@ function grantedRows(d, from) {
   }
   for (const f of d.fields || []) add(f.name || t("Field"), f.value, f.hidden);
   if (d.passkey) add(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · "));
-  if (!(d.type === "login" && signIns(d).length > 1)) connection(d.connect);
+  if (d.type !== "login") connection(d.connect);
   add(t("Notes"), d.notes, true);
   if (d.doc) {
     out.push(el("div", { class: "row" }, el("small", { class: "muted", text: t("Documentation") + ":" }),

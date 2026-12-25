@@ -153,6 +153,61 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 	// harness-fail: saves of items fail like on a server in trouble
 	var failSaves atomic.Bool
 	mux.HandleFunc("/harness-fail", func(w http.ResponseWriter, r *http.Request) { failSaves.Store(r.FormValue("on") == "1") })
+	// harness-device: another device changes the item with several sign-ins
+	// ({ sign, set } for one of them, { trash }), or makes an item with n of
+	// them ({ many: n }; n < 0 answers how many it has now)
+	var many string
+	mux.HandleFunc("/harness-device", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Sign, Trash string
+			Set         map[string]any
+			Many        int
+		}
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if q.Trash != "" { // "trash", "restore"
+			c.must("POST", "/api/items/"+f.device+"/"+q.Trash, nil, nil)
+			return
+		}
+		if q.Many > 0 {
+			many = newUUID()
+			c.must("PUT", "/api/items/"+many, putItemReq{VaultID: evil.own, Data: c.sealItem(evil.own, many, map[string]any{"type": "login", "name": "Hostile many",
+				"login": map[string]any{"username": "u", "urls": []string{}}, "logins": make([]struct{}, q.Many)})}, nil)
+			return
+		}
+		id := f.device
+		if q.Many < 0 {
+			id = many
+		}
+		for _, it := range c.sync(0).Items {
+			if it.ID != id {
+				continue
+			}
+			var d map[string]any
+			b, err := vaultcrypto.Open(c.vaults[it.VaultID], it.Data, vaultcrypto.AADItem(it.VaultID, it.ID))
+			if err != nil || json.Unmarshal(b, &d) != nil {
+				http.Error(w, "cannot be opened", http.StatusInternalServerError)
+				return
+			}
+			logins, _ := d["logins"].([]any)
+			if q.Many < 0 {
+				_, _ = io.WriteString(w, strconv.Itoa(len(logins)))
+				c.must("POST", "/api/items/"+many+"/trash", nil, nil)
+				c.must("DELETE", "/api/items/"+many, nil, nil)
+				return
+			}
+			for _, x := range logins {
+				if e, _ := x.(map[string]any); e["id"] == q.Sign {
+					for k, v := range q.Set {
+						e[k] = v
+					}
+				}
+			}
+			c.must("PUT", "/api/items/"+id, putItemReq{VaultID: it.VaultID, Data: c.sealItem(it.VaultID, id, d), Revision: it.Revision}, nil)
+		}
+	})
 	h := e.srv.Handler()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if failSaves.Load() && r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/items/") {
@@ -322,7 +377,7 @@ func (f *extFixture) steps(t *testing.T) int {
 	var raw []byte
 	select {
 	case raw = <-f.result:
-	case <-time.After(90 * time.Second):
+	case <-time.After(160 * time.Second):
 		t.Fatal("the harness did not report")
 	}
 	var got struct {
@@ -376,7 +431,7 @@ func TestExtensionInBrowser(t *testing.T) {
 	if shots != "" {
 		f.query.Set("stay", "1")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Second)
 	defer cancel()
 	toChrome, ourEnd, err := os.Pipe()
 	if err != nil {

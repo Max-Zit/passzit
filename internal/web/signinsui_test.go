@@ -69,6 +69,11 @@ func TestSignInsInBrowser(t *testing.T) {
 	// the same credentials: one sign-in with both, not two
 	ids["same1"] = put(pv, login("Same A", "root", "Same-1", "", nil, "https://10.0.0.4"))
 	ids["same2"] = put(pv, login("Same B", "root", "Same-1", "", ssh("10.0.0.4")))
+	// a member may write anything into an item: it must not stop the page
+	put(pv, login("Strange", "x", "Strange-1", "", map[string]any{"tool": "constructor", "host": "h"}))
+	strange := login("Strange 2", "x", "Strange-2", "", nil)
+	strange["logins"] = []any{map[string]any{"id": "__proto__", "connect": map[string]any{"tool": "x:toString", "host": "h", "port": "many"}}}
+	put(pv, strange)
 	put(team, login("Team device", "t", "Team-1", "", ssh("10.0.0.5")))
 	driveBrowser(t, br, e.srv.Handler(), "signinsui.js", map[string]string{"email": admin.email, "pw": admin.pw})
 

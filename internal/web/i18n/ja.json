@@ -207,6 +207,7 @@
   "Change the password on the device": "デバイス上のパスワードを変更",
   "Change to the vault key": "保管庫の鍵に変更",
   "Changed %s": "変更 %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "その間に別のデバイスで変更されたため、ごみ箱に移動しませんでした: %s",
   "Check accounts in the directory": "ディレクトリでアカウントを確認",
   "Check now": "今すぐ確認",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "「設定 → コンソールのバックアップ」でバックアップを確認してください。この通知は、バックアップが成功するまで 1 日 1 回届きます。",

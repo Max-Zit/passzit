@@ -207,6 +207,7 @@
   "Change the password on the device": "Wachtwoord op het apparaat wijzigen",
   "Change to the vault key": "Overschakelen op de kluissleutel",
   "Changed %s": "Gewijzigd %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "Intussen op een ander apparaat gewijzigd en niet naar de prullenbak verplaatst: %s",
   "Check accounts in the directory": "Accounts in de directory controleren",
   "Check now": "Nu controleren",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "Controleer de back-up onder Instellingen → Back-up van de console. Deze melding komt eenmaal per dag tot een back-up lukt.",

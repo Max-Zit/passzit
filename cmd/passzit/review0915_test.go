@@ -71,7 +71,7 @@ func TestSaveChangeAgain(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"vaults": []any{map[string]any{"id": vid, "kind": "shared", "wrapped_key": wk, "rights": "edit", "key_version": 2}},
 				"items": []any{map[string]any{"id": id, "vault_id": vid, "revision": 7, "data": d}}})
 		}))
-		it := rawItem{ID: id, VaultID: vid, Key: old, KeyVersion: 1, Revision: 3, Rights: "edit", Data: map[string]any{"login": map[string]any{"password": "Old-Pass-1"}}}
+		it := rawItem{ID: id, VaultID: vid, Key: old, KeyVersion: 1, Revision: 3, Rights: "edit", Data: map[string]any{"login": map[string]any{"username": "admin", "password": "Old-Pass-1"}}}
 		_, err := saveChange(&config{Server: srv.URL, Token: "t"}, &keys{nil, priv}, it, change{old: "Old-Pass-1", apply: func(d map[string]any) {
 			d["login"].(map[string]any)["password"] = "New-Pass-1"
 		}, done: func(d map[string]any) bool { return rawItem{Data: d}.str("login", "password") == "New-Pass-1" }}, nil)

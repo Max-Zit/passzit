@@ -161,3 +161,20 @@ func TestCatalogsComplete(t *testing.T) {
 		}
 	}
 }
+
+// TestScriptLabels: the page also gets the texts the scripts keep in lists
+// (kinds of folders and items, hours) and translate later.
+func TestScriptLabels(t *testing.T) {
+	have := map[string]bool{}
+	for _, k := range jsTexts {
+		if have[k] {
+			t.Errorf("%q is there twice", k)
+		}
+		have[k] = true
+	}
+	for _, k := range []string{"Customer", "Site", "Branch office", "Data center", "Item", "Website login", "Screens of computers with a VNC server", "1 hour", "Connect and fill"} {
+		if !have[k] {
+			t.Errorf("%q is not sent to the page", k)
+		}
+	}
+}

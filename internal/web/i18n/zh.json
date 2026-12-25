@@ -207,6 +207,7 @@
   "Change the password on the device": "在设备上更改密码",
   "Change to the vault key": "改为保险库密钥",
   "Changed %s": "修改于 %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "在此期间已在另一台设备上更改，未移入回收站：%s",
   "Check accounts in the directory": "在目录中检查账户",
   "Check now": "立即检查",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "请在“设置 → 控制台备份”中检查备份。在备份成功之前，此通知每天发送一次。",

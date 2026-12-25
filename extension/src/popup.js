@@ -369,11 +369,21 @@ const TOOLS = { rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc:
 // signText tells which of several sign-ins of an item this is.
 function signText(m) { return !m.sign ? "" : m.sign === "web" ? "Web" : TOOLS[m.sign] || m.sign; }
 
+// twins is the set of those in a list that would read the same: they get
+// their address too.
+function twins(list, text) {
+  const n = new Map();
+  for (const x of list) n.set(text(x), (n.get(text(x)) || 0) + 1);
+  return new Set(list.filter((x) => n.get(text(x)) > 1));
+}
+
 function itemList(items, canFill, emptyText, helper) {
+  const rowText = (m) => [m.username || m.site, signText(m), m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault].filter(Boolean).join(" · ");
+  const same = twins(items, (m) => (m.name || m.site) + "\n" + rowText(m));
   if (!items.length) return el("p", { class: "empty", text: emptyText });
   return el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
     el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
-    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, signText(m), m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault].filter(Boolean).join(" · ") })),
+    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: rowText(m) + (same.has(m) && m.address ? " · " + m.address : "") })),
     el("span", { class: "acts" },
       m.connect && helper ? el("button", { type: "button", class: "iconbtn", title: t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool),
         "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => doConnect(m) }, icon("terminal")) : null,
@@ -510,15 +520,19 @@ function offer(o) {
     return el("div", { class: "offer" }, el("b", { text: t("Save the login for %s?", o.host) }), who, err,
       el("div", { class: "btns" }, el("button", { type: "button", class: "primary", onclick: () => act("save") }, t("Save")), dismiss));
   }
+  // one of several sign-ins of an item is named with its kind and address
+  const plain = (x) => t("%s in %s", x.name || o.host, x.vault);
+  const same = twins(targets, plain);
+  const label = (x) => (x.sign || same.has(x) ? t("%s in %s", [x.name || o.host, signText(x), x.address].filter(Boolean).join(" · "), x.vault) : plain(x));
   const pick = targets.length > 1 || !targets[0].own;
-  const rows = targets.map((x) => el("div", { class: "small" }, t("%s in %s", x.name || o.host, x.vault)));
+  const rows = targets.map((x) => el("div", { class: "small" }, label(x)));
   if (!pick) {
     return el("div", { class: "offer" }, el("b", { text: t("Update the password for %s?", o.host) }), who, ...rows, err,
       el("div", { class: "btns" }, el("button", { type: "button", class: "primary", onclick: () => act("update", targets[0].id) }, t("Update")), dismiss));
   }
   return el("div", { class: "offer" }, el("b", { text: t("Update the password for %s?", o.host) }), who, err,
     el("p", { class: "small", text: t("Choose the login to update:") }),
-    ...targets.map((x) => el("button", { type: "button", class: "secondary", style: "width:100%;margin-bottom:4px", onclick: () => act("update", x.id) }, t("%s in %s", x.name || o.host, x.vault))),
+    ...targets.map((x) => el("button", { type: "button", class: "secondary", style: "width:100%;margin-bottom:4px", onclick: () => act("update", x.id) }, label(x))),
     el("div", { class: "btns" }, el("button", { type: "button", class: "secondary", onclick: () => act("new") }, t("Save as a new login")), dismiss));
 }
 

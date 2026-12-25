@@ -397,23 +397,28 @@ func latestItem(c *config, k *keys, id string) (rawItem, error) {
 	return rawItem{}, errItemGone
 }
 
-var errSignInGone = errors.New("the item does not have this sign-in any more")
+var errSignInGone = errors.New("the item does not have this sign-in any more (another user name, address or place in the list)")
 
-// latestSignIn reads an item again, as the same sign-in. When that is gone
+// latestSignIn reads an item again, as the same sign-in: with the same id and
+// for the same account, since without ids only the place in the list tells
+// them apart, and the main one can be exchanged with another. When it is gone
 // the item comes with the error.
 func latestSignIn(c *config, k *keys, it rawItem) (rawItem, error) {
 	now, err := latestItem(c, k, it.ID)
 	if err != nil {
 		return now, err
 	}
-	now.Several = it.Several
-	if it.Sign == "" {
-		return now, nil
+	s := now
+	if it.Sign != "" {
+		var ok bool
+		if s, ok = now.signIn(it.Sign); !ok {
+			return now, errSignInGone
+		}
 	}
-	s, ok := now.signIn(it.Sign)
-	if !ok {
+	if s.account() != it.account() {
 		return now, errSignInGone
 	}
+	s.Several = it.Several
 	return s, nil
 }
 
@@ -439,6 +444,7 @@ type change struct {
 	old   string                      // the password the item must still have
 	apply func(d map[string]any)      // makes the change
 	done  func(d map[string]any) bool // whether the item has it already
+	whole func(d map[string]any)      // after apply: a change to the item with all its sign-ins, if any
 }
 
 // saveChange applies a change to an item, saves it and returns the item as
@@ -466,7 +472,7 @@ func saveChange(c *config, k *keys, it rawItem, ch change, waits []time.Duration
 		}
 		if err == nil {
 			var next rawItem
-			if next, err = saveOnce(c, it, ch.apply); err == nil {
+			if next, err = saveOnce(c, it, ch); err == nil {
 				return next, nil
 			}
 			var ae *apiError
@@ -487,7 +493,7 @@ func saveChange(c *config, k *keys, it rawItem, ch change, waits []time.Duration
 // saveOnce applies a change to a copy of the item, so a second try does not
 // apply it twice, and saves that. A change to a further sign-in goes back
 // into the whole item, whose other sign-ins stay as they are.
-func saveOnce(c *config, it rawItem, apply func(d map[string]any)) (rawItem, error) {
+func saveOnce(c *config, it rawItem, ch change) (rawItem, error) {
 	whole := it.Data
 	if it.Sign != "" {
 		whole = it.Whole
@@ -501,14 +507,17 @@ func saveOnce(c *config, it rawItem, apply func(d map[string]any)) (rawItem, err
 		return it, err
 	}
 	if it.Sign == "" {
-		apply(d)
+		ch.apply(d)
 	} else {
 		v := signInView(d, it.Sign)
 		if v == nil {
 			return it, errSignInGone
 		}
-		apply(v)
+		ch.apply(v)
 		foldSignIn(d, it.Sign, v)
+	}
+	if ch.whole != nil {
+		ch.whole(d)
 	}
 	plain, err := json.Marshal(d)
 	if err != nil {
@@ -541,7 +550,7 @@ func (r rawItem) device() (device, error) {
 		return device{}, errors.New("the item needs an address, a user name and the current password")
 	}
 	port := 22
-	if r.str("connect", "tool") == "ssh" {
+	if t := r.str("connect", "tool"); t == "ssh" || t == "winscp" {
 		if p, _ := strconv.Atoi(r.str("connect", "port")); p > 0 {
 			port = p
 		}
@@ -567,7 +576,7 @@ func rotateOne(c *config, k *keys, it rawItem, length int) error {
 	if err != nil {
 		return fmt.Errorf("the new password could not be saved in the item first (%w), so the device was not touched", err)
 	}
-	// the save may have found a newer item, with another address
+	// the save may have found a newer item
 	if dev, err = it.device(); err != nil {
 		return dropUnconfirmed(c, k, it, nw, err)
 	}
@@ -589,22 +598,22 @@ func rotateOne(c *config, k *keys, it rawItem, length int) error {
 		}
 		return fmt.Errorf("%w; the device answers to neither password now. It may have the new one: that is saved in the item as the hidden field %q", cause, unconfirmedField)
 	}
-	return confirm(c, k, it, dev.old, nw)
+	return confirm(c, k, it, dev, nw)
 }
 
 // confirm makes the new password, which the device has now, the item's
 // password: the old one goes into the history and the extra field away, in
-// one save.
-func confirm(c *config, k *keys, it rawItem, old, nw string) error {
+// one save, together with the item's other sign-ins for the same account.
+func confirm(c *config, k *keys, it rawItem, dev device, nw string) error {
+	old := dev.old
 	now := time.Now().UTC().Format(time.RFC3339)
 	keep := 10
 	var acct account
 	if call(c.Server, c.Token, "GET", "/api/account", nil, &acct) == nil && acct.HistoryCount > 0 {
 		keep = acct.HistoryCount
 	}
-	_, err := saveChange(c, k, it, change{old: old, apply: func(d map[string]any) {
-		login, _ := d["login"].(map[string]any)
-		login["password"] = nw // there is one: its password was read before
+	set := func(d, login map[string]any) {
+		login["password"] = nw
 		hist, _ := d["history"].([]any)
 		hist = append(hist, map[string]any{"password": old, "changed": now, "by": c.Email})
 		if len(hist) > keep {
@@ -616,8 +625,12 @@ func confirm(c *config, k *keys, it rawItem, old, nw string) error {
 		if rm, ok := d["rotation"].(map[string]any); ok {
 			rm["last"] = now
 		}
+	}
+	_, err := saveChange(c, k, it, change{old: old, apply: func(d map[string]any) {
+		login, _ := d["login"].(map[string]any)
+		set(d, login) // there is one: its password was read before
 		removeUnconfirmed(d, nw)
-	}, done: func(d map[string]any) bool {
+	}, whole: func(d map[string]any) { sameAccount(d, dev, set) }, done: func(d map[string]any) bool {
 		return rawItem{Data: d}.str("login", "password") == nw
 	}}, saveWaits)
 	if err != nil {

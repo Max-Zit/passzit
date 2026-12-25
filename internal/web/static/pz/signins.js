@@ -46,7 +46,11 @@ export function kindTag(k) {
 
 export function signInTags(v) { return kindsOfOne(v).map(kindTag); }
 
-export function kindIcon(k) { return "tile:" + (k || "") + ":" + (own(KIND_ICONS, k) ? KIND_ICONS[k] : "key"); }
+export function kindIcon(k) { return own(KIND_ICONS, k) ? "tile:" + k + ":" + KIND_ICONS[k] : "tile::key"; }
+
+// toolName and toolIcon take what an item says its program is.
+export function toolName(tool) { return own(TOOL_NAMES, tool) ? TOOL_NAMES[tool] : String(tool); }
+export function toolIcon(tool) { return own(KIND_ICONS, tool) ? KIND_ICONS[tool] : "terminal"; }
 
 // connectionsOf are the sign-ins with a connection.
 export function connectionsOf(d) {
@@ -342,7 +346,8 @@ export function mergePlan(items) {
       const m = same.v.login;
       m.urls = [...new Set([...(m.urls || []), ...(l.urls || [])])].filter(Boolean);
       m.totp = m.totp || l.totp || "";
-      if (!(same.v.connect && same.v.connect.tool) && s.data.connect && s.data.connect.tool) { same.v.connect = s.data.connect; if (s.data.rotation) same.v.rotation = s.data.rotation; }
+      if (!(same.v.connect && same.v.connect.tool) && s.data.connect && s.data.connect.tool) { same.v.connect = s.data.connect; }
+      if (!same.v.rotation && s.data.rotation && same.v.connect) same.v.rotation = s.data.rotation;
       const hist = [...(same.v.history || []), ...(s.data.history || [])];
       same.v.history = hist.filter((h, i) => hist.findIndex((x) => x.password === h.password && x.changed === h.changed) === i).sort((a, b) => String(a.changed).localeCompare(String(b.changed)));
     }
@@ -352,6 +357,9 @@ export function mergePlan(items) {
     if (d.passkey) data.passkey = d.passkey;
     if (d.favorite) data.favorite = true;
   }
+  // a kept item without credentials (only documentation): the first of the
+  // others becomes the main sign-in
+  if (list.length > 1 && !filled(list[0].v) && !data.passkey) list.shift();
   if (list.length > MAX_SIGNINS) return { error: t("An item holds at most %d sign-ins.", MAX_SIGNINS) };
   // the first one is the main one (when the main one was empty, too)
   const main = list[0].v;
@@ -372,8 +380,10 @@ export function mergeDialog(ids) {
   const err = el("div", { class: "flash err", role: "alert", hidden: true });
   const go = button(t("Merge"), { type: "submit", class: "primary", icon: "check" });
   const cancel = button(t("Cancel"), { class: "ghost", onclick: () => d.close() });
-  const revisions = () => ids.map((id) => (S.items.get(id) || {}).revision).join();
-  const seen = revisions();
+  // each item as it was planned with: one that changed meanwhile is not
+  // overwritten and not thrown away
+  const planned = new Map(ids.map((id) => [id, S.items.get(id).revision]));
+  const same = (id) => { const it = S.items.get(id); return !!it && !it.deleted_at && it.revision === planned.get(id); };
   let running = false, merged = null, left = [];
   const f = el("form", { class: "stack" },
     el("h2", { text: t("Merge %d items into one?", ids.length) }), err,
@@ -399,8 +409,8 @@ export function mergeDialog(ids) {
       if (!merged) {
         await C.sync(S.revision);
         // what was shown is what is merged
-        if (revisions() !== seen || ids.some((id) => (S.items.get(id) || { deleted_at: 1 }).deleted_at)) throw new Error(t("One of the items was changed meanwhile. Close this window and look at them again."));
-        const added = [];
+        if (!ids.every(same)) throw new Error(t("One of the items was changed meanwhile. Close this window and look at them again."));
+        const keep = S.items.get(plan0.keep.id), added = []; // with this revision: the server refuses a save over a newer one
         const data = Object.assign({}, plan0.data, { name: name.value.trim() || plan0.data.name });
         try {
           for (const x of plan0.files) {
@@ -408,7 +418,7 @@ export function mergeDialog(ids) {
             added.push(await C.uploadFile(plan0.keep.id, x.file.name || "", x.file.type, bytes.length, () => bytes));
           }
           if (added.length) data.attachments = (data.attachments || []).concat(added);
-          merged = await C.saveItem(S.items.get(plan0.keep.id), data);
+          merged = await C.saveItem(keep, data);
         } catch (e) {
           // without an answer the save may have worked: files it may use stay
           if (!unsure(e)) for (const x of added) await dropFile(x.id, plan0.keep.id);
@@ -416,10 +426,14 @@ export function mergeDialog(ids) {
         }
         left = plan0.rest.map((i) => i.id);
       }
+      const changed = [];
       while (left.length) {
-        await C.itemOp(left[0], "trash");
+        await C.sync(S.revision);
+        const id = left[0], it = S.items.get(id);
+        if (it && !it.deleted_at) { if (same(id)) await C.itemOp(id, "trash"); else changed.push(it); }
         left.shift();
       }
+      if (changed.length) toast(t("Changed on another device meanwhile and not moved to the trash: %s", changed.map(C.itemName).join(", ")), true);
       S.selected = merged.id;
       C.clearMarks();
       running = false;

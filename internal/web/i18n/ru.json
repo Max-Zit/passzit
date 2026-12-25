@@ -207,6 +207,7 @@
   "Change the password on the device": "Менять пароль на устройстве",
   "Change to the vault key": "Перейти на ключ хранилища",
   "Changed %s": "Изменено %s",
+  "Changed on another device meanwhile and not moved to the trash: %s": "Тем временем изменено на другом устройстве и не перемещено в корзину: %s",
   "Check accounts in the directory": "Проверять учётные записи в каталоге",
   "Check now": "Проверить сейчас",
   "Check the backup under Settings → Console backup. This notice comes once a day until a backup works.": "Проверьте резервное копирование в разделе «Настройки → Резервная копия консоли». Это уведомление приходит раз в день, пока копия не будет создана успешно.",

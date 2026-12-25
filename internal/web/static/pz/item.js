@@ -118,7 +118,10 @@ export const MAX_SIGNINS = 20;
 export function signInData(d, id) {
   if (!d || !id) return d || null;
   const e = d.type === "login" && Array.isArray(d.logins) ? d.logins.find((x) => x.id === id) : null;
-  if (!e) return null;
+  return e ? viewOf(d, e) : null;
+}
+
+function viewOf(d, e) {
   const v = Object.assign({}, d, { login: {} });
   delete v.logins;
   delete v.passkey; // a passkey belongs to the main one
@@ -151,7 +154,7 @@ function holds(v) {
 export function signIns(d) {
   if (!d) return [];
   if (d.type !== "login" || !Array.isArray(d.logins) || !d.logins.length) return [{ id: "", data: d }];
-  const all = [{ id: "", data: d }, ...d.logins.map((e) => ({ id: e.id, data: signInData(d, e.id) }))];
+  const all = [{ id: "", data: d }, ...d.logins.map((e) => ({ id: e.id, data: viewOf(d, e) }))];
   return all.length > 1 && !holds(d) ? all.slice(1) : all;
 }
 

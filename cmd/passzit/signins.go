@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -55,7 +56,10 @@ func furtherSignIns(d map[string]any) (ids []string, entries map[string]map[stri
 // the item does not have it.
 func signInView(d map[string]any, id string) map[string]any {
 	_, entries := furtherSignIns(d)
-	e := entries[id]
+	return viewOf(d, entries[id])
+}
+
+func viewOf(d, e map[string]any) map[string]any {
 	if e == nil {
 		return nil
 	}
@@ -102,10 +106,14 @@ func foldSignIn(d map[string]any, id string, v map[string]any) {
 	}
 }
 
+// maxSignIns is how many sign-ins of an item the commands work with: far more
+// than the web vault puts into one. The rest stays in the item.
+const maxSignIns = 100
+
 // signIns are the sign-ins of an item, the main one first; an empty main one
 // is left out when there are others.
 func (r rawItem) signIns() []rawItem {
-	ids, _ := furtherSignIns(r.Data)
+	ids, entries := furtherSignIns(r.Data)
 	if len(ids) == 0 {
 		return []rawItem{r}
 	}
@@ -113,8 +121,9 @@ func (r rawItem) signIns() []rawItem {
 	if r.holds() {
 		out = append(out, r)
 	}
-	for _, id := range ids {
-		x, _ := r.signIn(id)
+	for _, id := range ids[:min(len(ids), maxSignIns)] {
+		x := r
+		x.Sign, x.Whole, x.Data = id, r.Data, viewOf(r.Data, entries[id])
 		out = append(out, x)
 	}
 	if len(out) > 1 {
@@ -133,6 +142,48 @@ func (r rawItem) signIn(id string) (rawItem, bool) {
 	}
 	r.Sign, r.Whole, r.Data = id, r.Data, v
 	return r, true
+}
+
+// deviceAccount is what a sign-in is for. It tells whether a sign-in read
+// again is the one that was chosen: the main one has no id, and a list
+// without ids has only places.
+type deviceAccount struct{ user, tool, host, port string }
+
+func (r rawItem) account() deviceAccount {
+	return deviceAccount{r.str("login", "username"), r.str("connect", "tool"), strings.ToLower(r.str("connect", "host")), r.str("connect", "port")}
+}
+
+// sameAccount gives the item's other sign-ins for the account whose password
+// just changed the new one too: a device merged from an SSH and a WinSCP
+// item has it twice. That is the same address, user name and old password; a
+// port forwarded to another device must not match, so another SSH port, or
+// any other port than the usual one, is left alone.
+func sameAccount(d map[string]any, changed device, set func(holder, login map[string]any)) {
+	host, port, err := net.SplitHostPort(changed.addr)
+	if err != nil {
+		return
+	}
+	is := func(holder, login map[string]any) {
+		at := rawItem{Data: map[string]any{"connect": holder["connect"], "login": login}}
+		a := at.account()
+		if a.tool == "" || a.user != changed.user || !strings.EqualFold(a.host, host) || at.str("login", "password") != changed.old {
+			return
+		}
+		usual := map[string]string{"ssh": "22", "winscp": "22", "rdp": "3389", "vnc": "5900", "telnet": "23", "winbox": "8291"}[a.tool]
+		if a.port == "" || a.port == "0" {
+			a.port = usual
+		}
+		if usual == "22" && a.port == port || usual != "22" && port == "22" && a.port == usual {
+			set(holder, login)
+		}
+	}
+	if login, ok := d["login"].(map[string]any); ok {
+		is(d, login)
+	}
+	_, entries := furtherSignIns(d)
+	for _, e := range entries {
+		is(e, e)
+	}
 }
 
 func (r rawItem) holds() bool {
@@ -171,40 +222,58 @@ func (r rawItem) ref() signInRef {
 	if u := r.urls(); len(u) > 0 {
 		first = u[0]
 	}
-	return newRef(r.str("login", "username"), r.str("connect", "tool"), r.str("connect", "host"), first)
+	return newRef(r.Sign, r.str("login", "username"), r.str("connect", "tool"), r.str("connect", "host"), r.str("connect", "port"), first)
 }
 
 // signInRef tells the sign-ins of an item apart for --login.
-type signInRef struct{ user, kind, host string }
+type signInRef struct{ id, user, kind, host, port string }
 
-func newRef(user, tool, host, firstURL string) signInRef {
+func newRef(id, user, tool, host, port, firstURL string) signInRef {
 	if tool != "" {
-		return signInRef{user, tool, host}
+		if port == "0" {
+			port = ""
+		}
+		return signInRef{id, user, tool, host, port}
 	}
 	if firstURL == "" {
-		return signInRef{user, "login", ""}
+		return signInRef{id, user, "login", "", ""}
 	}
+	port = ""
 	if !strings.Contains(firstURL, "://") {
 		firstURL = "https://" + firstURL
 	}
 	if u, err := url.Parse(firstURL); err == nil {
-		host = u.Hostname()
+		host, port = u.Hostname(), u.Port()
 	}
-	return signInRef{user, "web", host}
+	return signInRef{id, user, "web", host, port}
+}
+
+// at is the address, with the port when the item names one.
+func (s signInRef) at() string {
+	if s.port == "" {
+		return s.host
+	}
+	return net.JoinHostPort(s.host, s.port)
 }
 
 func (s signInRef) String() string {
 	out := s.kind + ":" + s.user
 	if s.host != "" {
-		out += "@" + s.host
+		out += "@" + s.at()
 	}
 	return out
 }
 
 // is tells whether --login means this sign-in: its user name alone, or with
-// the kind before it and the address after it (web:admin@10.0.0.1).
+// the kind before it and the address after it (web:admin@10.0.0.1:8443), or
+// its id. An id somebody chose like a user name makes both match, so it
+// never stands in for that user.
 func (s signInRef) is(want string) bool {
-	return slices.ContainsFunc([]string{s.user, s.kind + ":" + s.user, s.user + "@" + s.host, s.String()}, func(x string) bool { return strings.EqualFold(x, want) })
+	names := []string{s.user, s.kind + ":" + s.user}
+	for _, at := range []string{s.host, s.at()} {
+		names = append(names, s.user+"@"+at, s.kind+":"+s.user+"@"+at)
+	}
+	return s.id != "" && s.id == want || slices.ContainsFunc(names, func(x string) bool { return strings.EqualFold(x, want) })
 }
 
 // pickSignIn picks the sign-in --login names.
@@ -225,10 +294,19 @@ func pickSignIn(refs []signInRef, want string) (int, error) {
 	return found, nil
 }
 
+// refList names the sign-ins; those that look the same also by their id.
 func refList(refs []signInRef) string {
+	count := map[string]int{}
+	for _, r := range refs {
+		count[strings.ToLower(r.String())]++
+	}
 	var s []string
 	for _, r := range refs {
-		s = append(s, safe(r.String(), false))
+		n := r.String()
+		if count[strings.ToLower(n)] > 1 && r.id != "" {
+			n += " (" + r.id + ")"
+		}
+		s = append(s, safe(n, false))
 	}
 	return strings.Join(s, ", ")
 }
@@ -267,12 +345,13 @@ func (it *item) readSignIns(plain []byte) {
 	}
 	for _, r := range all {
 		x := *it
-		x.Signs = nil
+		x.Signs, x.Sign = nil, r.Sign
 		if r.Sign != "" {
 			x.Data.Login = &loginData{Username: r.str("login", "username"), Password: r.str("login", "password"), URLs: r.urls(), TOTP: r.str("login", "totp")}
 			x.Data.Connect = nil
 			if r.str("connect", "tool") != "" {
 				x.Data.Connect = &connectData{Tool: r.str("connect", "tool"), Host: r.str("connect", "host")}
+				x.Data.Connect.Port, _ = strconv.Atoi(r.str("connect", "port"))
 			}
 		}
 		it.Signs = append(it.Signs, x)
@@ -288,12 +367,12 @@ func (it item) signIns() []item {
 }
 
 func (it item) ref() signInRef {
-	tool, host, first := "", "", ""
+	tool, host, port, first := "", "", "", ""
 	if c := it.Data.Connect; c != nil {
-		tool, host = c.Tool, c.Host
+		tool, host, port = c.Tool, c.Host, strconv.Itoa(c.Port)
 	}
 	if l := it.Data.Login; l != nil && len(l.URLs) > 0 {
 		first = l.URLs[0]
 	}
-	return newRef(it.user(), tool, host, first)
+	return newRef(it.Sign, it.user(), tool, host, port, first)
 }

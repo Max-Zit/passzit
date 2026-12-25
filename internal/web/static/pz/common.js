@@ -168,10 +168,12 @@ const ICONS = {
 // text, "a-…" a two-tone picture (art.js), "folder:…" a folder with an icon
 // on it, "tile:…" the tile of a kind with its icon ("tile:ssh:terminal").
 export function icon(name) {
+  // (a name may come from an item: only what is really in the lists counts)
+  const paths = (n) => (Object.hasOwn(ICONS, n) ? ICONS[n] : []);
   const [what, a, b] = String(name).split(":");
-  if (what === "folder" && a !== undefined) return picture(folderArt(ICONS[a]));
-  if (what === "tile") return picture(tileArt(a, ICONS[b]));
-  if (ART[name]) return picture(ART[name]);
+  if (what === "folder" && a !== undefined) return picture(folderArt(paths(a)));
+  if (what === "tile") return picture(tileArt(a, paths(b)));
+  if (Object.hasOwn(ART, name)) return picture(ART[name]);
   const s = document.createElementNS(NS, "svg");
   s.setAttribute("class", "ic");
   s.setAttribute("viewBox", "0 0 24 24");
@@ -181,7 +183,7 @@ export function icon(name) {
   s.setAttribute("stroke-width", "1.8");
   s.setAttribute("stroke-linecap", "round");
   s.setAttribute("stroke-linejoin", "round");
-  for (const d of ICONS[name] || []) {
+  for (const d of paths(name)) {
     const p = document.createElementNS(NS, "path");
     p.setAttribute("d", d);
     s.append(p);
