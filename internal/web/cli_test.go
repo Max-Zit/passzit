@@ -176,6 +176,27 @@ func TestCommandLineClient(t *testing.T) {
 	if out, _ := run("", env, "get", "item", "Branch router"); !strings.Contains(out, "Router-Old-1") || !strings.Contains(out, `"last"`) {
 		t.Fatalf("history and last change not kept: %s", out)
 	}
+	// one item with a web console and SSH: only the SSH password changes
+	dev2 := startRouter(t, "bzadmin", "Ssh-Old-1")
+	_, port2, _ := net.SplitHostPort(dev2.addr)
+	p2, _ := strconv.Atoi(port2)
+	bid := newUUID()
+	admin.must("PUT", "/api/items/"+bid, putItemReq{VaultID: vid, Data: admin.sealItem(vid, bid, map[string]any{"type": "login", "name": "Backup",
+		"login": map[string]any{"username": "admin", "password": "Web-Pass-1", "urls": []string{"https://10.0.0.1:8443"}},
+		"logins": []any{map[string]any{"id": "s1", "username": "bzadmin", "password": "Ssh-Old-1", "connect": map[string]any{"tool": "ssh", "host": host, "port": p2},
+			"rotation": map[string]any{"method": "mikrotik", "days": 30}}}})}, nil)
+	if out, err := run("", env, "list", "bzadmin"); err != nil || strings.Count(out, "Backup") != 2 {
+		t.Fatalf("list of an item with two sign-ins: %q %v", out, err)
+	}
+	if out, err := run("", env, "rotate", "--due"); err != nil || !strings.Contains(out, "changed: Backup (ssh:bzadmin@") {
+		t.Fatalf("rotate a further sign-in: %q %v", out, err)
+	}
+	if out, err := run("", env, "get", "password", "Backup", "--login", "bzadmin"); err != nil || out == "Ssh-Old-1" || out != dev2.password() {
+		t.Fatalf("saved %q, device has %q (%v)", out, dev2.password(), err)
+	}
+	if out, err := run("", env, "get", "password", "Backup"); err != nil || out != "Web-Pass-1" {
+		t.Fatalf("the main password: %q %v", out, err)
+	}
 	if out, _ := run("", env, "rotate", "--due"); !strings.Contains(out, "") {
 		t.Fatal(out)
 	}

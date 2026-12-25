@@ -7,7 +7,7 @@
 // changes them to the vault key on this page, after a look at the person.
 import * as pz from "./crypto.js";
 import { t, api, el, icon, button, toast, confirmBox, copy, loadKeys, isFileID, safeFileType } from "./common.js";
-import { tidyItem } from "./item.js";
+import { tidyItem, signIns } from "./item.js";
 import { docPage, getFile } from "./docs.js";
 import { parse as totpParse, code as totpCode } from "./totp.js";
 import { loadKnown, keyCheck, remember } from "./sharing.js";
@@ -206,12 +206,20 @@ function grantedRows(d, from) {
     b.disabled = true;
     try { await fn(); } catch (x) { toast(x.message || t("This file is damaged."), true); } finally { b.disabled = false; }
   };
+  const connection = (c) => {
+    if (c && c.tool) add(t("Remote connection"), c.tool.toUpperCase() + " · " + (c.user ? c.user + "@" : "") + (c.host || "") + (c.port ? ":" + c.port : ""));
+  };
   if (d.type === "login" && d.login) {
-    const l = d.login;
-    add(t("User name"), l.username);
-    add(t("Password"), l.password, true);
-    for (const u of l.urls || []) add(t("Website"), u);
-    if (l.totp) out.push(codeRow(l.totp));
+    const signs = signIns(d);
+    for (const s of signs) {
+      const l = s.data.login || {}, c = s.data.connect;
+      if (signs.length > 1) out.push(el("h4", { text: l.username || (c && c.host) || t("(no user name)") }));
+      add(t("User name"), l.username);
+      add(t("Password"), l.password, true);
+      for (const u of l.urls || []) add(t("Website"), u);
+      if (l.totp) out.push(codeRow(l.totp));
+      if (signs.length > 1) connection(c);
+    }
   }
   if (d.type === "card" && d.card) {
     const c = d.card;
@@ -238,10 +246,7 @@ function grantedRows(d, from) {
   }
   for (const f of d.fields || []) add(f.name || t("Field"), f.value, f.hidden);
   if (d.passkey) add(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · "));
-  if (d.connect && d.connect.tool) {
-    const c = d.connect;
-    add(t("Remote connection"), c.tool.toUpperCase() + " · " + (c.user ? c.user + "@" : "") + (c.host || "") + (c.port ? ":" + c.port : ""));
-  }
+  if (!(d.type === "login" && signIns(d).length > 1)) connection(d.connect);
   add(t("Notes"), d.notes, true);
   if (d.doc) {
     out.push(el("div", { class: "row" }, el("small", { class: "muted", text: t("Documentation") + ":" }),

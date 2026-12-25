@@ -115,7 +115,11 @@ func Files(src Sources, o Options) (map[string][]byte, error) {
 		if !strings.Contains(bg, testHelperFrom) {
 			return nil, fmt.Errorf("background.js: %s not found (keep test builds away from the installed helper)", testHelperFrom)
 		}
-		files["background.js"] = []byte(strings.Replace(bg, testHelperFrom, TestHelper, 1))
+		if !strings.Contains(bg, testSendFrom) {
+			return nil, fmt.Errorf("background.js: %s not found (the harness reads what goes to the helper)", testSendFrom)
+		}
+		bg = strings.Replace(bg, testHelperFrom, TestHelper, 1)
+		files["background.js"] = []byte(strings.Replace(bg, testSendFrom, testSend, 1))
 	}
 	if o.Test && src.Test != nil {
 		ents, _ := fs.ReadDir(src.Test, ".")
@@ -366,3 +370,8 @@ const testHelperFrom = `const HELPER = "com.maxzit.passzit";`
 // TestHelper is the native host line of test builds: no such host is ever
 // registered, so the extension under test cannot start programs.
 const TestHelper = `const HELPER = "com.maxzit.passzit.test-never-installed";`
+
+// testSendFrom is where a connection goes to the helper; test builds keep
+// the message for the harness, which checks whose password is in it.
+const testSendFrom = `res = await api.runtime.sendNativeMessage(HELPER, msg);`
+const testSend = `await api.storage.session.set({ pzTestSent: msg }); ` + testSendFrom

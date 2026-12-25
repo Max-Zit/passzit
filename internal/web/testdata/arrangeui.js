@@ -62,7 +62,7 @@ try {
   // icons, tags and the websites of devices
   const tag = (n) => (row(n).querySelector(".vtag") || {}).textContent;
   step("tags", tag("Proxmox") === "SSH" && tag("Shop") === "Web" && tag("Multi") === "Login", [tag("Proxmox"), tag("Shop"), tag("Multi")]);
-  const color = (n) => w.getComputedStyle(row(n).querySelector(".vicon")).color;
+  const color = (n) => row(n).querySelector(".vicon svg.art path").getAttribute("fill");
   step("kinds have their own color", color("Proxmox") !== color("Shop") && color("Shop") !== color("Multi"), color("Proxmox") + " " + color("Shop"));
   const opened = [];
   w.open = (u) => { opened.push(u); return null; };
@@ -71,7 +71,7 @@ try {
   step("no website, no button", !row("Plain SSH").querySelector("[aria-label='Open the website']"));
   await label("Open one of 2 websites", () => row("Router"));
   let m = await until("the menu", () => doc().querySelector(".vmenu"));
-  step("only http and https are offered", [...m.children].map((a) => a.href).join() === "https://10.0.0.2/,http://10.0.0.2:81/", m.innerText);
+  step("only http and https are offered", [...m.querySelectorAll("a")].map((a) => a.href).join() === "https://10.0.0.2/,http://10.0.0.2:81/", m.innerText);
   const box = m.getBoundingClientRect();
   step("the menu is on the page", box.left >= 0 && box.right <= w.innerWidth && box.bottom <= w.innerHeight);
   m.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

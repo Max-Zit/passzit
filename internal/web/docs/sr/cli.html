@@ -17,8 +17,10 @@ passzit get username GitHub
 passzit get totp GitHub             # trenutni jednokratni kod
 passzit get notes "Ruter kancelarija"
 passzit get item 3f2a9c1e           # cela stavka kao JSON (id ili njegovih prvih 8 znakova)
+passzit get password Backup --login bzadmin   # jedna od više prijava u stavci
 passzit generate --length 24</pre>
 <p>Naziv koji odgovara više stavki se odbija uz spisak njihovih id-jeva; tada koristite id. Tačan naziv ima prednost nad dužim u vašem ličnom trezoru; u deljenom, gde nazive biraju i drugi, samo kada nijedna stavka drugog trezora ne odgovara. U skriptama je id najsigurniji. Komandna linija čita vaš lični trezor i deljene trezore čiji ste član; ne menja stavke (osim <code>rotate</code>).</p>
+<p id="several">Stavka sa <a href="/docs/vault#signins">više prijava</a> ima po jedan red za svaku u <code>passzit list</code>, sve sa istim id-jem. <code>get</code> uzima glavnu, a ostale navodi na izlazu za greške; <code>--login</code> bira jednu po korisničkom imenu. Kada dve imaju isto korisničko ime, dodajte vrstu ili adresu: <code>--login ssh:admin</code>, <code>--login admin@10.0.0.1</code>.</p>
 <p>Vaša prava važe kao u veb trezoru: samo sa <i>Povezivanje i popunjavanje</i> rade <code>get password</code>, <code>username</code>, <code>totp</code> i <code>url</code>, dok se <code>get notes</code> i <code>get item</code> odbijaju. Polja stavki se ispisuju bez kontrolnih znakova, pa neko ko sme da menja stavke deljenog trezora ne može da šalje komande vašem terminalu; lozinka ili korisničko ime sa kontrolnim znakovima se uopšte ne ispisuje — kopirajte ga u veb trezoru.</p>
 
 <h2 id="status">Stanje i odjava</h2>
@@ -30,6 +32,7 @@ passzit logout</pre>
 <pre>passzit rotate --due --dry-run      # šta je dospelo
 passzit rotate --due                # promeni sve dospelo
 passzit rotate "Ruter filijala"     # promeni jednu odmah
+passzit rotate Backup --login root  # jedna od više prijava u stavci
 passzit rotate --accept-vaults      # izaberi deljene trezore u kojima --due sme da radi</pre>
 <p>Za svaku stavku komanda pravi novu nasumičnu lozinku i prvo je čuva u stavci kao skriveno polje pod nazivom <i>New password (not confirmed)</i>; ako to ne uspe, uređaj se ne dira. Zatim se prijavljuje na uređaj preko SSH-a trenutnom lozinkom, tamo je menja i proverava novu ponovnom prijavom. Tek kada to uspe, nova lozinka postaje lozinka stavke: stara ide u istoriju lozinki, a dodatno polje se uklanja. Ako server tada nije dostupan, komanda pokušava ponovo do oko dva minuta; ako ni to ne uspe, javlja vam, a nova lozinka je u skrivenom polju: prebacite je u polje za lozinku u veb trezoru.</p>
 <p>Kada prijava novom lozinkom ne uspe, komanda proba staru. Ako stara radi, uređaj nije prihvatio promenu: stavka zadržava svoju lozinku, dodatno polje se uklanja, a promena se prijavljuje kao neuspela. Ako ne radi nijedna, skriveno polje ostaje u stavci, jer uređaj možda ima baš tu lozinku.</p>

@@ -366,11 +366,14 @@ function consoleOffer(origin) {
 
 const TOOLS = { rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet" };
 
+// signText tells which of several sign-ins of an item this is.
+function signText(m) { return !m.sign ? "" : m.sign === "web" ? "Web" : TOOLS[m.sign] || m.sign; }
+
 function itemList(items, canFill, emptyText, helper) {
   if (!items.length) return el("p", { class: "empty", text: emptyText });
   return el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
     el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
-    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault].filter(Boolean).join(" · ") })),
+    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, signText(m), m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault].filter(Boolean).join(" · ") })),
     el("span", { class: "acts" },
       m.connect && helper ? el("button", { type: "button", class: "iconbtn", title: t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool),
         "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => doConnect(m) }, icon("terminal")) : null,
@@ -465,7 +468,7 @@ async function scanPage(p) {
     el("p", { class: "small", text: t("Save it in a login of this site:") }),
     el("ul", { class: "list" }, ...p.matches.map((m) => el("li", { class: "row" },
       el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
-      el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, m.vault].filter(Boolean).join(" · ") })),
+      el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, signText(m), m.vault].filter(Boolean).join(" · ") })),
       el("span", { class: "acts" }, el("button", { type: "button", class: "fill", onclick: () => save(m) }, t("Save")))))),
     err,
     el("div", { class: "btns" },

@@ -3,6 +3,7 @@
 import { t, api, el, icon, button, toast, copy, confirmBox } from "./common.js";
 import { sealSend } from "./sendlink.js";
 import * as pz from "./crypto.js";
+import { signIns } from "./item.js";
 
 let C = null; // { dialog, fmtDate }
 
@@ -13,10 +14,15 @@ const HOURS = [[1, "1 hour"], [24, "1 day"], [72, "3 days"], [168, "7 days"], [7
 // itemText is what "Send a copy" puts into a link.
 export function itemText(d) {
   const lines = [d.name || ""];
-  if (d.login) {
-    if (d.login.username) lines.push(t("User name") + ": " + d.login.username);
-    if (d.login.password) lines.push(t("Password") + ": " + d.login.password);
-    for (const u of d.login.urls || []) lines.push(t("Website") + ": " + u);
+  const signs = signIns(d);
+  for (const { data } of signs) {
+    const l = data.login, c = data.connect;
+    if (!l) continue;
+    // of several sign-ins each one says where it belongs
+    if (signs.length > 1) lines.push("", ...(c && c.tool ? [t("Remote connection") + ": " + String(c.tool).toUpperCase() + " " + (c.host || "") + (c.port ? ":" + c.port : "")] : []));
+    if (l.username) lines.push(t("User name") + ": " + l.username);
+    if (l.password) lines.push(t("Password") + ": " + l.password);
+    for (const u of l.urls || []) lines.push(t("Website") + ": " + u);
   }
   if (d.notes) lines.push("", d.notes);
   return lines.join("\n").trim();

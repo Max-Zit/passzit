@@ -10,6 +10,8 @@ const PARTS = { login: ["username", "password", "totp"], card: ["holder", "numbe
   connect: ["tool", "host", "user"], passkey: ["rpId", "credentialId", "userName"], rotation: [] };
 const LISTS = { fields: ["name", "value"], history: ["password", "changed", "by"], attachments: ["id", "name", "type", "key"] };
 
+const SIGNIN = ["username", "password", "totp", "passwordChanged", "passwordChangedBy"];
+
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "");
 
@@ -22,6 +24,45 @@ function texts(o, names) {
     out[k] = text(o[k]);
   }
   return out;
+}
+
+function tidyURLs(p) {
+  if (Array.isArray(p.urls) && p.urls.every((u) => typeof u === "string")) return p;
+  return Object.assign({}, p, { urls: Array.isArray(p.urls) ? p.urls.map(text).filter(Boolean) : p.urls ? [text(p.urls)].filter(Boolean) : [] });
+}
+
+function tidyPort(p) {
+  if (p.port === undefined || (Number.isInteger(p.port) && p.port >= 0 && p.port <= 65535)) return p;
+  const n = /^\d{1,5}$/.test(p.port) ? +p.port : 0;
+  return Object.assign({}, p, { port: n <= 65535 ? n : 0 });
+}
+
+function tidyList(list, names) {
+  if (!Array.isArray(list)) return [];
+  const l = list.filter(isObject).map((x) => texts(x, names));
+  return l.length !== list.length || l.some((x, i) => x !== list[i]) ? l : list;
+}
+
+// tidySignIns: every further sign-in has an id of its own that fits into
+// "item#id"; one without gets it from its place in the list.
+function tidySignIns(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const l = list.filter(isObject).map((x, i) => {
+    let e = tidyURLs(texts(x, SIGNIN));
+    const own = (k, v) => { if (e[k] !== v) e = Object.assign({}, e, { [k]: v }); };
+    if (typeof e.id !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(e.id) || seen.has(e.id)) {
+      let id = "n" + i;
+      while (seen.has(id)) id += "x";
+      own("id", id);
+    }
+    seen.add(e.id);
+    if (e.connect !== undefined) own("connect", isObject(e.connect) ? tidyPort(texts(e.connect, PARTS.connect)) : null);
+    if (e.rotation !== undefined) own("rotation", isObject(e.rotation) ? e.rotation : null);
+    if (e.history !== undefined) own("history", tidyList(e.history, LISTS.history));
+    return e;
+  });
+  return l.length !== list.length || l.some((x, i) => x !== list[i]) ? l : list;
 }
 
 // tidyItem returns the data of an item in the shape the code expects; null
@@ -39,27 +80,79 @@ export function tidyItem(data) {
     if (d[k] === undefined || d[k] === null) continue;
     if (!isObject(d[k])) { set(k, null); continue; }
     let p = texts(d[k], names);
-    if (k === "login" && (!Array.isArray(p.urls) || p.urls.some((u) => typeof u !== "string"))) {
-      p = Object.assign({}, p, { urls: Array.isArray(p.urls) ? p.urls.map(text).filter(Boolean) : p.urls ? [text(p.urls)].filter(Boolean) : [] });
-    }
-    if (k === "connect" && p.port !== undefined && !(Number.isInteger(p.port) && p.port >= 0 && p.port <= 65535)) {
-      const n = /^\d{1,5}$/.test(p.port) ? +p.port : 0;
-      p = Object.assign({}, p, { port: n <= 65535 ? n : 0 });
-    }
+    if (k === "login") p = tidyURLs(p);
+    if (k === "connect") p = tidyPort(p);
     set(k, p);
   }
   for (const [k, names] of Object.entries(LISTS)) {
     if (d[k] === undefined || d[k] === null) continue;
-    if (!Array.isArray(d[k])) { set(k, []); continue; }
-    const l = d[k].filter(isObject).map((x) => texts(x, names));
-    if (l.length !== d[k].length || l.some((x, i) => x !== d[k][i])) set(k, l);
+    set(k, tidyList(d[k], names));
   }
+  if (d.logins !== undefined) set("logins", tidySignIns(d.logins));
   if (d.doc !== undefined && d.doc !== null && !(isObject(d.doc) && isObject(d.doc.file))) set("doc", null);
   else if (d.doc) {
     const doc = texts(d.doc, ["preview", "updated", "by"]), file = texts(d.doc.file, ["id", "key"]);
     if (doc !== d.doc || file !== d.doc.file) set("doc", Object.assign({}, doc, { file }));
   }
   return d;
+}
+
+// ---- several sign-ins in one item (a device with a web console and SSH)
+//
+// The first ("main") sign-in is where it always was: login, connect,
+// history, passwordChanged and rotation of the item. Further ones are in
+// logins: [{ id, username, password, totp, urls, connect, rotation, history,
+// passwordChanged, passwordChangedBy }]. Programs that do not know the list
+// keep it as it is and see the main one only; that is why a connection with
+// credentials of its own never goes into the item's "connect": they would
+// send it the password of the main sign-in.
+
+const OF_LOGIN = ["username", "password", "totp", "urls"];
+const OF_SIGNIN = ["connect", "rotation", "history", "passwordChanged", "passwordChangedBy"];
+
+// The most sign-ins the editor and "Merge into one item" put into an item.
+export const MAX_SIGNINS = 20;
+
+// signInData is the item as if the sign-in id ("": the main one) were its
+// only one, so code for one sign-in works with each; null when it is gone.
+export function signInData(d, id) {
+  if (!d || !id) return d || null;
+  const e = d.type === "login" && Array.isArray(d.logins) ? d.logins.find((x) => x.id === id) : null;
+  if (!e) return null;
+  const v = Object.assign({}, d, { login: {} });
+  delete v.logins;
+  delete v.passkey; // a passkey belongs to the main one
+  for (const k of OF_LOGIN) v.login[k] = e[k] === undefined ? (k === "urls" ? [] : "") : e[k];
+  for (const k of OF_SIGNIN) { if (e[k] === undefined || e[k] === null) delete v[k]; else v[k] = e[k]; }
+  return v;
+}
+
+// withSignIn puts a changed sign-in (what signInData gave) back into the item.
+export function withSignIn(d, id, v) {
+  if (!id) return v;
+  const logins = (d.logins || []).map((x) => {
+    if (x.id !== id) return x;
+    const e = Object.assign({}, x);
+    for (const k of OF_LOGIN) e[k] = (v.login || {})[k];
+    for (const k of OF_SIGNIN) { if (v[k] === undefined || v[k] === null) delete e[k]; else e[k] = v[k]; }
+    return e;
+  });
+  return Object.assign({}, d, { logins });
+}
+
+function holds(v) {
+  const l = v.login || {};
+  return !!(l.username || l.password || l.totp || (l.urls || []).some(Boolean) || (v.connect && v.connect.tool) || v.passkey);
+}
+
+// signIns lists the sign-ins of an item, the main one first:
+// [{ id, data }] with data as signInData gives it. An empty main one is
+// left out when there are others.
+export function signIns(d) {
+  if (!d) return [];
+  if (d.type !== "login" || !Array.isArray(d.logins) || !d.logins.length) return [{ id: "", data: d }];
+  const all = [{ id: "", data: d }, ...d.logins.map((e) => ({ id: e.id, data: signInData(d, e.id) }))];
+  return all.length > 1 && !holds(d) ? all.slice(1) : all;
 }
 
 // ---- the key of a shared vault only moves forward

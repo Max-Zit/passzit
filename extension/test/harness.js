@@ -5,7 +5,7 @@ import { api, settings, saveSettings, sameServer, hostPattern, hostAllowed } fro
 import { bg, signIn, unlock, kdfUsed } from "../client.js";
 
 const q = new URLSearchParams(location.search);
-const extra = +(q.get("extra") || 0); // sample logins of the screenshot mode
+const extra = +(q.get("extra") || 0) + +(q.get("signs") || 0); // more items, and further sign-ins of one of them
 const server = q.get("server"), email = q.get("email"), pw = q.get("pw"), site = q.get("site"), other = q.get("other");
 const out = { steps: [] };
 const step = (name, ok, info) => { out.steps.push({ name, ok: !!ok, info: info === undefined ? "" : String(info) }); };
@@ -220,6 +220,51 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   const cq2 = await answerAsk("pageConnect", true);
   const cy = await connYes;
   step("vault page: no password comes back to the page", cq2 && cy && cy !== "timeout" && !("value" in cy) && !("copy" in cy) && !JSON.stringify(cy).includes("Device-Pass-1"), JSON.stringify(cy));
+  // an item with several sign-ins (web and SSH of one device): each is on
+  // its own, with its own user name, password and connection
+  const dev = (await bg("search", { q: "Backup server" })).items;
+  const by = (user) => dev.find((x) => x.username === user) || {};
+  const [webAdmin, sshAdmin, webReport] = [by("admin"), by("bzadmin"), by("report")];
+  step("several sign-ins: each is listed", dev.length === 3 && webAdmin.sign === "web" && sshAdmin.sign === "ssh" && webReport.sign === "web" && !webAdmin.connect && !webReport.connect && sshAdmin.id === webAdmin.id + "#ssh1",
+    JSON.stringify(dev));
+  step("one sign-in: no further word", probeDev.sign === "");
+  step("several sign-ins: the password of each", (await bg("secret", { id: sshAdmin.id, field: "password" })).value === "Ssh-Bzadmin-1" && (await bg("secret", { id: webAdmin.id, field: "password" })).value === "Web-Admin-1");
+  const gone = await bg("secret", { id: webAdmin.id + "#nope", field: "password" }).then((r) => r.value, (e) => "refused " + e.message);
+  step("several sign-ins: an unknown one is not replaced by the main one", /^refused/.test(gone), gone.replace(/Web.*/, "…"));
+  const devTab = await openTab(other);
+  await attempt("several sign-ins: SSH is never filled into a page", async () => {
+    try { await bg("fill", { id: sshAdmin.id, tabId: devTab.id, anyHost: true }); } catch (e) { return e.message; }
+    throw new Error("filled the SSH login");
+  });
+  await bg("fill", { id: webReport.id, tabId: devTab.id }).catch((e) => step("fill the second web sign-in", false, e.message));
+  const dv = await valuesIn(devTab.id);
+  step("several sign-ins: the picked web one is filled", dv.includes("user=report") && dv.includes("pass=Web-Report-1"), dv.replace(/pass=[^&]*/, "pass=…"));
+  await api.tabs.update(devTab.id, { active: true });
+  const offered = ((await bg("page")).matches || []).map((x) => x.username).sort().join(",");
+  step("several sign-ins: the page is offered its web ones only", offered === "admin,report", offered);
+  await api.tabs.remove(devTab.id).catch(() => {});
+  const sent = async () => { const s = (await api.storage.session.get("pzTestSent")).pzTestSent; await api.storage.session.remove("pzTestSent"); return s || {}; };
+  await sent();
+  const signIn2 = (id, sign) => new Promise((res) => {
+    addEventListener("message", (e) => { if (e.data && e.data.type === "pz-connect-result" && e.data.id === id && e.data.sign === sign) res(e.data); });
+    postMessage({ type: "pz-connect-signin", id, sign }, location.origin);
+    setTimeout(() => res("timeout"), 15000);
+  });
+  const says = await inPage(() => new Promise((res) => {
+    addEventListener("message", (e) => { if (e.data && e.data.type === "pz-ext-here") res(e.data.signIns === true); });
+    postMessage({ type: "pz-ext-ping" }, location.origin);
+    setTimeout(() => res("no answer"), 3000);
+  }), []);
+  step("the page hears that several sign-ins are known", says === true, says);
+  const sshYes = inPage(signIn2, [webAdmin.id, "ssh1"]);
+  const sq = await answerAsk("pageConnect", true);
+  const sy = await sshYes;
+  const m1 = await sent();
+  step("vault page: one of several sign-ins is shown before it opens", sq && sq.info.user === "bzadmin" && sq.info.host === "10.20.30.50" && sq.info.port === 2222 && sq.info.tool === "ssh", JSON.stringify(sq));
+  step("vault page: SSH gets the SSH user and password", m1.user === "bzadmin" && m1.password === "Ssh-Bzadmin-1" && m1.host === "10.20.30.50" && m1.port === 2222, JSON.stringify(Object.assign({}, m1, { password: "…" })));
+  step("vault page: the answer names the sign-in, no password", sy && sy !== "timeout" && sy.sign === "ssh1" && !JSON.stringify(sy).includes("Bzadmin-1"), JSON.stringify(sy));
+  const wrong = [await inPage(signIn2, [webAdmin.id, "web2"]), await inPage(signIn2, [webAdmin.id, "nope"]), await inPage(signIn2, [webAdmin.id, "a#b"]), await inPage(connectIn, [webAdmin.id])];
+  step("vault page: a sign-in without a connection opens nothing", wrong.every((x) => x && x.ok === false) && !(await sent()).host, JSON.stringify(wrong));
   // a vault tab the popup opens gets them at once (one unlock)
   await bg("openVault");
   const g = (await api.storage.session.get("pzVaultTab").catch(() => ({}))).pzVaultTab;
@@ -292,6 +337,14 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   let remembered = false;
   for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40 " + probeDev.id + " 22 root"); if (!remembered) await sleep(100); }
   step("console: the yes is remembered for this device", remembered, JSON.stringify((await settings()).openAllowed));
+  await sent();
+  step("console: a device in one of several sign-ins is taken", (await inConsole(["ssh", "10.20.30.50"])) === "taken");
+  const oq2 = await answerAsk("consoleOpen", true, true);
+  step("console: it is the SSH sign-in", oq2 && oq2.info && oq2.info.user === "bzadmin" && oq2.info.port === 2222 && oq2.info.name === "Backup server", JSON.stringify(oq2));
+  let m2 = {};
+  for (let i = 0; i < 30 && !m2.host; i++) { await sleep(100); m2 = await sent(); }
+  step("console: SSH gets the SSH user and password", m2.user === "bzadmin" && m2.password === "Ssh-Bzadmin-1", JSON.stringify(Object.assign({}, m2, { password: "…" })));
+  step("console: the yes holds for this sign-in", (await settings()).openAllowed.some((x) => x.includes(" " + sshAdmin.id + " 2222 bzadmin")), JSON.stringify((await settings()).openAllowed));
   await api.tabs.remove(cp.id).catch(() => {});
   await saveSettings({ openAllowed: [] });
   // locked: PassZit takes it and asks to unlock in a small window first
@@ -390,8 +443,8 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("unlocked again", (await bg("search", { q: "" })).items.length === 4 + extra);
   // offers captured while locked are checked again once it is open: the
   // same login again is dropped, a new password becomes an update
-  const submit = async (user, pass) => {
-    const tb = await openTab(site.replace("/login", "/signup"));
+  const submit = async (user, pass, at) => {
+    const tb = await openTab((at || site).replace("/login", "/signup"));
     await sleep(500);
     await api.scripting.executeScript({ target: { tabId: tb.id }, func: (u, p) => {
       document.querySelector("[name=user]").value = u;
@@ -418,6 +471,16 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("saved as an update, not a second login", bobs.items.length === 2, bobs.items.length);
   step("the update went to the own vault, not the shared one", (await teamPw()) === "Team-Bob-1");
   step("all logins still there", (await bg("search", { q: "" })).items.length === 4 + extra);
+  // several sign-ins: a changed password goes into the one with that user
+  // name (what the item holds then is checked on the server's side)
+  for (const [user, pass, item] of [["admin", "Web-Admin-2", webAdmin], ["report", "Web-Report-2", webReport]]) {
+    const n = await submit(user, pass, other);
+    const of = ((await bg("page")).pending || [])[0];
+    step("several sign-ins: the changed password of " + user + " is an update", n === 1 && of && of.targets.length === 1 && of.targets[0].id === item.id, JSON.stringify(of));
+    await attempt("save it", () => bg("pending", { index: 0, action: "save" }).then(() => "saved"));
+    step("it is the password of " + user, (await bg("secret", { id: item.id, field: "password" })).value === pass);
+  }
+  step("the SSH password stayed", (await bg("secret", { id: sshAdmin.id, field: "password" })).value === "Ssh-Bzadmin-1");
   // the PassZit server's own pages (sign-in, unlock: the master password)
   // never become a save offer
   const own = await openTab(server + "/vault-probe");

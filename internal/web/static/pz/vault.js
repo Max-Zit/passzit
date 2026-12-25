@@ -10,15 +10,15 @@ import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
 import { authFor, strength, isFileID, fetchFile, dropFile, unsure } from "./common.js";
 import { parse as totpParse, code as totpCode } from "./totp.js";
-import { readQR, authenticatorKeys } from "./qr.js";
 import { generate as sshGenerate, fingerprint as sshFingerprint } from "./sshkey.js";
 import { initSharing, loadKnown, completePending, createVault, openVault as openVaultDialog, rotateBanner, canEditVault, vaultLabel, openShareService } from "./sharing.js";
 import { initSends, openSends, itemText } from "./sends.js";
 import { initRequests, openRequests, refreshCount as refreshRequests } from "./requests.js";
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
-import { tidyItem, vaultKeyState, vaultKeySeen } from "./item.js";
-import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, siteMenu, leaveArrange } from "./arrange.js";
+import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn } from "./item.js";
+import { initSignIns, KIND_ICONS, TOOL_NAMES, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, newPassword, moreSignIns } from "./signins.js";
+import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange } from "./arrange.js";
 
 // The largest sealed item the server takes (store.MaxItemData).
 const MAX_ITEM_DATA = 96 << 10;
@@ -61,6 +61,7 @@ async function start() {
   initRequests({ S, render, sync, dialog, fmtDate });
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
   initArrange({ S, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
+  initSignIns({ S, sync, render, saveItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
   await loadTexts();
   wireLogout();
   let keys = null;
@@ -604,7 +605,7 @@ function byName(a, b) { return itemName(a).localeCompare(itemName(b), undefined,
 
 // FOLDER_KINDS are what a folder stands for; each shows its own icon.
 const FOLDER_KINDS = [
-  { key: "folder", label: "Folder", icon: "folder" },
+  { key: "folder", label: "Folder", icon: "" },
   { key: "customer", label: "Customer", icon: "briefcase" },
   { key: "site", label: "Site", icon: "pin" },
   { key: "branch", label: "Branch office", icon: "building" },
@@ -614,6 +615,9 @@ const FOLDER_KINDS = [
   { key: "project", label: "Project", icon: "flag" },
 ];
 
+// folderIcon is the amber folder with the icon of its kind on it.
+function folderIcon(f) { return "folder:" + folderKind(f).icon; }
+
 function folderKind(f) { return FOLDER_KINDS.find((k) => k.key === (f && f.data && f.data.kind)) || FOLDER_KINDS[0]; }
 
 // folderDialog asks for the name and the kind of a folder.
@@ -621,7 +625,7 @@ function folderDialog(title, name, kind) {
   return new Promise((resolve) => {
     const inp = el("input", { value: name, maxlength: 100, required: true });
     const kinds = el("div", { class: "fkinds", role: "radiogroup", "aria-label": t("Kind") }, ...FOLDER_KINDS.map((k) =>
-      el("label", { class: "fkind" }, el("input", { type: "radio", name: "fkind", value: k.key, checked: k.key === kind }), icon(k.icon), el("span", { text: t(k.label) }))));
+      el("label", { class: "fkind" }, el("input", { type: "radio", name: "fkind", value: k.key, checked: k.key === kind }), icon("folder:" + k.icon), el("span", { text: t(k.label) }))));
     const f = el("form", { method: "dialog", class: "stack" }, el("h2", { text: title }), el("label", null, t("Name"), inp),
       el("div", null, el("label", { text: t("Kind") }), kinds),
       el("div", { class: "row end" }, button(t("Cancel"), { class: "ghost", onclick: () => { d.close(); } }), button(t("Save"), { type: "submit", class: "primary" })));
@@ -727,11 +731,8 @@ function visibleItems() {
     if (S.view === "trash" ? !trashed : trashed) continue;
     if (S.view === "vault" && !everywhere && it.vault_id !== S.vault) continue;
     if (d) {
-      if (S.kind === "fav" ? !d.favorite : S.kind && kindOf(d) !== S.kind) continue;
-      if (q) {
-        const hay = [d.name, d.login && d.login.username, ...(d.login && d.login.urls || []), d.connect && d.connect.host, d.notes].join("\n").toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
+      if (S.kind === "fav" ? !d.favorite : S.kind && !kindsOf(d).includes(S.kind)) continue;
+      if (q && !searchText(d).includes(q)) continue;
     } else if (q || S.kind) continue; // what cannot be opened fits no search
     out.push(it);
   }
@@ -779,28 +780,40 @@ function showDetails(it) { S.selected = it.id; S.showing = true; render(); }
 // its details
 
 let extHere = false;
+let extSignIns = false; // the extension opens the further sign-ins of an item (0.9.10)
 const extWaits = new Map();
 window.addEventListener("message", (e) => {
   if (e.source !== window || e.origin !== location.origin || !e.data) return;
-  if (e.data.type === "pz-ext-here") extHere = true;
-  if (e.data.type === "pz-connect-result" && extWaits.has(e.data.id)) {
-    const done = extWaits.get(e.data.id);
-    extWaits.delete(e.data.id);
+  if (e.data.type === "pz-ext-here") { extHere = true; extSignIns = e.data.signIns === true; }
+  const wait = e.data.sign ? e.data.id + "#" + e.data.sign : e.data.id;
+  if (e.data.type === "pz-connect-result" && extWaits.has(wait)) {
+    const done = extWaits.get(wait);
+    extWaits.delete(wait);
     done(e.data);
   }
 });
 window.postMessage({ type: "pz-ext-ping" }, location.origin);
 
-async function connectItem(it) {
+// connectItem opens a connection of an item: the one of its sign-in sign
+// ("": the main one).
+async function connectItem(it, sign) {
+  const d = signInData(it.data, sign) || {};
   if (!extHere) {
     toast(t("To open connections from here, install the PassZit extension and the launcher (Launcher in the menu)."), true);
     return;
   }
+  // an older extension knows the main sign-in only, and must not open the
+  // device with that
+  if (sign && !extSignIns) {
+    toast(t("This sign-in needs the PassZit extension 0.9.10 or later. Update the extension; until then copy the password from here."), true);
+    return;
+  }
+  const wait = sign ? it.id + "#" + sign : it.id;
   // the extension asks the user in its own window first (up to two minutes)
   const r = await new Promise((resolve) => {
-    extWaits.set(it.id, resolve);
-    window.postMessage({ type: "pz-connect", id: it.id }, location.origin);
-    setTimeout(() => { if (extWaits.delete(it.id)) resolve({ ok: false, error: t("The PassZit extension does not answer. Is it unlocked?") }); }, 130000);
+    extWaits.set(wait, resolve);
+    window.postMessage(sign ? { type: "pz-connect-signin", id: it.id, sign } : { type: "pz-connect", id: it.id }, location.origin);
+    setTimeout(() => { if (extWaits.delete(wait)) resolve({ ok: false, error: t("The PassZit extension does not answer. Is it unlocked?") }); }, 130000);
   });
   if (!r.ok) { toast(r.error || t("The connection could not be opened."), true); return; }
   // extension 0.9.7 and later answer onClipboard, 0.9.6 and older copy + value
@@ -808,23 +821,19 @@ async function connectItem(it) {
   if (what) {
     // the extension puts the password on the clipboard itself (the page
     // never gets it from there); where it could not, this tab copies its own
-    const d = it.data || {};
     if (!r.copied) await copy(what === "password" ? (d.login && d.login.password) || "" : (d.ssh && d.ssh.passphrase) || "", true);
     toast(what === "password" ? t("The password is on the clipboard for the login prompt (cleared in %d seconds).", Math.max(r.clip || 30, 30)) : t("The key's passphrase is on the clipboard (cleared in %d seconds).", Math.max(r.clip || 30, 30)));
   } else {
-    toast(t("Opening %s…", (it.data.connect || {}).host || itemName(it)));
+    toast(t("Opening %s…", (d.connect || {}).host || itemName(it)));
   }
 }
 
 function openItem(it) {
   const d = it.data;
   if (!d || it.deleted_at) { showDetails(it); return; }
-  const k = kindOf(d);
-  if (k === "web") {
-    const href = safeHref((d.login.urls || []).find(Boolean));
-    if (href) { window.open(href, "_blank", "noopener,noreferrer"); return; }
-  }
-  if (d.connect && d.connect.tool) { connectItem(it); return; }
+  const con = connectionsOf(d)[0], site = sitesOf(d)[0];
+  if (con) { connectItem(it, con.id); return; }
+  if (site) { window.open(site.href, "_blank", "noopener,noreferrer"); return; }
   showDetails(it);
 }
 
@@ -878,7 +887,7 @@ function renderFilters() {
   // the personal vault, then the team vaults by name (a new one appears
   // among them)
   const vaultLink = (id, v) => {
-    const a = link("vault", vaultLabel(id), v.kind === "personal" ? "lock" : "users", id);
+    const a = link("vault", vaultLabel(id), v.kind === "personal" ? "a-vault" : "a-team", id);
     if (v.needsRotation && v.rights === "manage") a.append(el("span", { class: "dot warn", title: t("Needs a new key") }));
     dropPlace(a, () => ({ vault: id, folder: "", mark: a }));
     return a;
@@ -893,14 +902,14 @@ function renderFilters() {
   }
   for (const [id, v] of teams) nav.append(vaultLink(id, v));
   if (!teams.length && canCreate) nav.append(el("a", { href: "#", class: "muted", title: t("New shared vault"), onclick: (ev) => { ev.preventDefault(); createVault(); } }, icon("plus"), el("span", { text: t("New shared vault") })));
-  nav.append(...[el("span", { class: "navlabel brk" }), link("trash", t("Trash"), "trash"),
+  nav.append(...[el("span", { class: "navlabel brk" }), link("trash", t("Trash"), "a-trash"),
     el("span", { class: "navlabel", text: t("Tools") }),
-    el("a", { href: "#", title: t("Password health"), onclick: (ev) => { ev.preventDefault(); openHealth(); } }, icon("shield"), el("span", { text: t("Password health") })),
-    el("a", { href: "#", title: t("Access requests"), onclick: (ev) => { ev.preventDefault(); openRequests(""); } }, icon("users"), el("span", { text: t("Access requests") }),
+    el("a", { href: "#", title: t("Password health"), onclick: (ev) => { ev.preventDefault(); openHealth(); } }, icon("a-health"), el("span", { text: t("Password health") })),
+    el("a", { href: "#", title: t("Access requests"), onclick: (ev) => { ev.preventDefault(); openRequests(""); } }, icon("a-requests"), el("span", { text: t("Access requests") }),
       S.requestsWaiting ? el("small", { class: "badge warn", title: t("Waiting for your decision"), text: String(S.requestsWaiting) }) : null),
-    S.acct.no_sends ? null : el("a", { href: "#", title: t("Secret links"), onclick: (ev) => { ev.preventDefault(); openSends(""); } }, icon("link"), el("span", { text: t("Secret links") })),
-    el("a", { href: "#", title: t("Import"), onclick: (ev) => { ev.preventDefault(); openImport(); } }, icon("upload"), el("span", { text: t("Import") })),
-    S.acct.no_export ? null : el("a", { href: "#", title: t("Export"), onclick: (ev) => { ev.preventDefault(); openExport(); } }, icon("download"), el("span", { text: t("Export") }))].filter(Boolean));
+    S.acct.no_sends ? null : el("a", { href: "#", title: t("Secret links"), onclick: (ev) => { ev.preventDefault(); openSends(""); } }, icon("a-link"), el("span", { text: t("Secret links") })),
+    el("a", { href: "#", title: t("Import"), onclick: (ev) => { ev.preventDefault(); openImport(); } }, icon("a-import"), el("span", { text: t("Import") })),
+    S.acct.no_export ? null : el("a", { href: "#", title: t("Export"), onclick: (ev) => { ev.preventDefault(); openExport(); } }, icon("a-export"), el("span", { text: t("Export") }))].filter(Boolean));
   return nav;
 }
 
@@ -942,12 +951,12 @@ function renderList() {
   const title = S.view === "trash" ? t("Trash") : S.view === "vault" ? vaultLabel(S.vault) : t("All items");
   const tools = el("div", { class: "vlist-title" }, el("h2", { text: title }));
   const actions = el("span", { class: "row" });
-  if (editable) actions.append(button("", { class: "ghost sm", icon: "folderplus", aria: t("New folder"), title: t("New folder"), onclick: () => newVaultFolder(S.vault, S.cwd) }));
+  if (editable) actions.append(button("", { class: "ghost sm", icon: "folder:plus", aria: t("New folder"), title: t("New folder"), onclick: () => newVaultFolder(S.vault, S.cwd) }));
   if (S.view === "vault" && (S.vaults.get(S.vault) || {}).kind === "shared") {
     const v = S.vaults.get(S.vault);
     actions.append(...[el("small", { class: "muted", text: rightsText(v.rights) }),
       v.rights !== "manage" ? button("", { class: "ghost sm", icon: "key", aria: t("Ask for more rights"), title: t("Ask for more rights"), onclick: () => openRequests(S.vault) }) : null,
-      button("", { class: "ghost sm", icon: "settings", aria: t("Members and settings"), title: t("Members and settings"), onclick: () => openVaultDialog(S.vault) })].filter(Boolean));
+      button("", { class: "ghost sm", icon: "sliders", aria: t("Members and settings"), title: t("Members and settings"), onclick: () => openVaultDialog(S.vault) })].filter(Boolean));
   }
   tools.append(actions);
   if (S.view === "trash") tools.append(el("small", { class: "muted", text: t("Items in the trash are deleted after %d days.", S.acct.trash_days || 30) }));
@@ -967,19 +976,8 @@ function renderList() {
   return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), markBar(), ul);
 }
 
-// KIND_ICONS are the list icons of the kinds of items.
-const KIND_ICONS = { web: "globe", cred: "idcard", rdp: "monitor", ssh: "terminal", winscp: "folderopen", winbox: "router", vnc: "screens", telnet: "plug", sshkey: "key", note: "note", card: "card", identity: "user" };
-
-// kindOf is the KINDS key of an item: devices by the program that opens
-// them, logins by whether they belong to a website.
-function kindOf(d) {
-  if (!d) return "";
-  if (d.type === "login") {
-    if (d.connect && d.connect.tool && KIND_ICONS[d.connect.tool]) return d.connect.tool;
-    return (d.login && (d.login.urls || []).some(Boolean)) ? "web" : "cred";
-  }
-  return d.type || "";
-}
+// kindOf is the kind that gives an item its icon.
+function kindOf(d) { return kindsOf(d)[0] || ""; }
 
 // kindBar shows what the vault holds: one chip per kind with its count; a
 // chip shows only that kind.
@@ -991,8 +989,7 @@ function kindBar() {
     if (S.view === "vault" && it.vault_id !== S.vault) continue;
     all++;
     if (it.data.favorite) fav++;
-    const k = kindOf(it.data);
-    counts.set(k, (counts.get(k) || 0) + 1);
+    for (const k of kindsOf(it.data)) counts.set(k, (counts.get(k) || 0) + 1);
   }
   const PLURAL = { web: t("Websites"), cred: t("Credentials"), rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet", sshkey: t("SSH keys"), note: t("Secure notes"), card: t("Cards"), identity: t("Identities") };
   const chip = (key, label, ic, n) => el("button", { type: "button", class: "kchip" + (S.kind === key ? " on" : ""), "aria-pressed": String(S.kind === key), dataset: { kind: key },
@@ -1000,54 +997,61 @@ function kindBar() {
     ic ? icon(ic) : null, el("span", { text: label }), el("small", { text: String(n) }));
   const bar = el("div", { class: "kindbar", role: "toolbar", "aria-label": t("Kinds of items") }, chip("", t("All"), "", all));
   if (fav) bar.append(chip("fav", t("Favorites"), "star", fav));
-  for (const k of KINDS.map((x) => x.key)) if (counts.get(k)) bar.append(chip(k, PLURAL[k], KIND_ICONS[k], counts.get(k)));
+  for (const k of KINDS.map((x) => x.key)) if (counts.get(k)) bar.append(chip(k, PLURAL[k], kindIcon(k), counts.get(k)));
   return bar;
 }
 
-// TOOL_NAMES name the programs of connections on buttons.
-const TOOL_NAMES = { rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet" };
-
-// kindTag is the short word for the kind of an item next to its name.
-function kindTag(k) {
-  const word = TOOL_NAMES[k] || { web: "Web", cred: t("Login"), sshkey: t("SSH key"), note: t("Secure note"), card: t("Card"), identity: t("Identity") }[k];
-  return word ? el("span", { class: "vtag", dataset: { kind: k }, text: word }) : null;
-}
-
-// sitesOf are the websites of a login that can be opened.
-function sitesOf(d) {
-  const out = [];
-  for (const u of (d && d.type === "login" && d.login && d.login.urls) || []) {
-    const href = safeHref(u);
-    if (href && !out.some((x) => x.href === href)) out.push({ href, text: u });
-  }
-  return out;
+// tagsOf are the tags beside the name: everything the item holds. Of many
+// kinds the first ones are shown, the others are named in the last tag.
+function tagsOf(d) {
+  const kinds = kindsOf(d), SHOW = 4;
+  if (kinds.length <= SHOW) return kinds.map(kindTag);
+  const rest = kinds.slice(SHOW - 1);
+  return [...kinds.slice(0, SHOW - 1).map(kindTag), el("span", { class: "vtag more", title: rest.map((k) => kindTag(k).textContent).join(", "), text: "+" + rest.length })];
 }
 
 function itemRow(it, depth, extra) {
   const d = it.data || {};
   const kind = kindOf(d);
   const sub = [subtitle(d), extra].filter(Boolean).join(" · ");
-  const rowBtn = (ic, label, fn, k) => el("button", { type: "button", class: "iconbtn sm" + (k ? " kindbtn" : ""), title: label, "aria-label": label, dataset: k ? { kind: k } : {},
-    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(ev.currentTarget); }, ondblclick: (ev) => ev.stopPropagation() }, icon(ic));
+  const rowBtn = (ic, label, fn, menu) => {
+    const b = el("button", { type: "button", class: "iconbtn sm", title: label, "aria-label": label,
+      onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(ev.currentTarget); }, ondblclick: (ev) => ev.stopPropagation() }, icon(ic));
+    if (menu) { b.setAttribute("aria-haspopup", "menu"); b.setAttribute("aria-expanded", "false"); }
+    return b;
+  };
   const acts = el("span", { class: "vacts" });
   if (it.data && !it.deleted_at) {
-    const l = d.login || {};
-    if (d.connect && d.connect.tool) acts.append(rowBtn(KIND_ICONS[d.connect.tool] || "terminal", t("Connect with %s", TOOL_NAMES[d.connect.tool] || d.connect.tool), () => connectItem(it), d.connect.tool));
-    // its websites, also of a device: one opens at once, several are listed
-    const sites = sitesOf(d);
-    if (sites.length === 1) acts.append(rowBtn("globe", t("Open the website"), () => window.open(sites[0].href, "_blank", "noopener,noreferrer"), "web"));
-    else if (sites.length) {
-      const b = rowBtn("globe", t("Open one of %d websites", sites.length), (btn) => siteMenu(btn, sites), "web");
-      b.append(el("small", { text: String(sites.length) }));
-      b.setAttribute("aria-haspopup", "menu");
-      b.setAttribute("aria-expanded", "false");
+    // its connections: one button for each program
+    const cons = connectionsOf(d);
+    for (const tool of new Set(cons.map((s) => s.data.connect.tool))) {
+      const of = cons.filter((s) => s.data.connect.tool === tool), label = t("Connect with %s", TOOL_NAMES[tool] || tool);
+      const b = rowBtn(kindIcon(tool), label, of.length === 1 ? () => connectItem(it, of[0].id) : (btn) => popMenu(btn, label, choices(of, (s) => connectItem(it, s.id))), of.length > 1);
+      if (of.length > 1) b.append(el("small", { text: String(of.length) }));
       acts.append(b);
     }
-    if (l.username) acts.append(rowBtn("user", t("Copy the user name"), () => copy(l.username, false)));
-    if (l.password) acts.append(rowBtn("key", t("Copy the password"), () => { reportUse(it, "copy"); copy(l.password, true); }));
-    if (canEditItem(it)) acts.append(rowBtn("edit", t("Edit"), () => { S.selected = it.id; startEdit(it); }));
+    // its websites, also of a device: one opens at once, several are listed
+    const sites = sitesOf(d);
+    if (sites.length === 1) acts.append(rowBtn(kindIcon("web"), t("Open the website"), () => window.open(sites[0].href, "_blank", "noopener,noreferrer")));
+    else if (sites.length) {
+      const users = new Set(sites.map((x) => x.user)).size > 1;
+      const b = rowBtn(kindIcon("web"), t("Open one of %d websites", sites.length), (btn) => popMenu(btn, t("Open the website"), sites.map((x) => ({ href: x.href, text: x.text, sub: users ? x.user : "" }))), true);
+      b.append(el("small", { text: String(sites.length) }));
+      acts.append(b);
+    }
+    // a secret of an item with several sign-ins: which one is asked
+    const all = signIns(d).filter((s) => s.data.login);
+    const copyBtn = (ic, label, key, done) => {
+      const of = all.filter((s) => s.data.login[key]);
+      if (!of.length) return;
+      const one = new Set(of.map((s) => s.data.login[key])).size === 1;
+      acts.append(rowBtn(ic, label, one ? () => done(of[0]) : (btn) => popMenu(btn, label, choices(of, done)), !one));
+    };
+    copyBtn("a-user", t("Copy the user name"), "username", (s) => copy(s.data.login.username, false));
+    copyBtn("a-key", t("Copy the password"), "password", (s) => { reportUse(it, "copy"); copy(s.data.login.password, true); });
+    if (canEditItem(it)) acts.append(rowBtn("a-edit", t("Edit"), () => { S.selected = it.id; startEdit(it); }));
   }
-  acts.append(rowBtn("more", t("Details"), () => showDetails(it)));
+  acts.append(rowBtn("a-more", t("Details"), () => showDetails(it)));
   const a = el("a", { href: "#", class: it.id === S.selected ? "on" : "", title: t("Double-click to open"),
     onclick: (ev) => {
       ev.preventDefault();
@@ -1064,11 +1068,11 @@ function itemRow(it, depth, extra) {
       if (ev.key === " ") { ev.preventDefault(); clickItem({ ctrlKey: true }, it.id); }
     } },
     avatar(it, ""),
-    el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it), title: itemName(it) }), it.data ? kindTag(kind) : null,
+    el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it), title: itemName(it) }), ...tagsOf(d),
       d.favorite ? el("span", { class: "vfav", title: t("Favorite") }, icon("star")) : null), el("small", { text: sub })),
     acts);
   if (depth) a.style.setProperty("--depth", String(depth));
-  dragItem(a, it, KIND_ICONS[kind] || "key");
+  dragItem(a, it, kindIcon(kind));
   const inside = folderOf(it);
   return el("li", { dataset: { item: it.id, in: inside ? inside.id : "" } }, a);
 }
@@ -1130,14 +1134,14 @@ function listRows() {
       };
       // not a <button>: Firefox does not drag those
       const btn = el("div", { role: "button", tabindex: "0", class: "vfolder" + (S.cwd === f.id ? " on" : ""), "aria-expanded": String(!closed), onclick: open,
-        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderKind(f).icon)), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderIcon(f))), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
       if (depth) btn.style.setProperty("--depth", String(depth));
-      dragFolder(btn, f, folderKind(f).icon);
+      dragFolder(btn, f, folderIcon(f));
       const acts = editable ? el("span", { class: "vfacts" },
-        button("", { class: "ghost sm", icon: "folderplus", aria: t("New folder in %s", f.data.name), title: t("New folder in %s", f.data.name), onclick: () => newVaultFolder(S.vault, f.id) }),
-        button("", { class: "ghost sm", icon: "move", aria: t("Move the folder"), title: t("Move the folder"), onclick: () => moveDialog({ items: [], folder: f.id }) }),
-        button("", { class: "ghost sm", icon: "edit", aria: t("Edit the folder"), title: t("Edit the folder"), onclick: () => editVaultFolder(f) }),
-        button("", { class: "ghost sm", icon: "trash", aria: t("Delete the folder"), title: t("Delete the folder"), onclick: () => deleteVaultFolder(f) })) : null;
+        button("", { class: "ghost sm", icon: "folder:plus", aria: t("New folder in %s", f.data.name), title: t("New folder in %s", f.data.name), onclick: () => newVaultFolder(S.vault, f.id) }),
+        button("", { class: "ghost sm", icon: "folder:move", aria: t("Move the folder"), title: t("Move the folder"), onclick: () => moveDialog({ items: [], folder: f.id }) }),
+        button("", { class: "ghost sm", icon: "a-edit", aria: t("Edit the folder"), title: t("Edit the folder"), onclick: () => editVaultFolder(f) }),
+        button("", { class: "ghost sm", icon: "a-trash", aria: t("Delete the folder"), title: t("Delete the folder"), onclick: () => deleteVaultFolder(f) })) : null;
       out.push(el("li", { class: "vgroup", dataset: { folder: f.id, in: f.id } }, btn, acts));
       if (!closed) walk(f.id, depth + 1, seen);
     }
@@ -1149,7 +1153,7 @@ function listRows() {
 
 // subtitle is the second line of an item in the list.
 function subtitle(d) {
-  if (d.type === "login") return (d.login && d.login.username) || (d.connect && d.connect.host) || hostOf((d.login && d.login.urls || [])[0]);
+  if (d.type === "login") return usersOf(d).join(", ") || (connectionsOf(d)[0] || { data: { connect: {} } }).data.connect.host || hostOf((sitesOf(d)[0] || {}).text);
   if (d.type === "card" && d.card) return [d.card.brand, d.card.number ? "•••• " + d.card.number.replace(/\D/g, "").slice(-4) : ""].filter(Boolean).join(" ");
   if (d.type === "identity" && d.identity) return [d.identity.first, d.identity.last].filter(Boolean).join(" ") || d.identity.email || "";
   if (d.type === "sshkey" && d.ssh) return (d.ssh.fingerprint || "").slice(0, 24);
@@ -1157,9 +1161,8 @@ function subtitle(d) {
 }
 
 function avatar(it, cls) {
-  const d = it.data || {};
-  const k = kindOf(d);
-  return el("span", { class: "vicon" + (cls ? " " + cls : ""), dataset: { type: d.type || "", kind: k } }, icon(KIND_ICONS[k] || "key"));
+  const d = it.data || {}, k = kindOf(d);
+  return el("span", { class: "vicon" + (cls ? " " + cls : ""), dataset: { type: d.type || "", kind: k } }, icon(isFolder(it) ? folderIcon(it) : kindIcon(k)));
 }
 
 function hostOf(u) {
@@ -1195,13 +1198,9 @@ function renderDetail() {
       itemActions(it));
   }
   const rows = [];
-  if (d.type === "login" && d.login) {
-    const l = d.login;
-    if (l.username) rows.push(field(t("User name"), l.username, { copy: true }));
-    if (l.password) rows.push(field(t("Password"), l.password, { copy: true, secret: true, mono: true }));
-    for (const u of l.urls || []) rows.push(urlField(u));
-    if (l.totp) rows.push(totpField(l.totp));
-  }
+  const signs = d.type === "login" ? signIns(d) : [], many = signs.length > 1;
+  if (many) rows.push(...signs.map((s) => signInBlock(it, s)));
+  else if (signs.length) rows.push(...signInFields(signs[0].data));
   if (d.type === "card" && d.card) {
     const c = d.card;
     if (c.holder) rows.push(field(t("Cardholder"), c.holder, { copy: true }));
@@ -1227,19 +1226,63 @@ function renderDetail() {
   for (const f of d.fields || []) rows.push(field(f.name || t("Field"), f.value, { copy: true, secret: f.hidden }));
   // a passkey the browser extension saved (its private key stays hidden)
   if (d.passkey) rows.push(field(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · ") + (d.passkey.created ? " · " + t("Created %s", fmtDate(d.passkey.created)) : ""), { copy: false }));
-  if (d.connect && d.connect.tool) {
-    const c = d.connect;
-    const tool = { rdp: "RDP", ssh: "SSH", winbox: "WinBox" }[c.tool] || c.tool;
-    rows.push(field(t("Remote connection"), tool + " · " + (c.user ? c.user + "@" : "") + c.host + (c.port ? ":" + c.port : ""), { copy: false }));
+  for (const s of many ? [] : connectionsOf(d)) {
+    const c = s.data.connect;
+    rows.push(field(t("Remote connection"), (TOOL_NAMES[c.tool] || c.tool) + " · " + (c.user ? c.user + "@" : "") + c.host + (c.port ? ":" + c.port : ""), { copy: false }));
   }
   if (d.notes) rows.push(el("div", { class: "vfield" }, el("label", { text: t("Notes") }), noShow ? el("p", { class: "small muted", text: t("Hidden: you may use this item, not read it.") }) : el("pre", { class: "vnotes", text: d.notes })));
   rows.push(docField(it, noShow));
   const folder = folderOf(it);
   const meta = el("p", { class: "small muted" },
     t("Changed %s", fmtDate(it.updated_at)), " · ", t("Created %s", fmtDate(it.created_at)),
-    d.passwordChanged ? " · " + t("Password changed %s", fmtDate(d.passwordChanged)) + (d.passwordChangedBy ? " " + t("by %s", d.passwordChangedBy) : "") : "");
-  const hist = !noShow && (d.history || []).length ? el("details", { class: "vhist" }, el("summary", { text: t("Password history (%d)", d.history.length) }),
-    el("ul", null, ...d.history.slice().reverse().map((h) => el("li", null, el("code", { class: "mono", text: "••••••••" }),
+    many ? "" : changedText(((signs[0] || {}).data || d)));
+  const hist = signs.length === 1 ? historyBlock(it, signs[0]) : null;
+  return el("div", { class: "vview" }, back,
+    el("div", { class: "vview-head" },
+      avatar(it, "lg"),
+      el("div", null, el("h2", { text: itemName(it) }), el("small", { class: "muted" }, kindsOf(d).length > 1 ? el("span", { class: "vtags" }, ...kindsOf(d).map(kindTag)) : t((KINDS.find((k) => k.key === kindOf(d)) || TYPES[d.type] || { label: "Item" }).label), folder ? " · " + folderPath(folder) : "",
+        (S.vaults.get(it.vault_id) || {}).kind === "shared" ? " · " + vaultLabel(it.vault_id) : "")),
+      it.deleted_at || !canEditItem(it) ? null : el("button", { type: "button", class: "iconbtn" + (d.favorite ? " fav-on" : ""), title: t("Favorite"), "aria-pressed": d.favorite ? "true" : "false", onclick: () => toggleFav(it) }, icon("star"))),
+    it.deleted_at ? el("div", { class: "flash warn" }, icon("trash"), el("span", { text: t("In the trash since %s.", fmtDate(it.deleted_at)) })) : null,
+    ...rows, noShow ? null : attachmentsBlock(it), hist, accessLog(it), meta, itemActions(it));
+}
+
+// signInFields are the rows of one sign-in: user name, password, websites
+// and one-time code.
+function signInFields(v) {
+  const l = v.login || {}, rows = [];
+  if (l.username) rows.push(field(t("User name"), l.username, { copy: true }));
+  if (l.password) rows.push(field(t("Password"), l.password, { copy: true, secret: true, mono: true }));
+  for (const u of l.urls || []) rows.push(urlField(u));
+  if (l.totp) rows.push(totpField(l.totp));
+  return rows;
+}
+
+// signInBlock is one of several sign-ins of an item in its details.
+function signInBlock(it, s) {
+  const v = s.data, c = v.connect && v.connect.tool ? v.connect : null;
+  const l = v.login || {}, href = safeHref((l.urls || []).find((u) => safeHref(u)));
+  const head = el("div", { class: "row vsignhead" }, el("span", { class: "row vtags" }, ...signInTags(v)), el("b", { text: signInName(v) }));
+  if (!it.deleted_at) {
+    if (c) head.append(button(t("Connect with %s", TOOL_NAMES[c.tool] || c.tool), { class: "secondary sm", icon: KIND_ICONS[c.tool] || "terminal", onclick: () => connectItem(it, s.id) }));
+    if (href) head.append(button(t("Open the website"), { class: "secondary sm", icon: "globe", onclick: () => window.open(href, "_blank", "noopener,noreferrer") }));
+  }
+  const changed = changedText(v).replace(/^ · /, "");
+  return el("section", { class: "vsign", "aria-label": signInName(v) }, head,
+    c ? field(t("Address"), c.host + (c.port ? ":" + c.port : ""), { copy: true }) : null, ...signInFields(v), historyBlock(it, s),
+    changed ? el("small", { class: "muted", text: changed }) : null);
+}
+
+function changedText(v) {
+  return v.passwordChanged ? " · " + t("Password changed %s", fmtDate(v.passwordChanged)) + (v.passwordChangedBy ? " " + t("by %s", v.passwordChangedBy) : "") : "";
+}
+
+// historyBlock lists the former passwords of a sign-in.
+function historyBlock(it, s) {
+  const list = s.data.history || [];
+  if (noShow || !list.length) return null;
+  return el("details", { class: "vhist" }, el("summary", { text: t("Password history (%d)", list.length) }),
+    el("ul", null, ...list.slice().reverse().map((h) => el("li", null, el("code", { class: "mono", text: "••••••••" }),
       el("small", { class: "muted", text: " " + t("until %s", fmtDate(h.changed)) + (h.by ? " · " + t("changed by %s", h.by) : "") + " " }),
       button("", { class: "ghost sm", icon: "eye", aria: t("Show"), onclick: (ev) => {
         const c = ev.currentTarget.parentElement.querySelector("code");
@@ -1247,20 +1290,17 @@ function renderDetail() {
         c.textContent = c.textContent === "••••••••" ? h.password : "••••••••";
       } }),
       button("", { class: "ghost sm", icon: "copy", aria: t("Copy"), onclick: () => { reportUse(it, "copy"); copy(h.password, true); } }),
-      !it.deleted_at && canEditItem(it) ? button("", { class: "ghost sm", icon: "restore", aria: t("Restore"), title: t("Make it the current password again"), onclick: () => restorePassword(it, h) }) : null)))) : null;
-  return el("div", { class: "vview" }, back,
-    el("div", { class: "vview-head" },
-      avatar(it, "lg"),
-      el("div", null, el("h2", { text: itemName(it) }), el("small", { class: "muted" }, t((KINDS.find((k) => k.key === kindOf(d)) || TYPES[d.type] || { label: "Item" }).label), folder ? " · " + folderPath(folder) : "",
-        (S.vaults.get(it.vault_id) || {}).kind === "shared" ? " · " + vaultLabel(it.vault_id) : "")),
-      it.deleted_at || !canEditItem(it) ? null : el("button", { type: "button", class: "iconbtn" + (d.favorite ? " fav-on" : ""), title: t("Favorite"), "aria-pressed": d.favorite ? "true" : "false", onclick: () => toggleFav(it) }, icon("star"))),
-    it.deleted_at ? el("div", { class: "flash warn" }, icon("trash"), el("span", { text: t("In the trash since %s.", fmtDate(it.deleted_at)) })) : null,
-    ...rows, noShow ? null : attachmentsBlock(it), hist, accessLog(it), meta, itemActions(it));
+      !it.deleted_at && canEditItem(it) ? button("", { class: "ghost sm", icon: "restore", aria: t("Restore"), title: t("Make it the current password again"), onclick: () => restorePassword(it, s.id, h) }) : null))));
 }
 
 function itemActions(it) {
+  const signs = it.data && it.data.type === "login" ? signIns(it.data) : [];
+  // of several sign-ins one goes out, or all when the user says so
   const send = !it.deleted_at && it.data && !useOnly(it) && !S.acct.no_sends
-    ? button(t("Send a copy"), { class: "ghost", icon: "link", onclick: () => openSends(itemText(it.data)) }) : null;
+    ? button(t("Send a copy"), { class: "ghost", icon: "link", onclick: (ev) => {
+      if (signs.length < 2) { openSends(itemText(it.data)); return; }
+      popMenu(ev.currentTarget, t("Send a copy"), [...choices(signs, (s) => openSends(itemText(Object.assign({}, s.data, { logins: undefined })))), { text: t("All sign-ins"), onclick: () => openSends(itemText(it.data)) }]);
+    } }) : null;
   if (!canEditItem(it)) return send ? el("div", { class: "row vactions" }, send) : null;
   if (it.deleted_at) {
     return el("div", { class: "row vactions" },
@@ -1290,13 +1330,13 @@ function historyCount() { return Math.max(1, Math.min(100, S.acct.history_count 
 
 // restorePassword makes a former password the current one again; the
 // current one goes into the history, so nothing is lost.
-async function restorePassword(it, h) {
+async function restorePassword(it, sign, h) {
   if (!(await confirmBox(t("Make this former password (from %s) the current one again? The current password is kept in the history.", fmtDate(h.changed)), t("Restore")))) return;
-  const d = it.data;
+  const v = signInData(it.data, sign);
   const now = new Date().toISOString();
-  const history = (d.history || []).filter((x) => x !== h);
-  if (d.login && d.login.password) history.push({ password: d.login.password, changed: now, by: S.acct.email });
-  const data = Object.assign({}, d, { login: Object.assign({}, d.login, { password: h.password }), history: history.slice(-historyCount()), passwordChanged: now, passwordChangedBy: S.acct.email });
+  const history = (v.history || []).filter((x) => x !== h);
+  if (v.login && v.login.password) history.push({ password: v.login.password, changed: now, by: S.acct.email });
+  const data = withSignIn(it.data, sign, Object.assign({}, v, { login: Object.assign({}, v.login, { password: h.password }), history: history.slice(-historyCount()), passwordChanged: now, passwordChangedBy: S.acct.email }));
   try {
     const saved = await saveItem(it, data);
     reportUse(saved, "restored");
@@ -1412,7 +1452,7 @@ function renderChooser() {
     el("h2", { text: t("New item") }),
     el("p", { class: "muted", text: t("What do you want to save?") }),
     el("div", { class: "kinds" }, ...KINDS.map((k) => el("button", { type: "button", class: "kind", dataset: { kind: k.key }, onclick: () => startEdit(null, k) },
-      icon(k.icon), el("span", null, el("b", { text: t(k.label) }), el("small", { text: t(k.hint) }))))),
+      icon(kindIcon(k.key)), el("span", null, el("b", { text: t(k.label) }), el("small", { text: t(k.hint) }))))),
     el("div", { class: "row vactions" }, button(t("Cancel"), { class: "ghost", onclick: () => { S.editing = null; render(); } })));
 }
 
@@ -1423,42 +1463,10 @@ function renderEditor() {
   const type = el("select", { name: "type", onchange: () => { d.type = type.value; showParts(); } },
     ...Object.entries(TYPES).map(([k, v]) => el("option", { value: k, selected: d.type === k }, t(v.label))));
   const name = el("input", { name: "name", value: d.name, required: true, maxlength: 200, autocomplete: "off" });
-  const user = el("input", { name: "username", value: d.login.username, autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
-  const pass = el("input", { name: "password", type: "password", value: d.login.password, autocomplete: "new-password", class: "mono", spellcheck: "false" });
-  const genBtn = el("button", { type: "button", class: "iconbtn", title: t("Generate a password"), "aria-label": t("Generate a password"), onclick: () => openGenerator((v) => { pass.value = v; pass.type = "text"; }) }, icon("dice"));
-  const showBtn = el("button", { type: "button", class: "iconbtn", title: t("Show"), "aria-label": t("Show"), onclick: () => { pass.type = pass.type === "password" ? "text" : "password"; } }, icon("eye"));
-  const urls = el("div", { class: "rows" });
-  const addURL = (v) => {
-    const inp = el("input", { value: v, placeholder: "https://example.com", autocomplete: "off", spellcheck: "false", "aria-label": t("Website") });
-    urls.append(el("div", { class: "rowline" }, inp, el("button", { type: "button", class: "iconbtn", "aria-label": t("Remove"), onclick: (ev) => ev.currentTarget.parentElement.remove() }, icon("x"))));
-  };
-  for (const u of d.login.urls) addURL(u);
-  const totp = el("input", { name: "totp", value: d.login.totp || "", autocomplete: "off", spellcheck: "false", class: "mono", placeholder: "otpauth://totp/… " + t("or the key") });
-  // A QR code (a picture, a screenshot or a pasted image) is read here in
-  // the browser.
-  const takeQR = async (blob) => {
-    try {
-      const keys = authenticatorKeys(await readQR(blob));
-      if (!keys.length) return toast(t("No authenticator QR code was found in the picture."), true);
-      totp.value = keys[0];
-      toast(keys.length > 1 ? t("The picture has %d authenticator codes; the first one was taken.", keys.length) : t("The authenticator key was read."));
-    } catch (e) { toast(t("The picture could not be read."), true); }
-  };
-  const qrFile = el("input", { type: "file", accept: "image/*", hidden: true, onchange: () => { if (qrFile.files[0]) takeQR(qrFile.files[0]); qrFile.value = ""; } });
-  const qrBtn = el("button", { type: "button", class: "iconbtn", title: t("Read a QR code"), "aria-label": t("Read a QR code"), onclick: () => qrFile.click() }, icon("qr"));
-  totp.addEventListener("paste", (ev) => {
-    const f = [...(ev.clipboardData && ev.clipboardData.files || [])].find((x) => x.type.startsWith("image/"));
-    if (f) { ev.preventDefault(); takeQR(f); }
-  });
+  const login = loginControls(d.login, "");
   // a saved passkey can only be removed here (the extension makes them)
   const pkBox = d.passkey ? el("input", { type: "checkbox", name: "drop_passkey" }) : null;
-  const loginPart = el("div", { class: "stack", hidden: d.type !== "login" },
-    el("label", null, t("User name"), user),
-    el("label", null, t("Password"), el("span", { class: "pwfield" }, pass, showBtn, genBtn)),
-    el("label", null, t("Authenticator key (TOTP)"), el("span", { class: "pwfield" }, totp, qrBtn, qrFile),
-      el("small", { text: t("The secret key or otpauth:// address a website shows when you set up two-factor sign-in, or its QR code: choose a picture or a screenshot, or paste it here. PassZit then shows the codes.") })),
-    el("div", null, el("label", { text: t("Websites") }), urls,
-      button(t("Add a website"), { class: "ghost sm", icon: "plus", onclick: () => addURL("") })),
+  const loginPart = el("div", { class: "stack", hidden: d.type !== "login" }, login.userRow, login.passRow, login.totpRow, login.urlsPart,
     pkBox ? el("label", { class: "check" }, pkBox, t("Remove the passkey for %s", d.passkey.rpId)) : null);
   // other item types
   const inp = (name, value, attrs) => el("input", Object.assign({ name, value: value || "", autocomplete: "off", spellcheck: "false" }, attrs || {}));
@@ -1494,31 +1502,29 @@ function renderEditor() {
   // a remote connection the extension opens with passzit-helper
   const cn = d.connect || {};
   const cTool = el("select", { name: "connect_tool", "aria-label": t("Remote connection") },
-    el("option", { value: "" }, t("None")), ...[["rdp", "RDP (Remote Desktop)"], ["ssh", "SSH"], ["winscp", "WinSCP (SFTP)"], ["winbox", "WinBox (MikroTik)"], ["vnc", "VNC"], ["telnet", "Telnet"]].map(([v, l]) => el("option", { value: v, selected: cn.tool === v }, l)));
-  const cHost = el("input", { name: "connect_host", value: cn.host || "", placeholder: "10.0.0.5", autocomplete: "off", spellcheck: "false", class: "mono" });
-  const cPort = el("input", { name: "connect_port", type: "number", min: 1, max: 65535, value: cn.port || "", placeholder: t("default"), class: "narrow" });
+    el("option", { value: "" }, t("None")), ...TOOLS.map(([v, l]) => el("option", { value: v, selected: cn.tool === v }, l)));
+  const con = connectControls(cn, d.rotation || {}, "");
   const cUser = el("input", { name: "connect_user", value: cn.user || "", autocomplete: "off", spellcheck: "false" });
   const cUserRow = el("label", null, t("User name"), cUser);
-  // automatic password change (passzit rotate: the command line changes it
-  // on the device over SSH and saves it here; the server never sees it)
-  const rt = d.rotation || {};
-  const rMethod = el("select", { name: "rotation_method", "aria-label": t("Change the password on the device") },
-    el("option", { value: "" }, t("No")), ...[["linux", "Linux / Unix (SSH, passwd)"], ["mikrotik", "MikroTik RouterOS (SSH)"], ["windows", "Windows (OpenSSH, local account)"]].map(([v, l]) => el("option", { value: v, selected: rt.method === v }, l)));
-  const rDays = el("input", { name: "rotation_days", type: "number", min: 1, max: 3650, value: rt.days || 90, class: "narrow" });
-  const rLast = el("small", { class: "muted", text: rt.last ? t("Last changed by PassZit: %s", fmtDate(rt.last)) : "" });
-  const rotationRow = el("div", { class: "grid2" }, el("label", null, t("Change the password on the device"), rMethod), el("label", null, t("Every (days)"), rDays));
   const connectPart = el("fieldset", { class: "box" }, el("legend", { text: t("Remote connection") }),
-    el("div", { class: "grid2" }, el("label", null, t("Open with"), cTool), el("label", null, t("Port"), cPort)),
-    el("label", null, t("Address"), cHost), cUserRow,
+    el("div", { class: "grid2" }, el("label", null, t("Open with"), cTool), el("label", null, t("Port"), con.port)),
+    el("label", null, t("Address"), con.host), cUserRow,
     el("small", { class: "muted", text: t("The browser extension opens it with the MaxZit Launcher on this computer. A monitoring page that names the device (WatchZit) shows its logins too.") }),
-    rotationRow, rLast,
+    con.rotationRow, con.last,
     el("small", { class: "muted", text: t("The command line client changes due passwords over SSH: passzit rotate --due (for example daily from cron or the Task Scheduler). The server never sees the passwords.") }));
   // A device login may take its address as the name.
   if (cn.tool) { name.required = false; name.placeholder = t("Empty: the address"); }
+  // further sign-ins of the same thing (a device: its web console and SSH)
+  const mainHead = el("b", { class: "vsignhead", text: t("Main sign-in") });
+  const mainPart = el("div", { class: "stack vsignmain" }, mainHead, ...(cn.tool ? [connectPart, loginPart] : [loginPart, connectPart]));
+  const more = moreSignIns(d, () => ({ tool: cTool.value, host: con.host.value.trim(), urls: login.urls() }), (n) => { mainHead.hidden = !n; mainPart.classList.toggle("box", n > 0); });
   const parts = { login: loginPart, card: cardPart, identity: identityPart, sshkey: sshPart };
   const showParts = () => {
     for (const [key, part] of Object.entries(parts)) part.hidden = d.type !== key;
     connectPart.hidden = d.type !== "login" && d.type !== "sshkey";
+    mainPart.hidden = connectPart.hidden;
+    more.node.hidden = d.type !== "login";
+    if (d.type !== "login") mainHead.hidden = true;
     cUserRow.hidden = d.type !== "sshkey";
   };
   showParts();
@@ -1561,7 +1567,7 @@ function renderEditor() {
     el("div", { class: "grid2" }, el("label", null, t("Type"), type), el("label", null, t("Folder"), folder)),
     el("label", null, t("Name"), name),
     editable.length > 1 ? el("label", null, t("Vault"), vaultSel) : null,
-    ...(cn.tool ? [connectPart, loginPart] : [loginPart, connectPart]), cardPart, identityPart, sshPart,
+    mainPart, more.node, cardPart, identityPart, sshPart,
     el("label", null, t("Notes"), notes),
     el("div", null, el("label", { text: t("More fields") }), fields, button(t("Add a field"), { class: "ghost sm", icon: "plus", onclick: () => addField({ name: "", value: "", hidden: false }) })),
     el("label", { class: "check" }, fav, " " + t("Favorite")),
@@ -1578,18 +1584,10 @@ function renderEditor() {
       history: old && old.history ? old.history.slice() : [],
       passwordChanged: old && old.passwordChanged || "",
     });
+    const refuse = (x) => { err.textContent = x.message; err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
     if (out.type === "login") {
-      out.login = Object.assign({}, old && old.login || {}, { username: user.value.trim(), password: pass.value, urls: [...urls.querySelectorAll("input")].map((i) => i.value.trim()).filter(Boolean) });
-      const oldPw = old && old.login ? old.login.password : "";
-      if (oldPw && oldPw !== out.login.password) {
-        out.history.push({ password: oldPw, changed: new Date().toISOString(), by: S.acct.email });
-        out.history = out.history.slice(-historyCount());
-      }
-      if (oldPw !== out.login.password) { out.passwordChanged = new Date().toISOString(); out.passwordChangedBy = S.acct.email; pwChanged = !!oldPw; }
-      out.login.totp = totp.value.trim();
-      if (out.login.totp) {
-        try { totpParse(out.login.totp); } catch (x) { err.textContent = t("The authenticator key is not valid."); err.hidden = false; return; }
-      }
+      try { out.login = login.value(old && old.login); } catch (x) { refuse(x); return; }
+      pwChanged = newPassword(old, out);
     }
     if (out.type === "card") {
       const num = cNumber.value.replace(/\s+/g, " ").trim();
@@ -1598,23 +1596,21 @@ function renderEditor() {
     if (out.type === "identity") out.identity = Object.assign({}, old && old.identity || {}, Object.fromEntries(Object.entries(idFields).map(([key, f]) => [key, f.value.trim()])));
     if (out.type === "sshkey") out.ssh = { privateKey: kPriv.value.trim() ? kPriv.value.trim() + "\n" : "", publicKey: kPub.value.trim(), passphrase: kPass.value, fingerprint: await sshFingerprint(kPub.value) };
     // a new type drops the parts of the former one (no hidden password stays behind)
-    if (out.type !== "login") { delete out.login; delete out.passkey; out.history = []; delete out.passwordChanged; delete out.passwordChangedBy; }
+    if (out.type !== "login") { delete out.login; delete out.logins; delete out.passkey; out.history = []; delete out.passwordChanged; delete out.passwordChangedBy; }
     if (out.type !== "card") delete out.card;
     if (out.type !== "identity") delete out.identity;
     if (out.type !== "sshkey") delete out.ssh;
     delete out.connect;
     if ((out.type === "login" || out.type === "sshkey") && cTool.value) {
-      const host = cHost.value.trim();
-      if (!/^[A-Za-z0-9][A-Za-z0-9.\-:]{0,252}$/.test(host)) { err.textContent = t("Enter the address of the connection (a name or an IP address)."); err.hidden = false; return; }
-      out.connect = { tool: cTool.value, host, port: +cPort.value || 0 };
+      try { out.connect = con.connect(cTool.value); } catch (x) { refuse(x); return; }
       if (out.type === "sshkey" && cUser.value.trim()) out.connect.user = cUser.value.trim();
     }
     if (pkBox && pkBox.checked) delete out.passkey;
     delete out.rotation;
-    if (out.type === "login" && out.connect && rMethod.value) {
-      const days = Math.max(1, Math.min(3650, +rDays.value || 90));
-      out.rotation = { method: rMethod.value, days };
-      if (rt.last) out.rotation.last = rt.last;
+    if (out.type === "login") {
+      const r = out.connect ? con.rotation() : null;
+      if (r) out.rotation = r;
+      try { if (more.into(out, old)) pwChanged = true; } catch (x) { refuse(x); return; }
     }
     if (!out.name && out.connect) out.name = out.connect.host;
     if (!out.name) { err.textContent = t("Enter a name."); err.hidden = false; return; }
@@ -1675,19 +1671,30 @@ function attachmentsBlock(it) {
     canEdit ? el("div", null, input, button(t("Attach a file"), { class: "ghost sm", icon: "paperclip", onclick: () => input.click() })) : null);
 }
 
-async function addFile(it, file) {
+// uploadFile seals a file with a key of its own, sends it for an item and
+// returns the entry for the item's attachments. read gives the bytes, once
+// the size is known to fit.
+async function uploadFile(itemID, name, type, size, read) {
   const st = await api("GET", "/api/storage");
-  if (file.size + 64 > st.max_file) throw new Error(t("The file is larger than %d MB.", Math.floor(st.max_file / 1048576)));
+  if (size + 64 > st.max_file) throw new Error(t("The file is larger than %d MB.", Math.floor(st.max_file / 1048576)));
   const key = pz.random(32);
   const id = pz.uuid();
-  const sealed = await pz.sealBytes(key, new Uint8Array(await file.arrayBuffer()), pz.AAD.file(id));
-  const r = await fetch("/api/items/" + it.id + "/files/" + id, { method: "PUT", body: sealed, credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" } });
+  const sealed = await pz.sealBytes(key, await read(), pz.AAD.file(id));
+  const r = await fetch("/api/items/" + itemID + "/files/" + id, { method: "PUT", body: sealed, credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" } });
   if (!r.ok) {
     let m = "";
     try { m = (await r.json()).message; } catch (e) { /* no JSON */ }
     throw new Error(m || t("Something went wrong (%s).", r.status));
   }
-  const data = Object.assign({}, it.data, { attachments: (it.data.attachments || []).concat([{ id, name: file.name.slice(0, 200), size: file.size, type: (file.type || "").slice(0, 100), key: pz.b64u(key) }]) });
+  return { id, name: name.slice(0, 200), size, type: (type || "").slice(0, 100), key: pz.b64u(key) };
+}
+
+async function openFile(f) { return new Uint8Array(await pz.openBytes(pz.unb64u(f.key), await fetchFile(f.id), pz.AAD.file(f.id))); }
+
+async function addFile(it, file) {
+  const added = await uploadFile(it.id, file.name, file.type, file.size, async () => new Uint8Array(await file.arrayBuffer()));
+  const id = added.id;
+  const data = Object.assign({}, it.data, { attachments: (it.data.attachments || []).concat([added]) });
   try {
     await saveItem(it, data);
   } catch (e) {
@@ -1704,8 +1711,7 @@ async function addFile(it, file) {
 }
 
 async function downloadFile(f) {
-  const plain = await pz.openBytes(pz.unb64u(f.key), await fetchFile(f.id), pz.AAD.file(f.id));
-  const url = URL.createObjectURL(new Blob([plain], { type: safeFileType(f.type) }));
+  const url = URL.createObjectURL(new Blob([await openFile(f)], { type: safeFileType(f.type) }));
   const a = el("a", { href: url, download: f.name });
   document.body.append(a);
   a.click();
@@ -1731,18 +1737,23 @@ async function sha1Hex(text) {
 }
 
 function openHealth() {
-  const logins = [...S.items.values()].filter((i) => i.data && !i.deleted_at && i.data.type === "login" && i.data.login && i.data.login.password);
+  // every sign-in counts: { it, data }, data as signInData gives it
+  const logins = [];
+  for (const it of S.items.values()) {
+    if (!it.data || it.deleted_at || it.data.type !== "login") continue;
+    for (const s of signIns(it.data)) if (s.data.login && s.data.login.password) logins.push({ it, data: s.data });
+  }
   const byPw = new Map();
   for (const i of logins) byPw.set(i.data.login.password, (byPw.get(i.data.login.password) || []).concat([i]));
   const weak = logins.filter((i) => strength(i.data.login.password).score <= 2);
   const reused = logins.filter((i) => byPw.get(i.data.login.password).length > 1);
   const yearAgo = Date.now() - 365 * 864e5;
-  const old = logins.filter((i) => new Date(i.data.passwordChanged || i.created_at).getTime() < yearAgo);
+  const old = logins.filter((i) => new Date(i.data.passwordChanged || i.it.created_at).getTime() < yearAgo);
   const section = (title, hint, list) => el("section", { class: "health" },
     el("h3", null, title, " ", el("span", { class: "badge " + (list.length ? "warn" : "ok"), text: String(list.length) })),
     el("p", { class: "small muted", text: hint }),
-    list.length ? el("ul", { class: "vitems" }, ...list.map((i) => el("li", null, el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); d.close(); S.view = "vault"; S.vault = i.vault_id; S.kind = ""; S.selected = i.id; render(); } },
-      avatar(i, ""), el("span", { class: "vname" }, el("b", { text: itemName(i) }), el("small", { text: subtitle(i.data) })))))) : null);
+    list.length ? el("ul", { class: "vitems" }, ...list.map(({ it, data }) => el("li", null, el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); d.close(); S.view = "vault"; S.vault = it.vault_id; S.kind = ""; S.selected = it.id; render(); } },
+      avatar(it, ""), el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it) }), ...(signIns(it.data).length > 1 ? signInTags(data) : [])), el("small", { text: signInName(data) })))))) : null);
   const breachBox = el("div");
   const score = logins.length ? Math.round(100 * (logins.length - new Set([...weak, ...reused, ...old]).size) / logins.length) : 100;
   const d = dialog(t("Password health"),

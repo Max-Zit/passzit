@@ -71,6 +71,7 @@ type extFixture struct {
 	result chan []byte
 	query  url.Values // harness parameters
 	demo   []string   // ids of the sample logins (screenshot mode)
+	device string     // the item with several sign-ins
 }
 
 func newExtFixture(t *testing.T) *extFixture {
@@ -211,7 +212,15 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 		"login": map[string]any{"username": "alice@probe", "password": "", "urls": []string{strings.Replace(f.ts.URL, "127.0.0.1", "localhost", 1) + "/passkey-probe"}}})}, nil)
 	c.must("PUT", "/api/items/"+t2, putItemReq{VaultID: tv, Data: c.sealItem(tv, t2, map[string]any{"type": "login", "name": "Team signup",
 		"login": map[string]any{"username": "bob@example.com", "password": "Team-Bob-1", "urls": []string{siteTS.URL + "/testsite/signup"}}})}, nil)
-	f.query = url.Values{"server": {f.ts.URL}, "email": {"alice@example.com"}, "pw": {"Alice-Master-Password-9"}, "site": {site}, "other": {other}, "extra": {"4"}, "siteextra": {"1"}}
+	// one device with three sign-ins: two for its web console, one for SSH
+	f.device = newUUID()
+	c.must("PUT", "/api/items/"+f.device, putItemReq{VaultID: vid, Data: c.sealItem(vid, f.device, map[string]any{"type": "login", "name": "Backup server",
+		"login": map[string]any{"username": "admin", "password": "Web-Admin-1", "urls": []string{other}}, "future": "kept",
+		"logins": []any{
+			map[string]any{"id": "ssh1", "username": "bzadmin", "password": "Ssh-Bzadmin-1", "urls": []string{}, "connect": map[string]any{"tool": "ssh", "host": "10.20.30.50", "port": 2222}},
+			map[string]any{"id": "web2", "username": "report", "password": "Web-Report-1", "urls": []string{other}, "totp": "JBSWY3DPEHPK3PXP", "later": "kept too"},
+		}})}, nil)
+	f.query = url.Values{"server": {f.ts.URL}, "email": {"alice@example.com"}, "pw": {"Alice-Master-Password-9"}, "site": {site}, "other": {other}, "extra": {"5"}, "signs": {"2"}, "siteextra": {"1"}}
 	// a device token for "Connect with the web vault", made by the web session
 	var link extLoginResp
 	c.must("POST", "/api/ext/link", map[string]string{"device": "Linked test"}, &link)
@@ -232,7 +241,7 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 			c.must("PUT", "/api/items/"+id, putItemReq{VaultID: vid, Data: c.sealItem(vid, id, d)}, nil)
 			f.demo = append(f.demo, id)
 		}
-		f.query.Set("extra", strconv.Itoa(4+len(demo)))
+		f.query.Set("extra", strconv.Itoa(5+len(demo)))
 		f.query.Set("siteextra", "2") // Company intranet and Team signup are logins of the test site
 	}
 	return f
@@ -258,6 +267,51 @@ func (f *extFixture) check(t *testing.T) {
 	extra, _ := strconv.Atoi(f.query.Get("extra"))
 	if s := f.c.sync(0); len(s.Items) != 5+extra {
 		t.Errorf("server has %d items, want %d", len(s.Items), 5+extra)
+	}
+	f.checkDevice(t)
+}
+
+// checkDevice reads the item with several sign-ins after the harness
+// changed the passwords of two of them: each in its own place, with its own
+// history, and everything else as it was.
+func (f *extFixture) checkDevice(t *testing.T) {
+	t.Helper()
+	type signIn struct {
+		ID, Username, Password, Later string
+		PasswordChanged               string
+		Connect                       *struct{ Tool, Host string }
+		History                       []struct{ Password string }
+	}
+	var d struct {
+		signIn
+		Future string
+		Login  struct{ Username, Password string }
+		Logins []signIn
+	}
+	for _, it := range f.c.sync(0).Items {
+		if it.ID != f.device {
+			continue
+		}
+		b, err := vaultcrypto.Open(f.c.vaults[it.VaultID], it.Data, vaultcrypto.AADItem(it.VaultID, it.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(d.Logins) != 2 || d.Future != "kept" {
+		t.Fatalf("the device lost sign-ins or fields: %+v", d)
+	}
+	ssh, web := d.Logins[0], d.Logins[1]
+	if d.Login.Username != "admin" || d.Login.Password != "Web-Admin-2" || len(d.History) != 1 || d.History[0].Password != "Web-Admin-1" || d.Connect != nil {
+		t.Errorf("main sign-in: %+v", d)
+	}
+	if ssh.ID != "ssh1" || ssh.Username != "bzadmin" || ssh.Password != "Ssh-Bzadmin-1" || ssh.Connect == nil || ssh.Connect.Host != "10.20.30.50" || len(ssh.History) != 0 || ssh.PasswordChanged != "" {
+		t.Errorf("SSH sign-in: %+v", ssh)
+	}
+	if web.ID != "web2" || web.Password != "Web-Report-2" || len(web.History) != 1 || web.History[0].Password != "Web-Report-1" || web.PasswordChanged == "" || web.Later != "kept too" || web.Connect != nil {
+		t.Errorf("second web sign-in: %+v", web)
 	}
 }
 

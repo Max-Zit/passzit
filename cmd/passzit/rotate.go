@@ -55,6 +55,12 @@ type rawItem struct {
 	KeyVersion  int    // the vault key Key is
 	Personal    bool   // in the own personal vault
 	Data        map[string]any
+	// Of an item with several sign-ins (signins.go): Sign is the id of a
+	// further one, Data the item as if that were its only one, and Whole
+	// the item itself. The main sign-in has no id, and Data is the item.
+	Sign    string
+	Whole   map[string]any
+	Several bool
 }
 
 func (r rawItem) str(path ...string) string {
@@ -195,6 +201,10 @@ func newDevicePassword(n int) (string, error) {
 }
 
 func cmdRotate(args []string) error {
+	args, login, err := takeLogin(args)
+	if err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("rotate", flag.ExitOnError)
 	dueOnly := fs.Bool("due", false, "change every password that is due")
 	dry := fs.Bool("dry-run", false, "only show what would change")
@@ -205,13 +215,16 @@ func cmdRotate(args []string) error {
 		return errors.New("the length must be 12 to 64")
 	}
 	if *accept {
-		if *dueOnly || *dry || fs.NArg() > 0 {
+		if *dueOnly || *dry || login != "" || fs.NArg() > 0 {
 			return errors.New("--accept-vaults is used alone")
 		}
 		return acceptVaults()
 	}
+	if *dueOnly && login != "" {
+		return errors.New("--login names a sign-in of one item; --due changes all that are due")
+	}
 	if !*dueOnly && fs.NArg() == 0 {
-		return errors.New("usage: passzit rotate NAME-OR-ID | passzit rotate --due [--dry-run] | passzit rotate --accept-vaults")
+		return errors.New("usage: passzit rotate NAME-OR-ID [--login USER] | passzit rotate --due [--dry-run] | passzit rotate --accept-vaults")
 	}
 	c, err := signedIn()
 	if err != nil {
@@ -229,8 +242,10 @@ func cmdRotate(args []string) error {
 	now := time.Now()
 	if *dueOnly {
 		for _, it := range all {
-			if it.due(now) {
-				todo = append(todo, it)
+			for _, s := range it.signIns() {
+				if s.due(now) {
+					todo = append(todo, s)
+				}
 			}
 		}
 	} else {
@@ -244,9 +259,11 @@ func cmdRotate(args []string) error {
 		if len(cands) != 1 {
 			return fmt.Errorf("%d items match %q; use the id (passzit list)", len(cands), q)
 		}
-		if cands[0].rotation() == nil {
-			return errors.New("this item has no \"Change the password on the device\" setting (web vault, Remote connection)")
+		one, err := rotatingSignIn(cands[0], login)
+		if err != nil {
+			return err
 		}
+		cands[0] = one
 		if !canChange(cands[0].Rights) {
 			return errors.New(noRightsText)
 		}
@@ -259,7 +276,7 @@ func cmdRotate(args []string) error {
 	}
 	todo, skipped := changeable(todo)
 	for _, it := range skipped {
-		fmt.Fprintf(os.Stderr, "skipped: %s — %s\n", safe(it.str("name"), false), noRightsText)
+		fmt.Fprintf(os.Stderr, "skipped: %s — %s\n", it.label(), noRightsText)
 	}
 	unknown := 0
 	if *dueOnly {
@@ -269,13 +286,13 @@ func cmdRotate(args []string) error {
 	}
 	failed := 0
 	for _, it := range todo {
-		name := safe(it.str("name"), false)
+		name := it.label()
 		if *dry {
 			fmt.Printf("would change: %s (%s %s)\n", name, safe(it.rotation().Method, false), safe(it.str("connect", "host"), false))
 			continue
 		}
 		// as it is now: somebody may have changed it since the list was read
-		it, err := latestItem(c, k, it.ID)
+		it, err := latestSignIn(c, k, it)
 		if err == nil && *dueOnly && !it.due(now) {
 			fmt.Printf("already changed: %s\n", name)
 			continue
@@ -301,6 +318,42 @@ func cmdRotate(args []string) error {
 		fmt.Fprintln(os.Stderr, "Nothing is due.")
 	}
 	return nil
+}
+
+// rotatingSignIn is the sign-in of an item whose password is changed: the one
+// --login names, else the only one with the setting.
+func rotatingSignIn(it rawItem, login string) (rawItem, error) {
+	var found []rawItem
+	var refs, all []signInRef
+	signs := it.signIns()
+	for _, s := range signs {
+		all = append(all, s.ref())
+		if s.rotation() != nil {
+			found = append(found, s)
+			refs = append(refs, s.ref())
+		}
+	}
+	noSetting := errors.New("this item has no \"Change the password on the device\" setting (web vault, Remote connection)")
+	if login != "" {
+		// among those with the setting first: the web console may have the
+		// same user name
+		if i, err := pickSignIn(refs, login); err == nil {
+			return found[i], nil
+		} else if len(found) > 0 && slices.ContainsFunc(refs, func(r signInRef) bool { return r.is(login) }) {
+			return it, err
+		}
+		if _, err := pickSignIn(all, login); err != nil {
+			return it, err
+		}
+		return it, noSetting
+	}
+	switch len(found) {
+	case 0:
+		return it, noSetting
+	case 1:
+		return found[0], nil
+	}
+	return it, fmt.Errorf("the item has %d sign-ins whose password can be changed; say which one with --login: %s", len(found), refList(refs))
 }
 
 // failLine is the message of a failed change. The error carries what the
@@ -344,6 +397,26 @@ func latestItem(c *config, k *keys, id string) (rawItem, error) {
 	return rawItem{}, errItemGone
 }
 
+var errSignInGone = errors.New("the item does not have this sign-in any more")
+
+// latestSignIn reads an item again, as the same sign-in. When that is gone
+// the item comes with the error.
+func latestSignIn(c *config, k *keys, it rawItem) (rawItem, error) {
+	now, err := latestItem(c, k, it.ID)
+	if err != nil {
+		return now, err
+	}
+	now.Several = it.Several
+	if it.Sign == "" {
+		return now, nil
+	}
+	s, ok := now.signIn(it.Sign)
+	if !ok {
+		return now, errSignInGone
+	}
+	return s, nil
+}
+
 // saveWaits are the pauses before a save is tried again when the server
 // cannot be reached or fails (a restart, an update): under two minutes in
 // all. Tests shorten them.
@@ -379,7 +452,7 @@ func saveChange(c *config, k *keys, it rawItem, ch change, waits []time.Duration
 		var err error
 		if stale {
 			var now rawItem
-			if now, err = latestItem(c, k, it.ID); err == nil {
+			if now, err = latestSignIn(c, k, it); err == nil {
 				if ch.done(now.Data) {
 					return now, nil // a save whose answer was lost
 				}
@@ -412,9 +485,14 @@ func saveChange(c *config, k *keys, it rawItem, ch change, waits []time.Duration
 }
 
 // saveOnce applies a change to a copy of the item, so a second try does not
-// apply it twice, and saves that.
+// apply it twice, and saves that. A change to a further sign-in goes back
+// into the whole item, whose other sign-ins stay as they are.
 func saveOnce(c *config, it rawItem, apply func(d map[string]any)) (rawItem, error) {
-	b, err := json.Marshal(it.Data)
+	whole := it.Data
+	if it.Sign != "" {
+		whole = it.Whole
+	}
+	b, err := json.Marshal(whole)
 	if err != nil {
 		return it, err
 	}
@@ -422,7 +500,16 @@ func saveOnce(c *config, it rawItem, apply func(d map[string]any)) (rawItem, err
 	if err := json.Unmarshal(b, &d); err != nil {
 		return it, err
 	}
-	apply(d)
+	if it.Sign == "" {
+		apply(d)
+	} else {
+		v := signInView(d, it.Sign)
+		if v == nil {
+			return it, errSignInGone
+		}
+		apply(v)
+		foldSignIn(d, it.Sign, v)
+	}
 	plain, err := json.Marshal(d)
 	if err != nil {
 		return it, err
@@ -436,6 +523,9 @@ func saveOnce(c *config, it rawItem, apply func(d map[string]any)) (rawItem, err
 		return it, err
 	}
 	it.Data, it.Revision = d, rev
+	if it.Sign != "" {
+		it.Whole, it.Data = d, signInView(d, it.Sign)
+	}
 	return it, nil
 }
 
@@ -534,8 +624,8 @@ func confirm(c *config, k *keys, it rawItem, old, nw string) error {
 		if k != nil {
 			// somebody may have removed the field or the item meanwhile: then
 			// this is the only copy
-			cur, lerr := latestItem(c, k, it.ID)
-			if errors.Is(lerr, errItemGone) || (lerr == nil && !hasUnconfirmed(cur.Data, nw)) {
+			cur, lerr := latestSignIn(c, k, it)
+			if errors.Is(lerr, errItemGone) || ((lerr == nil || errors.Is(lerr, errSignInGone)) && !hasUnconfirmed(cur.Data, nw)) {
 				return fmt.Errorf("the device has the NEW password %q, but saving it failed (%w) and the item does not hold it any more: write it down and save it in the web vault", nw, err)
 			}
 		}
@@ -554,7 +644,11 @@ const unconfirmedField = "New password (not confirmed)"
 // attempt keeps its place in the list, so no password that may be the right
 // one is lost.
 func keepUnconfirmed(c *config, k *keys, it rawItem, old, nw string) (rawItem, error) {
-	name := unconfirmedField + " " + time.Now().UTC().Format("2006-01-02 15:04 UTC")
+	name := unconfirmedField + " "
+	if it.Sign != "" { // the field is the item's: say whose password it is
+		name += it.ref().String() + " "
+	}
+	name += time.Now().UTC().Format("2006-01-02 15:04 UTC")
 	return saveChange(c, k, it, change{old: old, apply: func(d map[string]any) {
 		fields, _ := d["fields"].([]any)
 		d["fields"] = append(fields, map[string]any{"name": name, "value": nw, "hidden": true})

@@ -58,13 +58,16 @@ const usage = `PassZit command line client %s
   passzit unlock [--raw]                           unlock for a shell session (prints PASSZIT_SESSION)
   passzit lock                                     forget the session key
   passzit list [TEXT]                              list items, optionally only matching TEXT
-  passzit get password|username|totp|notes|url|item NAME-OR-ID
+  passzit get password|username|totp|notes|url|item NAME-OR-ID [--login USER]
   passzit generate [--length N] [--words N]        a new password or passphrase
-  passzit rotate NAME-OR-ID | --due [--dry-run]    change device passwords over SSH and save them
+  passzit rotate NAME-OR-ID [--login USER] | --due [--dry-run]
+                                                   change device passwords over SSH and save them
   passzit rotate --accept-vaults                   choose the shared vaults rotate --due may work in (asked once per vault)
   passzit status                                   server, account, locked or not
   passzit logout                                   sign this computer out
 
+--login picks one of several sign-ins of an item by its user name; kind and
+address can be added to it (ssh:admin, admin@10.0.0.1).
 Without PASSZIT_SESSION the commands ask for the master password.
 `
 
@@ -517,23 +520,28 @@ type item struct {
 	Data      itemData
 	Rights    string // the user's rights in the item's vault
 	Personal  bool   // in the own personal vault
+	Signs     []item // with several sign-ins: the item as each of them
 }
 
 type itemData struct {
-	Type  string `json:"type"`
-	Name  string `json:"name"`
-	Notes string `json:"notes"`
-	Login *struct {
-		Username string   `json:"username"`
-		Password string   `json:"password"`
-		URLs     []string `json:"urls"`
-		TOTP     string   `json:"totp"`
-	} `json:"login"`
-	Connect *struct {
-		Tool string `json:"tool"`
-		Host string `json:"host"`
-		Port int    `json:"port"`
-	} `json:"connect"`
+	Type    string       `json:"type"`
+	Name    string       `json:"name"`
+	Notes   string       `json:"notes"`
+	Login   *loginData   `json:"login"`
+	Connect *connectData `json:"connect"`
+}
+
+type loginData struct {
+	Username string   `json:"username"`
+	Password string   `json:"password"` // #nosec G117 -- read from the opened item, never written anywhere
+	URLs     []string `json:"urls"`
+	TOTP     string   `json:"totp"`
+}
+
+type connectData struct {
+	Tool string `json:"tool"`
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 func loadItems(c *config, k *keys) ([]item, error) {
@@ -585,7 +593,9 @@ func loadItems(c *config, k *keys) ([]item, error) {
 		if json.Unmarshal(plain, &data) != nil || data.Type == "folder" {
 			continue
 		}
-		out = append(out, item{ID: it.ID, VaultID: it.VaultID, Data: data, Rights: rights[it.VaultID], Personal: personal[it.VaultID]})
+		x := item{ID: it.ID, VaultID: it.VaultID, Data: data, Rights: rights[it.VaultID], Personal: personal[it.VaultID]}
+		x.readSignIns(plain)
+		out = append(out, x)
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Data.Name) < strings.ToLower(out[j].Data.Name) })
 	return out, nil
@@ -609,8 +619,17 @@ func (it item) user() string {
 }
 
 func (it item) matches(q string) bool {
-	q = strings.ToLower(q)
-	return strings.Contains(strings.ToLower(it.Data.Name+"\n"+it.user()+"\n"+it.where()), q)
+	hay := []string{it.Data.Name}
+	for _, s := range it.signIns() {
+		hay = append(hay, s.user(), s.where())
+		if s.Data.Login != nil {
+			hay = append(hay, s.Data.Login.URLs...)
+		}
+		if s.Data.Connect != nil {
+			hay = append(hay, s.Data.Connect.Host)
+		}
+	}
+	return strings.Contains(strings.ToLower(strings.Join(hay, "\n")), strings.ToLower(q))
 }
 
 func cmdList(args []string) error {
@@ -628,8 +647,11 @@ func cmdList(args []string) error {
 	}
 	q := strings.Join(args, " ")
 	for _, it := range items {
-		if q == "" || it.matches(q) {
-			fmt.Printf("%s  %-30s  %-28s  %s\n", safe(shortID(it.ID), false), safe(it.Data.Name, false), safe(it.user(), false), safe(it.where(), false))
+		if q != "" && !it.matches(q) {
+			continue
+		}
+		for _, s := range it.signIns() {
+			fmt.Printf("%s  %-30s  %-28s  %s\n", safe(shortID(it.ID), false), safe(it.Data.Name, false), safe(s.user(), false), safe(s.where(), false))
 		}
 	}
 	return nil
@@ -693,8 +715,12 @@ func find(items []item, q string) (item, error) {
 }
 
 func cmdGet(args []string) error {
+	args, login, err := takeLogin(args)
+	if err != nil {
+		return err
+	}
 	if len(args) < 2 {
-		return errors.New("usage: passzit get password|username|totp|notes|url|item NAME-OR-ID")
+		return errors.New("usage: passzit get password|username|totp|notes|url|item NAME-OR-ID [--login USER]")
 	}
 	what, q := args[0], strings.Join(args[1:], " ")
 	c, err := signedIn()
@@ -711,6 +737,9 @@ func cmdGet(args []string) error {
 	}
 	it, err := find(items, q)
 	if err != nil {
+		return err
+	}
+	if it, err = chooseSignIn(it, what, login); err != nil {
 		return err
 	}
 	l := it.Data.Login
@@ -775,6 +804,28 @@ func cmdGet(args []string) error {
 		return fmt.Errorf("unknown field %q", what)
 	}
 	return nil
+}
+
+// chooseSignIn is the item as the sign-in --login names. Without it the main
+// one is meant, as before an item could have several, and a hint tells about
+// the others.
+func chooseSignIn(it item, what, login string) (item, error) {
+	all := it.signIns()
+	var refs []signInRef
+	for _, s := range all {
+		refs = append(refs, s.ref())
+	}
+	if login != "" {
+		i, err := pickSignIn(refs, login)
+		if err != nil {
+			return it, err
+		}
+		return all[i], nil
+	}
+	if len(all) > 1 && what != "notes" && what != "item" {
+		fmt.Fprintf(os.Stderr, "This is the sign-in %s; others with --login: %s\n", safe(refs[0].String(), false), refList(refs[1:]))
+	}
+	return all[0], nil
 }
 
 // totpNow computes the current code of a base32 secret or an otpauth:// URI.

@@ -110,7 +110,7 @@ func acceptForItem(c *config, vaults []rawVault, it rawItem) error {
 		return fmt.Errorf("the item is in the shared vault %s, which was not accepted on this computer; %s", label, acceptHint)
 	}
 	ok, err := yes(fmt.Sprintf("%s is in the shared vault %s, which was not accepted on this computer yet.\nAccept the vault and change the password on %s?",
-		safe(it.str("name"), false), label, safe(it.str("connect", "host"), false)))
+		it.label(), label, safe(it.str("connect", "host"), false)))
 	if err != nil {
 		return err
 	}

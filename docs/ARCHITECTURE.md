@@ -277,6 +277,17 @@ unlocked client.
   away). Items opt in with a method and an interval; `passzit rotate --due`
   from cron or the Task Scheduler changes all that are due, in the own vault
   and in the shared vaults accepted once on that computer.
+- **Several sign-ins in one item:** the first one is where it always was
+  ("login", "connect", "history", "passwordChanged", "rotation"); further ones
+  are in "logins": [{ id, username, password, totp, urls, connect, rotation,
+  history, passwordChanged, passwordChangedBy }]. The web vault and the
+  extension (pz/item.js) and the command line (cmd/passzit/signins.go) turn
+  each into data that holds only that sign-in, so no password of one can go
+  where another belongs. Programs that do not know "logins" keep it and use
+  the main one; therefore a connection with credentials of its own is never
+  put into the item's "connect". The vault page asks the extension for a
+  further sign-in with a message of its own (pz-connect-signin), which an
+  older extension ignores.
 
 ## 9. Versions
 
@@ -284,7 +295,7 @@ unlocked client.
 |---|---|
 | 0.1–0.8 (development) | Server base, client crypto, web vault, extension, import/export, item types, TOTP, attachments, password health, packaging and appliance images, ACME, console backup, sharing, groups, LDAP/SSO, WebAuthn, secret links, emergency access, four-eyes, launcher |
 | 0.9.0 | First public release (November 2026) |
-| 0.9.x | WatchZit one-click opening, passkeys in the vault, quick unlock, DNS-01 certificates, e-mail notifications, `passzit` command line and `passzit rotate`, access requests, item documentation, password restore, shared unlock of web vault and extension, admin API, FullZit connections with service users |
+| 0.9.x | WatchZit one-click opening, passkeys in the vault, quick unlock, DNS-01 certificates, e-mail notifications, `passzit` command line and `passzit rotate`, access requests, item documentation, password restore, shared unlock of web vault and extension, admin API, FullZit connections with service users, several sign-ins in one item |
 | later | Safari, mobile apps, more import formats |
 
 ## 10. Tests and tools

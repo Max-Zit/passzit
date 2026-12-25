@@ -1,6 +1,7 @@
 // Shared helpers of the web vault pages: translations, API calls, small
 // DOM helpers, the clipboard and the locally kept (encrypted) keys.
 import * as pz from "./crypto.js";
+import { ART, folderArt, tileArt } from "./art.js";
 
 // ---- translations: the server sends the texts of these scripts
 
@@ -158,11 +159,19 @@ const ICONS = {
   users: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"],
   vault: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z", "M12 8.5V7M12 17v-1.5M15.5 12H17M7 12h1.5"],
   settings: ["M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z", "M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"],
+  sliders: ["M3 7h9.2M17.8 7H21M3 17h3.2M11.8 17H21", "M15 9.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z", "M9 19.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z"],
   move: ["M5 12h14M13 6l6 6-6 6"],
   layers: ["m12 3 9 5-9 5-9-5 9-5Z", "m3 12.5 9 5 9-5M3 17l9 5 9-5"],
 };
 
+// icon draws an icon by its name: the thin ones above in the color of the
+// text, "a-…" a two-tone picture (art.js), "folder:…" a folder with an icon
+// on it, "tile:…" the tile of a kind with its icon ("tile:ssh:terminal").
 export function icon(name) {
+  const [what, a, b] = String(name).split(":");
+  if (what === "folder" && a !== undefined) return picture(folderArt(ICONS[a]));
+  if (what === "tile") return picture(tileArt(a, ICONS[b]));
+  if (ART[name]) return picture(ART[name]);
   const s = document.createElementNS(NS, "svg");
   s.setAttribute("class", "ic");
   s.setAttribute("viewBox", "0 0 24 24");
@@ -175,6 +184,27 @@ export function icon(name) {
   for (const d of ICONS[name] || []) {
     const p = document.createElementNS(NS, "path");
     p.setAttribute("d", d);
+    s.append(p);
+  }
+  return s;
+}
+
+function picture(shapes) {
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("class", "ic art");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("aria-hidden", "true");
+  for (const [d, fill, stroke, width, move] of shapes) {
+    const p = document.createElementNS(NS, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("fill", fill || "none");
+    if (stroke) {
+      p.setAttribute("stroke", stroke);
+      p.setAttribute("stroke-width", String(width));
+      p.setAttribute("stroke-linecap", "round");
+      p.setAttribute("stroke-linejoin", "round");
+    }
+    if (move) p.setAttribute("transform", move);
     s.append(p);
   }
   return s;

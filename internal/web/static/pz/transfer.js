@@ -4,6 +4,7 @@
 // ({ type, name, folder, login: { username, password, urls, totp }, notes,
 // fields, favorite }); "folder" holds a folder name until the vault maps it.
 import * as pz from "./crypto.js";
+import { signIns } from "./item.js";
 
 // ---- CSV (RFC 4180: quotes, doubled quotes, line breaks inside quotes)
 
@@ -327,6 +328,11 @@ export function exportCSV(items) {
     rows.push([d.folderName || "", d.favorite ? "1" : "", d.type || "login", d.name || "", (l.urls || []).join("\n"), l.username || "", l.password || "",
       l.totp || "", d.notes || "", fields.map((f) => f.name + ": " + f.value).join("\n"),
       fields.length ? JSON.stringify(fields.map((f) => ({ name: f.name || "", value: f.value || "", hidden: !!f.hidden }))) : "", ""]);
+    // a table has one login in a line: further sign-ins follow with the same name
+    for (const s of signIns(d)) {
+      const x = s.id && s.data.login;
+      if (x) rows.push([d.folderName || "", "", "login", d.name || "", (x.urls || []).join("\n"), x.username || "", x.password || "", x.totp || "", "", "", "", ""]);
+    }
   }
   return toCSV(rows);
 }
@@ -352,5 +358,6 @@ export function dedupeKey(d) {
   return [d.type, (d.name || "").toLowerCase(), (l.username || "").toLowerCase(), hostName((l.urls || [])[0] || ""), l.password || "", d.type === "note" ? d.notes : "",
     // cards, identities and keys are told apart by what they hold
     // (without the empty parts, so a part that came with a later version changes nothing)
+    ...(Array.isArray(d.logins) && d.logins.length ? [signIns(d).map((s) => { const x = s.data.login || {}; return [x.username, x.password, (x.urls || []).join(" "), (s.data.connect || {}).host].join("\u0001"); }).join("\u0002")] : []),
     ...[d.card, d.identity, d.ssh].map((x) => (x ? Object.keys(x).sort().filter((k) => x[k]).map((k) => k + "=" + x[k]).join("\u0001") : ""))].join("\u0000");
 }

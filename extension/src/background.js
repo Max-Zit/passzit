@@ -7,7 +7,7 @@ import { api, settings, saveSettings, call, loadTexts, t, sameServer, deviceName
 import { match, exact, parse, localNet } from "./domain.js";
 import { newPasskey, sign as passkeySign, rpCheck } from "./passkeys.js";
 import { parse as totpParse, code as totpCode } from "./pz/totp.js";
-import { tidyItem, vaultKeyState, vaultKeySeen } from "./pz/item.js";
+import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn } from "./pz/item.js";
 
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
@@ -284,14 +284,48 @@ async function signedOut() {
   await saveSettings({ token: "" });
 }
 
+// ---- the sign-ins of the items. An item may hold several (a web console
+// and SSH of one device, item.js); here each is an item of its own: its data
+// has only its own user name, password, addresses and connection, so nothing
+// of one can go where another belongs. Its id is the id of the item, for a
+// further sign-in with "#" and the id of the sign-in.
+
+function pickSignIn(it, sign, data) {
+  return Object.assign({}, it, { id: sign ? it.id + "#" + sign : it.id, data, base: it, sign });
+}
+
+// signIn is the sign-in with this id, or null.
+function signIn(id) {
+  const [item, sign = "", more] = String(id || "").split("#");
+  const it = S.items.get(item);
+  if (!it || !it.data || more !== undefined) return null;
+  const data = signInData(it.data, sign);
+  return data ? pickSignIn(it, sign, data) : null;
+}
+
+// allSignIns lists those of all items that are not in the trash.
+function* allSignIns() {
+  for (const it of S.items.values()) {
+    if (!it.data || it.deleted_at || it.data.type === "folder") continue;
+    for (const s of signIns(it.data)) yield pickSignIn(it, s.id, s.data);
+  }
+}
+
+// saveSignIn saves the changed data of a sign-in in its item; the other
+// sign-ins stay as they are.
+function saveSignIn(it, data) { return saveItem(it.base, withSignIn(it.base.data, it.sign, data)); }
+
 // ---- matching
 
 function summary(it, how) {
   const d = it.data;
+  const several = signIns(it.base.data).length > 1;
   const c = d.connect && d.connect.tool ? { tool: d.connect.tool, host: d.connect.host || "", port: d.connect.port || 0 } : null;
   return { id: it.id, name: d.name || "", username: d.login && d.login.username || (c && d.connect.user) || "", type: d.type, match: how || "",
     vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id),
-    site: (parse((d.login && d.login.urls || [])[0]) || {}).hostname || (c ? c.host : ""), hasPassword: !!(d.login && d.login.password), hasTotp: !!(d.login && d.login.totp), favorite: !!d.favorite, connect: c };
+    site: (parse((d.login && d.login.urls || [])[0]) || {}).hostname || (c ? c.host : ""), hasPassword: !!(d.login && d.login.password), hasTotp: !!(d.login && d.login.totp), favorite: !!d.favorite, connect: c,
+    // which one it is, for items with several
+    sign: !several ? "" : c ? c.tool : (d.login && d.login.urls || []).some(Boolean) ? "web" : "" };
 }
 
 // devicesFor lists the items that belong to a device: a connection to its
@@ -300,9 +334,8 @@ function devicesFor(host) {
   const h = (host || "").toLowerCase().replace(/^\[|\]$/g, "");
   if (!h) return [];
   const out = [];
-  for (const it of S.items.values()) {
+  for (const it of allSignIns()) {
     const d = it.data;
-    if (!d || it.deleted_at) continue;
     const hosts = (d.login && d.login.urls || []).map((u) => ((parse(u) || {}).hostname || "").toLowerCase().replace(/^\[|\]$/g, ""));
     if (d.connect && d.connect.host) hosts.push(d.connect.host.toLowerCase().replace(/^\[|\]$/g, ""));
     if (hosts.includes(h)) out.push(summary(it, "device"));
@@ -341,8 +374,8 @@ async function helperAllowed() {
 }
 
 async function connectItem(id, via) {
-  const it = S.items.get(id);
-  if (!S.keys || !it || !it.data || !it.data.connect) throw new Error(t("Not found."));
+  const it = S.keys ? signIn(id) : null;
+  if (!it || !it.data.connect) throw new Error(t("Not found."));
   if (!(await helperAllowed())) throw new Error(t("Switch on \"Open connections\" in the settings first."));
   armLock();
   const d = it.data, c = d.connect;
@@ -355,7 +388,7 @@ async function connectItem(id, via) {
     throw new Error(t("The MaxZit Launcher does not answer. Install it and pair this browser (Launcher in the web vault)."));
   }
   if (!res || !res.ok) throw new Error((res && res.error) || t("The connection could not be opened."));
-  reportUse(id, "connect", via);
+  reportUse(it.base.id, "connect", via);
   if (res.copy === "password" || res.copy === "passphrase") {
     const value = res.copy === "password" ? msg.password : msg.passphrase;
     await copied(value);
@@ -366,9 +399,9 @@ async function connectItem(id, via) {
 
 function matchesFor(url) {
   const out = [];
-  for (const it of S.items.values()) {
+  for (const it of allSignIns()) {
     const d = it.data;
-    if (!d || it.deleted_at || d.type !== "login" || !d.login) continue;
+    if (d.type !== "login" || !d.login) continue;
     let best = "", same = false, saved = "";
     for (const u of d.login.urls || []) {
       const m = match(u, url);
@@ -387,9 +420,8 @@ function matchesFor(url) {
 function search(q) {
   const f = (q || "").toLowerCase().trim();
   const out = [];
-  for (const it of S.items.values()) {
+  for (const it of allSignIns()) {
     const d = it.data;
-    if (!d || it.deleted_at || d.type === "folder") continue;
     const hay = [d.name, d.login && d.login.username, ...(d.login && d.login.urls || []), d.connect && d.connect.host].join("\n").toLowerCase();
     if (!f || hay.includes(f)) out.push(summary(it));
   }
@@ -486,9 +518,8 @@ async function currentCode(it) {
 // in the popup that this login of another host or port of the site goes
 // here) only a login saved for this very host and port is filled.
 async function fill(id, tabId, anyHost) {
-  if (!S.keys) throw new Error(t("Not found."));
-  const it = S.items.get(id);
-  if (!it || !it.data || !it.data.login) throw new Error(t("Not found."));
+  const it = S.keys ? signIn(id) : null;
+  if (!it || !it.data.login) throw new Error(t("Not found."));
   const tab = tabId ? await api.tabs.get(tabId) : await activeTab();
   const url = await tabURL(tab);
   const page = parse(url);
@@ -506,7 +537,7 @@ async function fill(id, tabId, anyHost) {
   if (!r || !r.ok) throw new Error(r && r.reason === "origin" ? t("The page changed. Try again.") : t("No sign-in fields were found on this page."));
   // Uses of items in shared vaults are logged for their managers (the
   // server ignores personal items).
-  reportUse(id, "fill");
+  reportUse(it.base.id, "fill");
   return r;
 }
 
@@ -1034,9 +1065,9 @@ const TOOL_PORTS = { rdp: 3389, ssh: 22, winscp: 22, winbox: 8291, vnc: 5900, te
 function consoleLogin(req) {
   const host = req.host.toLowerCase().replace(/^\[|\]$/g, "");
   const found = [];
-  for (const it of S.items.values()) {
+  for (const it of allSignIns()) {
     const d = it.data;
-    if (!d || it.deleted_at || !d.connect || !d.connect.host) continue;
+    if (!d.connect || !d.connect.host) continue;
     if (d.connect.host.toLowerCase().replace(/^\[|\]$/g, "") !== host) continue;
     if (req.tool !== "custom" && d.connect.tool !== req.tool) continue;
     found.push(it);
@@ -1073,7 +1104,7 @@ function savedAs(url, username, password) {
   const ids = [];
   for (const m of matchesFor(url)) {
     if (m.match !== "host") continue;
-    const it = S.items.get(m.id);
+    const it = signIn(m.id);
     if ((it.data.login.username || "") !== username) continue;
     if (it.data.login.password === password) return true;
     ids.push(it);
@@ -1084,7 +1115,7 @@ function savedAs(url, username, password) {
 
 // updateTargets are the logins a save offer can update, for the popup.
 function updateTargets(p) {
-  return (p.updates || []).map((id) => S.items.get(id)).filter((it) => it && it.data && it.data.login)
+  return (p.updates || []).map((id) => signIn(id)).filter((it) => it && it.data.login)
     .map((it) => ({ id: it.id, name: it.data.name || "", vault: vaultName(it.vault_id), own: it.vault_id === S.personal }));
 }
 
@@ -1238,11 +1269,11 @@ async function savePending(index, action, id, target, accept) {
 async function saveOffer(p, action, target, accept) {
   let it = null;
   if (action === "save" || action === "update") {
-    const ids = (p.updates || []).filter((x) => S.items.get(x));
-    const pick = target ? ids.find((x) => x === target) : ids.find((x) => S.items.get(x).vault_id === S.personal);
+    const ids = (p.updates || []).filter((x) => signIn(x));
+    const pick = target ? ids.find((x) => x === target) : ids.find((x) => signIn(x).vault_id === S.personal);
     if (target && !pick) throw new Error(t("Not found."));
     if (!pick && ids.length) throw new Error(t("Choose the login to update."));
-    it = pick ? S.items.get(pick) : null;
+    it = pick ? signIn(pick) : null;
   }
   const now = new Date().toISOString();
   if (it) {
@@ -1255,8 +1286,8 @@ async function saveOffer(p, action, target, accept) {
     d.login.password = p.password;
     d.passwordChanged = now;
     d.passwordChangedBy = s.email;
-    await saveItem(it, d);
-    reportUse(it.id, "changed");
+    await saveSignIn(it, d);
+    reportUse(it.base.id, "changed");
   } else {
     await saveItem({}, { type: "login", name: p.host, folder: "", favorite: false, notes: "", fields: [], history: [], passwordChanged: now,
       login: { username: p.username, password: p.password, urls: [p.url] } });
@@ -1345,7 +1376,7 @@ const handlers = {
       device, deviceMatches: device ? devicesFor(device) : [], helper: await helperAllowed(),
       pending: await Promise.all(livePending().map(async (x, i) => {
         const targets = updateTargets(x);
-        for (const y of targets) y.accepted = await vaultAccepted(S.items.get(y.id).vault_id);
+        for (const y of targets) y.accepted = await vaultAccepted(signIn(y.id).vault_id);
         return { i, id: x.id || "", host: x.host, username: x.username, update: targets.length > 0, targets };
       })) };
   },
@@ -1383,8 +1414,8 @@ const handlers = {
   async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true); },
   async fillForm(msg) { return await fillForm(String(msg.id || ""), msg.tabId); },
   async secret(msg) {
-    const it = S.items.get(msg.id);
-    if (!S.keys || !it || !it.data) throw new Error(t("Not found."));
+    const it = S.keys ? signIn(msg.id) : null;
+    if (!it) throw new Error(t("Not found."));
     armLock();
     const d = it.data;
     let v = msg.field === "username" ? (d.login && d.login.username) : msg.field === "password" ? (d.login && d.login.password) : "";
@@ -1396,7 +1427,7 @@ const handlers = {
     }
     if (msg.field === "password" || msg.field === "totp") {
       await copied(v || "");
-      reportUse(it.id, "copy");
+      reportUse(it.base.id, "copy");
     }
     return { value: v || "", clip: S.clipSeconds };
   },
@@ -1409,12 +1440,12 @@ const handlers = {
     if (!cfg || !/^otpauth:\/\/totp\//i.test(msg.uri)) throw new Error(t("Invalid authenticator key"));
     armLock();
     if (msg.id) {
-      const it = S.items.get(msg.id);
-      if (!it || !it.data || !it.data.login) throw new Error(t("Not found."));
+      const it = signIn(msg.id);
+      if (!it || !it.data.login) throw new Error(t("Not found."));
       if (msg.accept === true) await acceptVault(it.vault_id);
       const d = JSON.parse(JSON.stringify(it.data));
       d.login.totp = msg.uri;
-      await saveItem(it, d);
+      await saveSignIn(it, d);
       return { ok: true };
     }
     const page = parse(await tabURL(await activeTab()));
@@ -1518,9 +1549,12 @@ const handlers = {
     await ownPage(sender, "/vault");
     if (!S.keys) throw new Error(t("Unlock the PassZit extension first."));
     await maybeSync();
-    const id = String(msg.id || "");
-    const it = S.items.get(id);
-    if (!it || !it.data || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
+    // sign: one of several sign-ins of the item ("": the main one)
+    const sign = String(msg.sign || "");
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(String(msg.id || "")) || !/^[A-Za-z0-9_-]{0,40}$/.test(sign)) throw new Error(t("Not found."));
+    const id = msg.id + (sign ? "#" + sign : "");
+    const it = signIn(id);
+    if (!it || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
     const c = it.data.connect;
     const r = await askUser("pageConnect", { origin: senderPage(sender).origin, name: it.data.name || "", host: c.host || "", tool: c.tool || "",
       user: (it.data.login && it.data.login.username) || c.user || "", port: c.port || 0, vault: vaultName(it.vault_id) }, sender.tab.id);

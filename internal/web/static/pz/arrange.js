@@ -3,6 +3,7 @@
 // "Move to…". Nothing moves without the question of the move dialog.
 import { t, el, icon, button, toast } from "./common.js";
 import { canEditVault, vaultLabel } from "./sharing.js";
+import { mergeDialog } from "./signins.js";
 
 let C = null; // S, render, sync, saveItem, moveItem, and helpers of vault.js
 export function initArrange(ctx) { C = ctx; }
@@ -137,8 +138,10 @@ function showMarks() {
   bar.hidden = !n;
   if (!n) { bar.replaceChildren(); return; }
   const may = marks().some((id) => canMove(C.S.items.get(id)));
+  const merge = n > 1 && marks().every((id) => canMove(C.S.items.get(id)) && C.S.items.get(id).data.type === "login");
   bar.replaceChildren(el("b", { text: t("%d selected", n) }),
     may ? button(t("Move to…"), { class: "secondary sm", icon: "move", onclick: () => moveDialog({ items: marks() }) }) : null,
+    merge ? button(t("Merge into one item"), { class: "secondary sm", icon: "layers", onclick: () => mergeDialog(marks()) }) : null,
     button(t("Clear the selection"), { class: "ghost sm", icon: "x", onclick: clearMarks }));
 }
 
@@ -431,7 +434,7 @@ export function leaveArrange() {
   closeMenu();
 }
 
-// ---- a small menu under a button (the websites of an item)
+// ---- a small menu under a button (the websites or sign-ins of an item)
 
 let menu = null;
 function closeMenu() { if (menu) { const m = menu; menu = null; m.box.remove(); m.btn.setAttribute("aria-expanded", "false"); } }
@@ -440,25 +443,29 @@ document.addEventListener("scroll", (ev) => { if (menu && !menu.box.contains(ev.
 window.addEventListener("resize", closeMenu);
 window.addEventListener("blur", closeMenu);
 
-// siteMenu lists links ({ href, text }) under btn; it hangs on the page, so
-// no part of the list cuts it off.
-export function siteMenu(btn, links) {
+// popMenu lists entries under btn: links ({ text, href }) and choices
+// ({ text, onclick, tags }), with a line above them that says what they are.
+// It hangs on the page, so no part of the list cuts it off.
+export function popMenu(btn, head, entries) {
   if (menu && menu.btn === btn) { closeMenu(); return; }
   closeMenu();
-  const box = el("div", { class: "vmenu", role: "menu" }, ...links.map((l) => el("a", { role: "menuitem", href: l.href, target: "_blank", rel: "noopener noreferrer", title: l.href, onclick: () => setTimeout(closeMenu, 0) },
-    icon("globe"), el("span", { text: l.text }))));
+  const box = el("div", { class: "vmenu", role: "menu", "aria-label": head }, el("p", { class: "vmenu-head", role: "presentation", text: head }), ...entries.map((l) => el("a", l.href
+    ? { role: "menuitem", href: l.href, target: "_blank", rel: "noopener noreferrer", title: l.href, onclick: () => setTimeout(closeMenu, 0) }
+    : { role: "menuitem", href: "#", onclick: (ev) => { ev.preventDefault(); closeMenu(); btn.focus(); l.onclick(); } },
+    l.href ? icon("globe") : null, ...(l.tags || []), el("span", { text: l.text }), l.sub ? el("small", { text: l.sub }) : null)));
   box.addEventListener("keydown", (ev) => {
-    const as = [...box.children], i = as.indexOf(document.activeElement);
+    const as = [...box.querySelectorAll("a")], i = as.indexOf(document.activeElement);
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); as[(i + (ev.key === "ArrowDown" ? 1 : as.length - 1)) % as.length].focus(); }
     if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeMenu(); btn.focus(); }
     if (ev.key === "Tab") closeMenu();
   });
-  document.body.append(box);
+  // over an open dialog only what is in it can be seen and clicked
+  (btn.closest("dialog") || document.body).append(box);
   const r = btn.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
   box.style.left = Math.max(8, Math.min(r.right - w, document.documentElement.clientWidth - w - 8)) + "px";
   box.style.top = (r.bottom + h + 12 > window.innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + "px";
   btn.setAttribute("aria-expanded", "true");
   menu = { box, btn };
-  box.firstChild.focus();
+  box.querySelector("a").focus();
 }
 

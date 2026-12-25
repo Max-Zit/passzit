@@ -11,10 +11,12 @@
 (() => {
   const api = globalThis.browser || globalThis.chrome;
   const say = (msg) => window.postMessage(msg, location.origin);
+  // signIns: it knows items with several sign-ins (pz-connect-signin)
+  const here = { type: "pz-ext-here", signIns: true };
   window.addEventListener("message", (e) => {
     if (e.source !== window || e.origin !== location.origin || !e.data) return;
     const m = e.data;
-    if (m.type === "pz-ext-ping") say({ type: "pz-ext-here" });
+    if (m.type === "pz-ext-ping") say(here);
     if (m.type === "pz-launcher-pair") {
       api.runtime.sendMessage({ type: "launcherPair" }).then((r) => { if (r && r.ok) say({ type: "pz-launcher-paired" }); }, () => {});
     }
@@ -45,6 +47,14 @@
         (r) => say(Object.assign({ type: "pz-connect-result", id: m.id, ok: !!(r && r.ok), error: r && r.error }, r && r.ok ? r.data : {})),
         (err) => say({ type: "pz-connect-result", id: m.id, ok: false, error: String(err && err.message || err) }));
     }
+    // the same for one of several sign-ins of an item. A message of its own:
+    // an older extension would open the main one instead
+    if (m.type === "pz-connect-signin" && typeof m.id === "string" && m.id.length <= 64 && typeof m.sign === "string" && m.sign.length <= 40) {
+      const to = { type: "pz-connect-result", id: m.id, sign: m.sign };
+      api.runtime.sendMessage({ type: "pageConnect", id: m.id, sign: m.sign }).then(
+        (r) => say(Object.assign({}, r && r.ok ? r.data : {}, to, { ok: !!(r && r.ok), error: r && r.error })),
+        (err) => say(Object.assign({}, to, { ok: false, error: String(err && err.message || err) })));
+    }
   });
-  say({ type: "pz-ext-here" });
+  say(here);
 })();
