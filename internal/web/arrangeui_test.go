@@ -112,6 +112,12 @@ func TestArrangeInBrowser(t *testing.T) {
 	ids["Office"] = put(admin, pv, map[string]any{"type": "folder", "name": "Office", "kind": "site", "parent": ""})
 	ids["Rack"] = put(admin, pv, map[string]any{"type": "folder", "name": "Rack", "parent": ids["Office"]})
 	ids["Servers"] = put(admin, team, map[string]any{"type": "folder", "name": "Servers", "parent": ""})
+	// two members moved these into each other at the same time
+	ring1, ring2 := newUUID(), newUUID()
+	for id, d := range map[string]map[string]any{ring1: {"type": "folder", "name": "Ring 1", "parent": ring2}, ring2: {"type": "folder", "name": "Ring 2", "parent": ring1}} {
+		admin.must("PUT", "/api/items/"+id, putItemReq{VaultID: team, Data: admin.sealItem(team, id, d)}, nil)
+	}
+	put(admin, team, login("In the ring", ring1, ""))
 	ids["Proxmox"] = put(admin, pv, login("Proxmox", "", "ssh", "https://10.0.0.1:8006"))
 	ids["Router"] = put(admin, pv, login("Router", ids["Rack"], "ssh", "https://10.0.0.2", "javascript:alert(1)", "http://10.0.0.2:81"))
 	ids["Shop"] = put(admin, pv, login("Shop", "", "", "https://shop.example"))
@@ -166,7 +172,7 @@ func TestArrangeInBrowser(t *testing.T) {
 			n++
 		}
 	}
-	if n != 6 {
-		t.Errorf("bob sees %d things in Team, want 6", n)
+	if n != 9 {
+		t.Errorf("bob sees %d things in Team, want 9", n)
 	}
 }

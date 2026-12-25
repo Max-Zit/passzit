@@ -632,38 +632,50 @@ func hostKeyCheck(hostname string, _ net.Addr, key ssh.PublicKey) error {
 	if err != nil {
 		return err
 	}
+	k := base64.StdEncoding.EncodeToString(key.Marshal())
+	if _, ok, err := knownKey(p, hostname, k, key); ok || err != nil {
+		return err
+	}
+	// a new device: read once more under the lock, another command may
+	// have added something
 	unlock, err := lockFile(p + ".lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	known, ok, err := knownKey(p, hostname, k, key)
+	if ok || err != nil {
+		return err
+	}
+	known[hostname] = k
+	b, _ := json.MarshalIndent(known, "", "  ")
+	return replaceFile(p, b)
+}
+
+// knownKey reads the list and reports whether it holds this key of the
+// device; another key of it is an error.
+func knownKey(p, hostname, k string, key ssh.PublicKey) (map[string]string, bool, error) {
 	// Without the list every key would count as new, also a changed one.
 	known := map[string]string{}
 	b, err := os.ReadFile(p) // #nosec G304 -- the user's own config file
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("the list of known SSH keys cannot be read: %w", err)
+		return nil, false, fmt.Errorf("the list of known SSH keys cannot be read: %w", err)
 	}
 	if err == nil {
 		if err := json.Unmarshal(b, &known); err != nil || known == nil {
-			return fmt.Errorf("the list of known SSH keys (%s) is damaged; repair it, or remove it when you can check the keys of your devices again", p)
+			return nil, false, fmt.Errorf("the list of known SSH keys (%s) is damaged; repair it, or remove it when you can check the keys of your devices again", p)
 		}
 	}
-	k := base64.StdEncoding.EncodeToString(key.Marshal())
-	if prev, ok := known[hostname]; ok {
-		if prev != k {
-			return fmt.Errorf("the SSH key of %s changed (%s) — if that is expected, remove it from %s", hostname, ssh.FingerprintSHA256(key), p)
-		}
-		return nil
+	prev, ok := known[hostname]
+	if ok && prev != k {
+		return nil, false, fmt.Errorf("the SSH key of %s changed (%s) — if that is expected, remove it from %s", hostname, ssh.FingerprintSHA256(key), p)
 	}
-	known[hostname] = k
-	b, _ = json.MarshalIndent(known, "", "  ")
-	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	return replaceFile(p, b)
+	return known, ok, nil
 }
 
 // lockFile keeps another passzit command from changing the same file
-// meanwhile (it would drop what this one adds). A lock older than half a
-// minute was left by a command that was stopped.
+// meanwhile (it would drop what this one adds). It is held for moments: one
+// older than five seconds was left by a command that was stopped.
 func lockFile(p string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
@@ -674,12 +686,12 @@ func lockFile(p string) (func(), error) {
 			_ = f.Close()
 			return func() { _ = os.Remove(p) }, nil
 		}
-		if st, serr := os.Stat(p); serr == nil && time.Since(st.ModTime()) > 30*time.Second {
+		if st, serr := os.Stat(p); serr == nil && time.Since(st.ModTime()) > 5*time.Second {
 			_ = os.Remove(p)
 			continue
 		}
 		if time.Now().After(end) {
-			return nil, fmt.Errorf("another passzit command is using the list of known SSH keys: %w", err)
+			return nil, fmt.Errorf("the key of this device cannot be remembered (no right to write, or another passzit command is at it): %w", err)
 		}
 	}
 }

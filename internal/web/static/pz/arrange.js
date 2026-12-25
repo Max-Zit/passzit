@@ -76,7 +76,7 @@ function splitter(label, cls, o) {
 export function vaultGrid(root, nav, list) {
   const l = getLayout();
   let from = 0;
-  const side = splitter(t("Width of the vault menu"), "side", {
+  const side = splitter(t("Width of the vault menu"), "vs-menu", {
     value: () => [l.fold ? 0 : l.side, 0, SIDE.max],
     start: () => { from = l.fold ? SIDE.fold - 20 : l.side; },
     move: (dx) => {
@@ -96,8 +96,9 @@ export function vaultGrid(root, nav, list) {
   };
   foldLabel();
   const part = el("div", { class: "vmain" }, list);
-  const room = () => part.parentElement.getBoundingClientRect().right - part.getBoundingClientRect().left;
-  part.append(splitter(t("Width of the item list"), "list", {
+  // (the list may have been built again while its edge is dragged)
+  const room = () => root.getBoundingClientRect().right - (root.querySelector(".vmain") || part).getBoundingClientRect().left;
+  part.append(splitter(t("Width of the item list"), "vs-list", {
     value: () => [Math.round(l.list || (part.isConnected ? room() : LIST_MIN)), LIST_MIN, Math.max(LIST_MIN, part.isConnected ? Math.round(room()) : 0)],
     start: () => { from = part.getBoundingClientRect().width; },
     move: (dx) => {
@@ -166,7 +167,7 @@ export function clickItem(ev, id) {
     for (const x of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) marked.add(x);
   } else {
     // the item clicked before counts too: that is what "one more" means
-    if (!marked.size && a >= 0 && anchor !== id) marked.add(anchor);
+    if (ev.type === "click" && !marked.size && a >= 0 && anchor !== id) marked.add(anchor);
     if (marked.has(id)) marked.delete(id); else marked.add(id);
     anchor = id;
   }
@@ -299,8 +300,10 @@ function steps(what, vault, folder) {
     const all = tree(what.folder);
     const f = all[0];
     if (!f || (f.vault_id === vault && (all.some((x) => x.id === folder) || placeOf(f) === folder))) return [];
+    // the folder goes last: when the move stops in the middle and is given
+    // up, moving the folder again brings the rest after
+    if (f.vault_id !== vault) for (const it of all.slice(1).reverse()) out.push({ id: it.id, set: {} });
     out.push({ id: f.id, set: { parent: folder } });
-    if (f.vault_id !== vault) for (const it of all.slice(1)) out.push({ id: it.id, set: {} });
   }
   for (const id of what.items || []) {
     const it = C.S.items.get(id);
@@ -371,22 +374,30 @@ export function moveDialog(what, toVault, toFolder) {
   f.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (running) return;
-    const vault = vaultSel.value;
-    // after a failure the same moves go on where they stopped
-    const again = !!todo;
-    if (!todo) { todo = steps(what, vault, folderSel.value); total = todo.length; }
-    if (!todo.length) { d.close(); return; }
+    const vault = vaultSel.value, old = first.vault_id;
     running = true;
     err.hidden = true;
     vaultSel.disabled = folderSel.disabled = go.disabled = cancel.disabled = true;
     const label = go.querySelector("span");
     try {
-      if (again) await C.sync(S.revision);
+      // with what the others changed meanwhile
+      await C.sync(S.revision);
+      // after a failure the same moves go on where they stopped
+      if (!todo) { todo = steps(what, vault, folderSel.value); total = todo.length; }
+      if (!total) { running = false; d.close(); return; } // moved by somebody else meanwhile
       while (todo.length) {
         if (total > 1) label.textContent = t("%d of %d", done + 1, total);
         await doStep(todo[0], vault);
         todo.shift();
         done++;
+        // what came into the folder while it moved goes after it
+        if (!todo.length && what.folder && old !== vault) {
+          await C.sync(S.revision);
+          for (const it of S.items.values()) {
+            if (it.vault_id === old && !it.deleted_at && it.data && own.has(C.isFolder(it) ? it.data.parent : it.data.folder)) { todo.push({ id: it.id, set: {} }); own.add(it.id); }
+          }
+          total += todo.length;
+        }
       }
       if (folderSel.value) S.closed.delete(folderSel.value);
       clearMarks();
@@ -396,6 +407,8 @@ export function moveDialog(what, toVault, toFolder) {
       C.sync(S.revision).then((news) => { if (news) C.render(); }).catch(() => {});
     } catch (e) {
       running = false;
+      // closed with Escape meanwhile
+      if (!d.isConnected) { if (S.keys) toast((total > 1 ? t("%d of %d moved.", done, total) + " " : "") + e.message, true); return; }
       label.textContent = t("Try again");
       go.disabled = cancel.disabled = false;
       err.replaceChildren(icon("alert"), el("span", { text: (total > 1 ? t("%d of %d moved.", done, total) + " " : "") + e.message }));

@@ -100,7 +100,12 @@ wireStrength();
 wireReveal();
 wireLogout();
 // a lock in a vault tab: this page forgets the keys it read too
-onTabs((type) => { if (type === "lock") { clearKeys(); leave(); } });
+onTabs((type) => { if (type === "lock") { clearKeys(); wipe(); leave(); } });
+// what works with keys this page has read goes at once, not with the reload
+window.addEventListener("pz-wipe", wipe);
+function wipe() {
+  for (const x of document.querySelectorAll("#pz-emergency, #f-unlock")) x.remove();
+}
 // and one after inactivity on this page (idle.js)
 window.addEventListener("pz-locked", leave);
 // A new recovery key is shown once and the former one no longer works: it

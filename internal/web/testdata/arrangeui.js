@@ -99,6 +99,12 @@ try {
   await gone("moved back");
   step("into the folder", names().join() === "Office,Rack,Router,Multi,Plain SSH,Proxmox,Shop", names());
 
+  // the space bar marks as well
+  row("Shop").querySelector("a").dispatchEvent(new w.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+  step("the space bar marks", doc().getElementById("vmarks").innerText.includes("1 selected"));
+  doc().body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  step("Escape ends the marking", doc().getElementById("vmarks").hidden);
+
   // several at once into a folder of another vault, with who will see them
   click(row("Proxmox").querySelector("a"));
   click(row("Shop").querySelector("a"), { ctrlKey: true });
@@ -135,7 +141,8 @@ try {
   step("a move that stopped goes on", names().join() === "Multi,Plain SSH", names());
   nav("Team").click();
   await until("Team", () => row("Servers"));
-  step("the folder is there with everything", names().join() === "Servers,Office,Rack,Router,Proxmox,Shop", names());
+  step("the folder is there with everything", names().join() === "Ring 1,In the ring,Ring 2,Servers,Office,Rack,Router,Proxmox,Shop", names());
+  step("folders that hold each other are shown", !!row("Ring 1") && !!row("Ring 2") && !!row("In the ring"), names());
   nav("Read only").click();
   await until("Read only", () => row("Locked"));
   step("a vault that may only be read gives nothing", !row("Locked").querySelector("a").draggable);
@@ -159,11 +166,11 @@ try {
     doc().dispatchEvent(new w.PointerEvent("pointermove", o(b.left + 5 + dx)));
     doc().dispatchEvent(new w.PointerEvent("pointerup", o(b.left + 5 + dx)));
   };
-  pull(".vsplit.side", 90);
+  pull(".vs-menu", 90);
   step("the vault menu gets wider", width(".vfilters") === 300 && width(".vlist") === list0 - 90, width(".vfilters") + " " + width(".vlist"));
-  pull(".vsplit.list", -200);
+  pull(".vs-list", -200);
   step("the list gets narrower", width(".vlist") === list0 - 290, width(".vlist"));
-  pull(".vsplit.side", -220);
+  pull(".vs-menu", -220);
   step("pulled small, the menu folds", width(".vfilters") === 38, width(".vfilters"));
   w.location.reload();
   await sleep(300);
@@ -171,7 +178,7 @@ try {
   step("the widths stay", width(".vfilters") === 38 && width(".vlist") === list0 - 290, width(".vfilters") + " " + width(".vlist"));
   await label("Show the vault menu");
   step("the menu is back", width(".vfilters") === 300, width(".vfilters"));
-  for (const s of [".vsplit.side", ".vsplit.list"]) doc().querySelector(s).dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true }));
+  for (const s of [".vs-menu", ".vs-list"]) doc().querySelector(s).dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true }));
   step("a double click gives the usual widths", width(".vfilters") === 210 && width(".vlist") === list0, width(".vfilters") + " " + width(".vlist"));
   step("no script errors", errors.length === 0, errors.join(" | "));
 } catch (e) {

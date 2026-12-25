@@ -251,7 +251,7 @@ async function lock(other) {
   locking = true;
   wipeScreen();
   if (!other && extHere) window.postMessage({ type: "pz-lock" }, location.origin);
-  if (other) clearKeys(); else { await lockNow(); tellTabs("lock"); }
+  if (other) clearKeys(); else { clearKeys(); tellTabs("lock"); await lockNow(); }
   try { sessionStorage.setItem(LOCKED, "1"); } catch (e) { /* the unlock then offers Windows Hello at once */ }
   location.reload();
 }
@@ -415,7 +415,9 @@ async function sync(since) {
   // then. Another key in a partial answer: everything is fetched again.
   const full = d.full || !since;
   if (!full && d.vaults.some((v) => { const o = S.vaults.get(v.id); return o && (o.wrapped !== v.wrapped_key || o.kind !== v.kind); })) return sync(0);
-  if (full) { S.items.clear(); S.folders.clear(); }
+  // built apart and put in place at the end: a move that runs meanwhile
+  // must not take what is not decrypted yet for deleted
+  const fresh = full ? { items: new Map(), folders: new Map() } : S;
   // The vault list is always complete: vaults gained, lost, renamed or with a new key.
   const vaults = new Map();
   for (const v of d.vaults) {
@@ -454,16 +456,18 @@ async function sync(since) {
   const own = [...vaults].filter(([, v]) => v.kind === "personal" && v.key).map(([id]) => id);
   S.personal = own.length === 1 ? own[0] : "";
   if (S.view === "vault" && !S.vaults.has(S.vault)) S.vault = personalVault();
-  for (const id of [...S.items.keys()]) if (!S.vaults.has(S.items.get(id).vault_id)) S.items.delete(id);
-  for (const id of d.removed) { S.items.delete(id); S.folders.delete(id); }
+  for (const [id, it] of S.items) if (!S.vaults.has(it.vault_id)) S.items.delete(id);
+  for (const id of d.removed) { fresh.items.delete(id); fresh.folders.delete(id); }
   for (const f of d.folders) {
     if (!isFileID(f.id)) continue; // a made-up one, "" would fit every item without a folder
     let name = "?";
     try { name = pz.fromUtf8(await pz.open(S.keys.accountKey, f.data, pz.AAD.folder(f.id))); } catch (e) { /* damaged */ }
-    S.folders.set(f.id, { revision: f.revision, name });
+    fresh.folders.set(f.id, { revision: f.revision, name });
   }
-  for (const it of d.items) S.items.set(it.id, await decryptItem(it));
-  for (const [id, it] of S.items) if (!S.vaults.has(it.vault_id)) S.items.delete(id);
+  for (const it of d.items) { const x = await decryptItem(it); fresh.items.set(it.id, x); }
+  for (const [id, it] of fresh.items) if (!S.vaults.has(it.vault_id)) fresh.items.delete(id);
+  if (!S.keys) { S.items.clear(); S.folders.clear(); return false; } // locked meanwhile
+  if (full) { S.items = fresh.items; S.folders = fresh.folders; }
   // a full sync replaced everything: what this page knew beyond it is gone
   S.revision = full ? d.revision : Math.max(S.revision, d.revision);
   return news;
@@ -587,8 +591,9 @@ function folderOf(it) {
 
 // folderPath is "Customer / Site" for a folder item (or "").
 function folderPath(f) {
-  const names = [];
-  for (let i = 0; f && i < 20; i++) {
+  const names = [], seen = new Set();
+  for (let i = 0; f && i < 20 && !seen.has(f.id); i++) {
+    seen.add(f.id);
     names.unshift(f.data.name || "?");
     f = folderOf({ vault_id: f.vault_id, data: { folder: f.data.parent } });
   }
@@ -1053,10 +1058,15 @@ function itemRow(it, depth, extra) {
       ev.currentTarget.classList.add("on");
     },
     ondblclick: (ev) => { ev.preventDefault(); if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) openItem(it); },
-    onkeydown: (ev) => { if (ev.key === "Enter" && ev.target === ev.currentTarget) { ev.preventDefault(); openItem(it); } } },
+    onkeydown: (ev) => {
+      if (ev.target !== ev.currentTarget) return; // a button of the row
+      if (ev.key === "Enter") { ev.preventDefault(); openItem(it); }
+      if (ev.key === " ") { ev.preventDefault(); clickItem({ ctrlKey: true }, it.id); }
+    } },
     avatar(it, ""),
-    el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it), title: itemName(it) }), it.data ? kindTag(kind) : null), el("small", { text: sub })),
-    d.favorite ? el("span", { class: "vfav", title: t("Favorite") }, icon("star")) : null, acts);
+    el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it), title: itemName(it) }), it.data ? kindTag(kind) : null,
+      d.favorite ? el("span", { class: "vfav", title: t("Favorite") }, icon("star")) : null), el("small", { text: sub })),
+    acts);
   if (depth) a.style.setProperty("--depth", String(depth));
   dragItem(a, it, KIND_ICONS[kind] || "key");
   const inside = folderOf(it);
@@ -1080,8 +1090,19 @@ function listRows() {
   if (!items.length && !folders.length) return [el("li", { class: "empty" }, t("No items yet. Add your first login with New item."))];
   const ids = new Set(folders.map((f) => f.id));
   const kids = new Map(), inside = new Map();
+  // two members who move folders into each other at the same time make a
+  // circle: its folders are shown at the top, where they can be moved again
+  const parentOf = new Map(folders.map((f) => [f.id, f.data.parent]));
+  const inCircle = (id) => {
+    const seen = new Set();
+    for (let p = parentOf.get(id); ids.has(p) && !seen.has(p); p = parentOf.get(p)) {
+      if (p === id) return true;
+      seen.add(p);
+    }
+    return false;
+  };
   for (const f of folders) {
-    const p = ids.has(f.data.parent) ? f.data.parent : "";
+    const p = ids.has(f.data.parent) && !inCircle(f.id) ? f.data.parent : "";
     if (!kids.has(p)) kids.set(p, []);
     kids.get(p).push(f);
   }

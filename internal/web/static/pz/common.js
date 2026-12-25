@@ -343,12 +343,15 @@ export function hasKeys() { try { return !!sessionStorage.getItem(KEYS); } catch
 // the vault, while the computer sleeps and after the browser was closed.
 
 const ACTIVE = "pz.active";
-let touched = 0, kept = true;
+let touched = 0;
 
 export function touch(now) {
   if (!now && Date.now() - touched < 5000) return;
   touched = Date.now();
-  try { localStorage.setItem(ACTIVE, String(touched)); kept = true; } catch (e) { kept = false; /* no storage: this page alone */ }
+  try { localStorage.setItem(ACTIVE, String(touched)); } catch (e) {
+    // no room for it: at least for the pages of this tab
+    try { sessionStorage.setItem(ACTIVE, String(touched)); } catch (x) { /* no storage at all */ }
+  }
 }
 
 // idleLeft is how many milliseconds are left until the lock (0: it is
@@ -357,8 +360,7 @@ export function idleLeft() {
   const mins = +document.body.dataset.lock || 0;
   if (mins <= 0) return null;
   let at;
-  try { at = +localStorage.getItem(ACTIVE) || 0; } catch (e) { return null; }
-  if (!kept) at = Math.max(at, touched);
+  try { at = Math.max(+localStorage.getItem(ACTIVE) || 0, +sessionStorage.getItem(ACTIVE) || 0); } catch (e) { return null; }
   const age = Date.now() - at;
   // a time in the future: the clock was changed, so nothing is known
   return age < -60000 ? 0 : Math.max(0, mins * 60000 - age);
@@ -391,10 +393,11 @@ export function clearKeys() {
   try { sessionStorage.removeItem(KEYS); } catch (e) { /* ignore */ }
 }
 
-// lockNow forgets the keys here and on the server.
+// lockNow forgets the keys here and on the server. It does not wait long
+// for a server that does not answer.
 export async function lockNow() {
   clearKeys();
-  try { await api("POST", "/api/session/lock"); } catch (e) { /* signed out anyway */ }
+  await Promise.race([api("POST", "/api/session/lock").catch(() => { /* signed out anyway */ }), new Promise((r) => setTimeout(r, 3000))]);
 }
 
 // tabs connects the pages of this server in the same browser: a lock in one

@@ -11,11 +11,17 @@ async function lock() {
   timer = 0;
   if (!hasKeys()) return;
   // first what is here: the server may take long to answer, or never
+  wipe();
+  tellTabs("lock");
+  await lockNow();
+  window.dispatchEvent(new Event("pz-locked"));
+}
+
+// wipe forgets the keys and what the page shows with them.
+function wipe() {
   clearKeys();
   for (const d of document.querySelectorAll("dialog")) d.remove();
-  tellTabs("lock");
-  await Promise.race([lockNow(), new Promise((r) => setTimeout(r, 3000))]);
-  window.dispatchEvent(new Event("pz-locked"));
+  window.dispatchEvent(new Event("pz-wipe"));
 }
 
 function check() {
@@ -37,7 +43,7 @@ check();
 // keys that come later (a new master password on My account)
 window.addEventListener("pz-unlocked", check);
 // a lock in another tab, also when the server did not hear of it
-onTabs((type) => { if (type === "lock") clearKeys(); });
+onTabs((type) => { if (type === "lock") wipe(); });
 const wakeUp = () => { if (timer && idleLeft() === 0) lock(); };
 document.addEventListener("visibilitychange", wakeUp);
 window.addEventListener("focus", wakeUp);

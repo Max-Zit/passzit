@@ -371,8 +371,10 @@ input.sep { width: 4em; display: inline-block; }
 .vsplit { position: absolute; top: 0; bottom: 0; width: 14px; cursor: col-resize; touch-action: none; border-radius: 6px; }
 .vsplit::after { content: ""; position: absolute; top: 0; bottom: 0; left: 6px; width: 2px; border-radius: 2px; background: var(--accent); opacity: 0; transition: opacity .12s; }
 .vsplit:hover::after, .vsplit:focus-visible::after, .vsizing .vsplit::after { opacity: .6; }
-.vsplit.side { left: 3px; }
-.vsplit.list { right: -14px; }
+.vs-menu { left: 3px; }
+.vs-list { right: -14px; }
+/* long names end with dots inside their column, whatever its width */
+.vfilters, .vitems, .vview { grid-template-columns: minmax(0, 1fr); }
 .vfold { position: absolute; top: 9px; left: 0; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 1px solid var(--line-2); border-radius: 50%; background: var(--panel); color: var(--muted); cursor: pointer; z-index: 2; }
 .vfold:hover { color: var(--accent); border-color: var(--accent); background: var(--panel); }
 .vfold .ic { width: 12px; height: 12px; }
@@ -412,6 +414,13 @@ body.vsizing, body.vsizing * { cursor: col-resize !important; user-select: none;
 .vacts { display: flex; gap: 2px; margin-left: auto; opacity: 0; flex: none; }
 .vitems a:hover .vacts, .vitems a.on .vacts, .vitems a:focus-within .vacts { opacity: 1; }
 @media (hover: none) { .vacts { opacity: 1; } }
+/* with a mouse they lie over the end of the name, so it keeps its room */
+@media (hover: hover) and (min-width: 761px) {
+  .vitems a { position: relative; }
+  .vitems a .vacts { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); padding-left: 8px; background: inherit; border-radius: 8px; }
+  .vitems a:hover .vacts { background: var(--panel-2); }
+  .vitems a.on .vacts, .vitems li.marked > a .vacts { background: var(--accent-soft); }
+}
 .vitems a .vfav + .vacts, .vitems a .vname + .vacts { margin-left: auto; }
 .vdetaildlg .vback { display: none !important; }
 .vdetaildlg > .row.end { margin: -6px -8px 0 0; }
@@ -518,7 +527,7 @@ body.vsizing, body.vsizing * { cursor: col-resize !important; user-select: none;
 .kind small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .rows { display: grid; gap: 8px; margin: 4px 0 8px; }
 .rowline { display: flex; gap: 6px; align-items: center; }
-.rowline input { flex: 1; min-width: 0; }
+.rowline input, .rowline textarea { flex: 1; min-width: 0; }
 .rowline.field3 label.check { margin: 0; white-space: nowrap; font-weight: 500; }
 .vback { display: none; justify-self: start; }
 @media (max-width: 1100px) {
@@ -533,7 +542,7 @@ body.vsizing, body.vsizing * { cursor: col-resize !important; user-select: none;
   .vfilters a { border: 1px solid var(--line); padding: 5px 10px; background: var(--panel); }
 }
 @media (max-width: 760px) {
-  .vgrid { grid-template-columns: 1fr; }
+  .vgrid { grid-template-columns: minmax(0, 1fr); }
   .vfilters { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 4px; }
   .vfilters a { flex: none; }
   .vfilters .navlabel.brk { display: none; }
