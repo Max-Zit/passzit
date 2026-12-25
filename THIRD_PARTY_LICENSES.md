@@ -6,10 +6,11 @@ Its programs contain the following components under their own licenses, all comp
 | Component | Version | License |
 |---|---|---|
 | Go standard library and runtime | go1.27.3, go1.27.5 | BSD-3-Clause |
+| code.dny.dev/ssrf | v0.3.0 | MIT |
 | github.com/Azure/go-ntlmssp | v0.1.1 | MIT |
 | github.com/beevik/etree | v1.8.1 | BSD-2-Clause |
 | github.com/coreos/go-oidc/v3 | v3.22.0 | Apache-2.0 |
-| github.com/crewjam/saml | v0.6.3 | BSD-2-Clause |
+| github.com/crewjam/saml | v0.6.5 | BSD-2-Clause |
 | github.com/fergusstrange/embedded-postgres | v1.34.0 | MIT |
 | github.com/go-asn1-ber/asn1-ber | v1.5.8 | MIT |
 | github.com/go-jose/go-jose/v4 | v4.1.9 | Apache-2.0 |
@@ -17,8 +18,8 @@ Its programs contain the following components under their own licenses, all comp
 | github.com/google/uuid | v1.6.0 | BSD-3-Clause |
 | github.com/jackc/pgpassfile | v1.0.0 | MIT |
 | github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT |
-| github.com/jackc/pgx/v5 | v5.13.0 | MIT |
-| github.com/jackc/puddle/v2 | v2.2.3 | MIT |
+| github.com/jackc/pgx/v5 | v5.14.0 | MIT |
+| github.com/jackc/puddle/v2 | v2.2.4 | MIT |
 | github.com/jonboulle/clockwork | v0.5.0 | Apache-2.0 |
 | github.com/lib/pq | v1.10.9 | MIT |
 | github.com/makiuchi-d/gozxing | v0.1.1 | Apache-2.0 |
@@ -76,6 +77,32 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## code.dny.dev/ssrf v0.3.0 (MIT)
+
+```
+// MIT License
+//
+// Copyright (c) 2022 Daniele Sluijters
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 ```
 
 ## github.com/Azure/go-ntlmssp v0.1.1 (MIT)
@@ -349,7 +376,7 @@ This product includes software developed at CoreOS, Inc.
 (http://www.coreos.com/).
 ```
 
-## github.com/crewjam/saml v0.6.3 (BSD-2-Clause)
+## github.com/crewjam/saml v0.6.5 (BSD-2-Clause)
 
 ```
 Copyright (c) 2015, Ross Kinder
@@ -781,7 +808,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## github.com/jackc/pgx/v5 v5.13.0 (MIT)
+## github.com/jackc/pgx/v5 v5.14.0 (MIT)
 
 ```
 Copyright (c) 2013-2021 Jack Christensen
@@ -808,7 +835,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## github.com/jackc/puddle/v2 v2.2.3 (MIT)
+## github.com/jackc/puddle/v2 v2.2.4 (MIT)
 
 ```
 Copyright (c) 2018 Jack Christensen

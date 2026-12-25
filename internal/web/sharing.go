@@ -67,10 +67,6 @@ func (s *Server) apiCreateVault(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-type vaultDataReq struct {
-	Data string `json:"data"`
-}
-
 type renameVaultReq struct {
 	Data string `json:"data"`
 	// KeyVersion is the vault key the name is sealed with
