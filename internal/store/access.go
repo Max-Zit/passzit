@@ -463,14 +463,30 @@ type Approval struct {
 	DecidedAt   *time.Time          `json:"decided_at,omitempty"`
 	Status      string              `json:"status"`
 	Result      string              `json:"result"`
+	// Changes are what the action changes, for the one who approves it.
+	Changes []ApprovalChange `json:"changes"`
+	// State names what the action started from (see web.approvalState).
+	State string `json:"-"`
+}
+
+// ApprovalChange is one changed value of a held action. Secrets are only
+// named, never shown.
+type ApprovalChange struct {
+	Label string `json:"label"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
 }
 
 // CreateApproval stores a request (the form of the action as it was sent).
 func (s *Store) CreateApproval(ctx context.Context, a Approval) (int64, error) {
 	raw, _ := json.Marshal(a.Form)
+	if a.Changes == nil {
+		a.Changes = []ApprovalChange{}
+	}
+	changes, _ := json.Marshal(a.Changes)
 	var id int64
-	err := s.db.QueryRow(ctx, `INSERT INTO approvals(action, summary, path, form, requested_by, requested_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id`,
-		a.Action, a.Summary, a.Path, raw, a.RequestedBy, s.now()).Scan(&id)
+	err := s.db.QueryRow(ctx, `INSERT INTO approvals(action, summary, path, form, requested_by, requested_at, changes, state) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		a.Action, a.Summary, a.Path, raw, a.RequestedBy, s.now(), changes, a.State).Scan(&id)
 	return id, err
 }
 
@@ -479,17 +495,20 @@ func (s *Store) Approvals(ctx context.Context) ([]Approval, error) {
 	if _, err := s.db.Exec(ctx, `UPDATE approvals SET status='expired', decided_at=$1 WHERE status='pending' AND requested_at < $2`, s.now(), s.now().Add(-24*time.Hour)); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, action, summary, path, form, requested_by, requested_at, decided_by, decided_at, status, result FROM approvals
+	rows, err := s.db.Query(ctx, `SELECT id, action, summary, path, form, requested_by, requested_at, decided_by, decided_at, status, result, changes FROM approvals
 		WHERE status='pending' OR requested_at > $1 ORDER BY status='pending' DESC, requested_at DESC LIMIT 100`, s.now().AddDate(0, 0, -30))
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Approval, error) {
 		var a Approval
-		var raw []byte
-		err := r.Scan(&a.ID, &a.Action, &a.Summary, &a.Path, &raw, &a.RequestedBy, &a.RequestedAt, &a.DecidedBy, &a.DecidedAt, &a.Status, &a.Result)
+		var raw, changes []byte
+		err := r.Scan(&a.ID, &a.Action, &a.Summary, &a.Path, &raw, &a.RequestedBy, &a.RequestedAt, &a.DecidedBy, &a.DecidedAt, &a.Status, &a.Result, &changes)
 		if err == nil {
 			err = json.Unmarshal(raw, &a.Form)
+		}
+		if err == nil {
+			err = json.Unmarshal(changes, &a.Changes)
 		}
 		return a, err
 	})
@@ -506,8 +525,8 @@ func (s *Store) TakeApproval(ctx context.Context, id int64, by, status string) (
 	var raw []byte
 	err := s.db.QueryRow(ctx, `UPDATE approvals SET status=$3, decided_by=$2, decided_at=$4 WHERE id=$1 AND status='pending' AND requested_at > $5
 		AND ($3 <> 'approved' OR lower(requested_by) <> lower($2))
-		RETURNING id, action, summary, path, form, requested_by, requested_at, status`, id, by, status, s.now(), s.now().Add(-24*time.Hour)).
-		Scan(&a.ID, &a.Action, &a.Summary, &a.Path, &raw, &a.RequestedBy, &a.RequestedAt, &a.Status)
+		RETURNING id, action, summary, path, form, requested_by, requested_at, status, state`, id, by, status, s.now(), s.now().Add(-24*time.Hour)).
+		Scan(&a.ID, &a.Action, &a.Summary, &a.Path, &raw, &a.RequestedBy, &a.RequestedAt, &a.Status, &a.State)
 	if errors.Is(err, pgx.ErrNoRows) && status == "approved" {
 		var own bool
 		if s.db.QueryRow(ctx, `SELECT lower(requested_by)=lower($2) FROM approvals WHERE id=$1 AND status='pending' AND requested_at > $3`, id, by, s.now().Add(-24*time.Hour)).Scan(&own) == nil && own {

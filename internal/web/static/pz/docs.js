@@ -5,14 +5,13 @@
 // which keeps a short list of tags and attributes and drops the rest, so a
 // page written by one member cannot run code in another member's vault.
 import * as pz from "./crypto.js";
-import { t, api, el, icon, button, toast } from "./common.js";
+import { t, api, el, icon, button, toast, isFileID, fetchFile, dropFile, unsure } from "./common.js";
 
 let C = null; // { S, saveItem, render, canEditItem, fmtDate, dialog, prompt1 } from vault.js
 
 export function initDocs(ctx) { C = ctx; }
 
 const MAX_HTML = 2 << 20;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // ---- the allowed page: tags (some renamed) and their attributes
 
@@ -49,7 +48,7 @@ function clean(src, doc, files) {
     }
     if (to === "img") {
       const id = n.getAttribute("data-att") || "";
-      if (!UUID.test(id) || (files && !files.has(id))) continue;
+      if (!isFileID(id) || (files && !files.has(id))) continue;
       e.setAttribute("data-att", id);
       const alt = (n.getAttribute("alt") || "").slice(0, 200);
       if (alt) e.setAttribute("alt", alt);
@@ -97,9 +96,7 @@ async function putFile(item, bytes) {
 }
 
 async function getFile(f) {
-  const r = await fetch("/api/files/" + f.id, { credentials: "same-origin", cache: "no-store" });
-  if (!r.ok) throw new Error(t("Something went wrong (%s).", r.status));
-  return await pz.openBytes(pz.unb64u(f.key), new Uint8Array(await r.arrayBuffer()), pz.AAD.file(f.id));
+  return await pz.openBytes(pz.unb64u(f.key), await fetchFile(f.id), pz.AAD.file(f.id));
 }
 
 const picCache = new Map(); // file id → data: URL (decrypted pictures of this tab)
@@ -119,7 +116,7 @@ async function picURL(f) {
 function docID(d) { return d && d.doc && d.doc.file ? d.doc.file.id : ""; }
 
 function docFiles(d) {
-  return new Map((d.attachments || []).filter((a) => a.doc).map((a) => [a.id, a]));
+  return new Map((d.attachments || []).filter((a) => a.doc && isFileID(a.id)).map((a) => [a.id, a]));
 }
 
 async function loadHTML(d) {
@@ -192,7 +189,7 @@ export async function openDoc(item, edit) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const f = await putFile(it, bytes);
       // the dialog closed during the upload: nobody uses the picture
-      if (closed) { await api("DELETE", "/api/files/" + f.id).catch(() => {}); return; }
+      if (closed) { await dropFile(f.id); return; }
       const meta = { id: f.id, name: (file.name || "picture").slice(0, 200), size: f.size, type: file.type, key: f.key, doc: true };
       files.set(f.id, meta);
       added.push(meta);
@@ -265,18 +262,21 @@ export async function openDoc(item, edit) {
         // what the saved page shows is no longer removed on closing
         for (let i = added.length - 1; i >= 0; i--) if (used.has(added[i].id)) added.splice(i, 1);
         read();
-      } catch (e) { toast(e.message, true); } finally {
+      } catch (e) {
+        if (unsure(e)) added.length = 0; // a page saved after all shows them
+        toast(e.message, true);
+      } finally {
         saving = false;
         save.disabled = cancel.disabled = false;
         if (closeBtn) closeBtn.disabled = false;
       }
     } });
     const cancel = button(t("Cancel"), { class: "ghost", onclick: async () => {
-      for (const f of added) await api("DELETE", "/api/files/" + f.id).catch(() => {});
+      for (const f of added) await dropFile(f.id);
       added.length = 0;
       if (html) read(); else d0.close();
     } });
-    d0.addEventListener("close", () => { for (const f of added) api("DELETE", "/api/files/" + f.id).catch(() => {}); });
+    d0.addEventListener("close", () => { for (const f of added) dropFile(f.id); });
     body.replaceChildren(bar, page, el("small", { class: "muted", text: t("Paste or drop screenshots straight into the page. Text, pictures and files are encrypted in this browser like the rest of the item.") }),
       el("div", { class: "row end" }, cancel, save));
     page.focus();
@@ -311,12 +311,18 @@ export async function openDoc(item, edit) {
     try {
       await C.saveItem(cur, data);
     } catch (e) {
-      if (doc) await api("DELETE", "/api/files/" + doc.file.id).catch(() => {});
-      throw e;
+      if (!unsure(e)) {
+        if (doc) await dropFile(doc.file.id);
+        throw e;
+      }
+      // without an answer the save may have worked: the item tells, and a
+      // file it may use is never removed
+      const now = await C.sync(0).then(() => C.S.items.get(cur.id), () => null);
+      if (!now || !now.data || docID(now.data) !== (doc ? doc.file.id : "")) throw e;
     }
-    if (old) await api("DELETE", "/api/files/" + old.id).catch(() => {});
-    for (const f of gone) await api("DELETE", "/api/files/" + f.id).catch(() => {});
-    for (const f of files.values()) if (!used.has(f.id)) await api("DELETE", "/api/files/" + f.id).catch(() => {});
+    if (old) await dropFile(old.id);
+    for (const f of gone) await dropFile(f.id);
+    for (const f of files.values()) if (!used.has(f.id)) await dropFile(f.id);
     html = stored;
     htmlDoc = doc ? doc.file.id : "";
     toast(empty ? t("The documentation was removed.") : t("Saved."));

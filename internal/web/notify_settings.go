@@ -52,6 +52,10 @@ func (s *Server) handleEmailSave(w http.ResponseWriter, r *http.Request) {
 	if pw := r.FormValue("password"); pw != "" {
 		e.Password = s.store.SealSecret(mailPurpose, pw)
 	} else if e.Username != "" {
+		if old.Password != "" && (e.Host != old.Host || e.Port != old.Port || e.Security != old.Security || e.Username != old.Username) {
+			s.showEmail(w, r, http.StatusBadRequest, e, errSecretMoved)
+			return
+		}
 		e.Password = old.Password
 	}
 	if err := e.Validate(); err != nil {

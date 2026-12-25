@@ -565,6 +565,20 @@ func (s *Store) AccountKeysOf(ctx context.Context, userID int64) (*AccountKeys, 
 // request replaced it meanwhile, nothing changes and the answer is ErrStale
 // ("" = no check, after a recovery).
 func (s *Store) SetMasterKeys(ctx context.Context, userID int64, k Keys, keepSession, checked string) error {
+	return s.setMasterKeys(ctx, userID, k, keepSession, func(cur, _ string) bool { return checked == "" || cur == checked })
+}
+
+// RecoverMasterKeys is SetMasterKeys at the end of a recovery. state is what
+// CheckRecovery returned: a new master password, recovery key or second
+// factor since then, or a disabled account, ends the recovery (ErrStale).
+func (s *Store) RecoverMasterKeys(ctx context.Context, userID int64, k Keys, state string) error {
+	return s.setMasterKeys(ctx, userID, k, "", func(_, cur string) bool { return cur == state })
+}
+
+// recoveryState is what a started recovery depends on.
+const recoveryState = `encode(sha256(convert_to(auth_hash||'|'||recovery_auth_hash||'|'||totp_enabled::text||'|'||totp_secret||'|'||disabled::text, 'UTF8')), 'hex')`
+
+func (s *Store) setMasterKeys(ctx context.Context, userID int64, k Keys, keepSession string, same func(auth, recovery string) bool) error {
 	if err := k.Validate(); err != nil {
 		return err
 	}
@@ -578,11 +592,11 @@ func (s *Store) SetMasterKeys(ctx context.Context, userID int64, k Keys, keepSes
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var cur string
-	if err := tx.QueryRow(ctx, `SELECT auth_hash FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&cur); err != nil {
+	var cur, rec string
+	if err := tx.QueryRow(ctx, `SELECT auth_hash, `+recoveryState+` FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&cur, &rec); err != nil {
 		return notFound(err)
 	}
-	if checked != "" && cur != checked {
+	if !same(cur, rec) {
 		return ErrStale
 	}
 	if _, err := tx.Exec(ctx, `UPDATE users SET kdf=$2, salt=$3, auth_hash=$4, wrapped_account_key=$5, password_changed_at=$6, revision=pz_rev() WHERE id=$1`,
@@ -612,34 +626,40 @@ func (s *Store) SetRecovery(ctx context.Context, userID int64, recoveryAuth, wra
 }
 
 // CheckRecovery verifies a recovery key's auth part; ErrNotFound for
-// unknown or disabled users, accounts without a recovery key and a wrong key.
-func (s *Store) CheckRecovery(ctx context.Context, email, recoveryAuth string) (*User, error) {
+// unknown or disabled users, accounts without a recovery key and a wrong
+// key. state is for RecoverMasterKeys.
+func (s *Store) CheckRecovery(ctx context.Context, email, recoveryAuth string) (u *User, state string, err error) {
 	var id int64
 	var hash string
 	var disabled bool
-	err := s.db.QueryRow(ctx, `SELECT id, recovery_auth_hash, disabled FROM users WHERE lower(email)=lower($1)`, strings.TrimSpace(email)).
-		Scan(&id, &hash, &disabled)
+	err = s.db.QueryRow(ctx, `SELECT id, recovery_auth_hash, disabled, `+recoveryState+` FROM users WHERE lower(email)=lower($1)`, strings.TrimSpace(email)).
+		Scan(&id, &hash, &disabled, &state)
 	if err == nil && hash == "" {
 		err = pgx.ErrNoRows
 	}
 	if err != nil {
 		if berr := auth.BurnTime(ctx, recoveryAuth); berr != nil {
-			return nil, berr
+			return nil, "", berr
 		}
-		return nil, notFound(err)
+		return nil, "", notFound(err)
 	}
 	ok, err := auth.VerifyPassword(ctx, hash, recoveryAuth)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !ok || disabled {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
-	return s.UserByID(ctx, id)
+	u, err = s.UserByID(ctx, id)
+	return u, state, err
 }
 
 // UpdateUser changes the name, role and state of an account.
 func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role string, disabled bool) error {
+	return retryTx(ctx, func() error { return s.updateUser(ctx, id, displayName, role, disabled) })
+}
+
+func (s *Store) updateUser(ctx context.Context, id int64, displayName, role string, disabled bool) error {
 	if !ValidRole(role) {
 		return errors.New("unknown role")
 	}
@@ -698,8 +718,25 @@ func (s *Store) UpdateUser(ctx context.Context, id int64, displayName, role stri
 		if _, err := endTokensOf(ctx, tx, id, s.now()); err != nil {
 			return err
 		}
+		if err := endInvitesOf(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+// endInvitesOf withdraws the open invitations a user made: they must not
+// be a way back in for an administrator who is one no more.
+func endInvitesOf(ctx context.Context, tx pgx.Tx, id int64) error {
+	_, err := tx.Exec(ctx, `DELETE FROM invites WHERE used_at IS NULL AND lower(created_by)=(SELECT lower(email) FROM users WHERE id=$1)`, id)
+	return err
+}
+
+// OpenInvitesOf counts the open invitations a user made.
+func (s *Store) OpenInvitesOf(ctx context.Context, id int64) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM invites WHERE used_at IS NULL AND expires_at>$2 AND lower(created_by)=(SELECT lower(email) FROM users WHERE id=$1)`, id, s.now()).Scan(&n)
+	return n, err
 }
 
 // UpdateDisplayName changes only the name of an account (the user's own
@@ -775,6 +812,10 @@ func lastAdminGuard(ctx context.Context, tx pgx.Tx) error {
 // DeleteUser removes an account with its personal vault and items. It
 // cannot be undone: nobody else can open that vault.
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+	return retryTx(ctx, func() error { return s.deleteUser(ctx, id) })
+}
+
+func (s *Store) deleteUser(ctx context.Context, id int64) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -797,8 +838,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	}
 	// Shared vaults the user was in need a new key; those only the user
 	// was in go away.
-	if _, err := tx.Exec(ctx, `DELETE FROM vaults v WHERE v.kind='shared' AND EXISTS(SELECT 1 FROM vault_members m WHERE m.vault_id=v.id AND m.user_id=$1)
-		AND NOT EXISTS(SELECT 1 FROM vault_members m WHERE m.vault_id=v.id AND m.user_id<>$1)`, id); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM vaults v WHERE `+soleVault, id); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `UPDATE vaults v SET needs_rotation=true, revision=pz_rev() WHERE v.kind='shared'
@@ -808,6 +848,9 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	}
 	shared, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
+		return err
+	}
+	if err := endInvitesOf(ctx, tx, id); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id=$1`, id)
@@ -875,24 +918,30 @@ func (s *Store) GetTwoFactor(ctx context.Context, userID int64) (TwoFactor, erro
 	return t, err
 }
 
-// SetPendingTOTP stores a new secret that is not confirmed yet. It refuses
-// to replace an enabled factor (use ResetTwoFactor first).
-func (s *Store) SetPendingTOTP(ctx context.Context, userID int64, secret string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_secret=$2, totp_last_step=0 WHERE id=$1 AND NOT totp_enabled`,
-		userID, s.box.seal("users.totp_secret", secret))
-	if err == nil && tag.RowsAffected() == 0 {
-		return errors.New("two-factor sign-in is already set up")
+// PendingTOTP returns the authenticator secret a sign-in sets up, made on
+// the first call (fresh). It belongs to this one sign-in: whoever else signs
+// in with the same password gets another secret.
+func (s *Store) PendingTOTP(ctx context.Context, sessionHash string, newSecret func() string) (secret string, fresh bool, err error) {
+	var sealed string
+	mine := s.box.seal("sessions.totp_secret", newSecret())
+	// one statement: two requests of the sign-in get the same secret
+	err = s.db.QueryRow(ctx, `UPDATE sessions SET totp_secret=CASE WHEN totp_secret='' THEN $2 ELSE totp_secret END WHERE token_hash=$1 AND stage='mfa' RETURNING totp_secret`,
+		sessionHash, mine).Scan(&sealed)
+	if err != nil {
+		return "", false, notFound(err)
 	}
-	return err
+	secret, err = s.box.open("sessions.totp_secret", sealed)
+	return secret, sealed == mine, err
 }
 
-// EnableTOTP confirms the pending secret with a valid code and stores the
-// hashes of new recovery codes.
-func (s *Store) EnableTOTP(ctx context.Context, userID, step int64, recoveryHashes []string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=true, totp_last_step=$2, recovery_codes=$3 WHERE id=$1 AND NOT totp_enabled AND totp_secret<>''`,
-		userID, step, recoveryHashes)
+// EnableTOTP turns the second factor on with a secret that was confirmed
+// by a valid code, and stores the hashes of new recovery codes. It refuses to
+// replace an enabled factor (use ResetTwoFactor first).
+func (s *Store) EnableTOTP(ctx context.Context, userID int64, secret string, step int64, recoveryHashes []string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=true, totp_secret=$2, totp_last_step=$3, recovery_codes=$4 WHERE id=$1 AND NOT totp_enabled`,
+		userID, s.box.seal("users.totp_secret", secret), step, recoveryHashes)
 	if err == nil && tag.RowsAffected() == 0 {
-		return errors.New("no pending two-factor setup")
+		return errors.New("two-factor sign-in is already set up")
 	}
 	return err
 }

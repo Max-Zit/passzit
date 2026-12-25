@@ -8,7 +8,7 @@ import {
 } from "./common.js";
 import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
-import { authFor, strength } from "./common.js";
+import { authFor, strength, isFileID, fetchFile, dropFile, unsure } from "./common.js";
 import { parse as totpParse, code as totpCode } from "./totp.js";
 import { readQR, authenticatorKeys } from "./qr.js";
 import { generate as sshGenerate, fingerprint as sshFingerprint } from "./sshkey.js";
@@ -56,7 +56,7 @@ async function start() {
   initSharing({ S, render, sync, dialog, prompt1 });
   initSends({ dialog, fmtDate });
   initRequests({ S, render, sync, dialog, fmtDate });
-  initDocs({ S, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
+  initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
   await loadTexts();
   wireLogout();
   let keys = null;
@@ -1514,8 +1514,8 @@ function attachmentsBlock(it) {
     render();
   });
   const list = el("ul", { class: "vfiles" }, ...files.map((f) => el("li", null, icon("paperclip"),
-    el("span", { class: "fname", text: f.name }), el("small", { class: "muted", text: fmtSize(f.size) }),
-    button("", { class: "ghost sm", icon: "download", aria: t("Download"), title: t("Download"), onclick: () => downloadFile(f).catch((e) => toast(e.message, true)) }),
+    el("span", { class: "fname", text: f.name }), el("small", { class: "muted", text: isFileID(f.id) ? fmtSize(f.size) : t("This file is damaged.") }),
+    !isFileID(f.id) ? null : button("", { class: "ghost sm", icon: "download", aria: t("Download"), title: t("Download"), onclick: () => downloadFile(f).catch((e) => toast(e.message, true)) }),
     canEdit ? button("", { class: "ghost sm", icon: "trash", aria: t("Remove"), title: t("Remove"), onclick: () => removeFile(it, f).catch((e) => toast(e.message, true)) }) : null)));
   return el("div", { class: "vfield" }, el("label", { text: t("Files") }), files.length ? list : null,
     canEdit ? el("div", null, input, button(t("Attach a file"), { class: "ghost sm", icon: "paperclip", onclick: () => input.click() })) : null);
@@ -1537,16 +1537,20 @@ async function addFile(it, file) {
   try {
     await saveItem(it, data);
   } catch (e) {
-    await api("DELETE", "/api/files/" + id).catch(() => {});
-    throw e;
+    if (!unsure(e)) {
+      await dropFile(id);
+      throw e;
+    }
+    // without an answer the save may have worked: the item tells, and a
+    // file it may use is never removed
+    const now = await sync(0).then(() => S.items.get(it.id), () => null);
+    if (!now || !now.data || !(now.data.attachments || []).some((x) => x.id === id)) throw e;
   }
   toast(t("File attached."));
 }
 
 async function downloadFile(f) {
-  const r = await fetch("/api/files/" + f.id, { credentials: "same-origin", cache: "no-store" });
-  if (!r.ok) throw new Error(t("Something went wrong (%s).", r.status));
-  const plain = await pz.openBytes(pz.unb64u(f.key), new Uint8Array(await r.arrayBuffer()), pz.AAD.file(f.id));
+  const plain = await pz.openBytes(pz.unb64u(f.key), await fetchFile(f.id), pz.AAD.file(f.id));
   const url = URL.createObjectURL(new Blob([plain], { type: safeFileType(f.type) }));
   const a = el("a", { href: url, download: f.name });
   document.body.append(a);
@@ -1560,7 +1564,7 @@ async function removeFile(it, f) {
   const cur = S.items.get(it.id);
   const data = Object.assign({}, cur.data, { attachments: (cur.data.attachments || []).filter((x) => x.id !== f.id) });
   await saveItem(cur, data);
-  await api("DELETE", "/api/files/" + f.id).catch(() => {});
+  await dropFile(f.id);
   render();
 }
 

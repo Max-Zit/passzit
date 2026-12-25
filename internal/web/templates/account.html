@@ -76,6 +76,12 @@
     <button class="secondary">{{.T "Make new recovery codes"}}</button>
   </form>
 </section>
+{{else if .User.SSOLinked}}
+<section class="panel">
+  <h2>{{template "icon" "shield"}}{{.T "Two-factor sign-in"}}</h2>
+  <p class="muted">{{.T "You sign in through your company and have no authenticator app in PassZit. The command line and extensions that are not connected from the web vault need one. You sign in once more, then PassZit shows the code to scan."}}</p>
+  <p><a class="btn secondary" href="/login/sso?authenticator=1">{{.T "Set up an authenticator app"}}</a></p>
+</section>
 {{end}}
 <section class="panel" id="keys">
   <h2>{{template "icon" "key"}}{{.T "Security keys and passkeys"}}</h2>

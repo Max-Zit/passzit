@@ -110,8 +110,10 @@ func TestTemporaryManagerOwnGroupDirect(t *testing.T) {
 	if code, _ := dave.do("PUT", "/api/vaults/"+vid+"/groups", vaultGroupReq{GroupID: gid, Rights: "manage"}, nil); code != http.StatusForbidden {
 		t.Fatalf("time-limited manager, own group: %d", code)
 	}
-	// a group they are not in, and a permanent manager: allowed
-	dave.must("PUT", "/api/vaults/"+vid+"/groups", vaultGroupReq{GroupID: other, Rights: "view"}, nil)
+	// another group neither: its access has no end; a permanent manager may
+	if code, _ := dave.do("PUT", "/api/vaults/"+vid+"/groups", vaultGroupReq{GroupID: other, Rights: "view"}, nil); code != http.StatusForbidden {
+		t.Fatalf("time-limited manager, another group: %d", code)
+	}
 	admin.must("PUT", "/api/vaults/"+vid+"/groups", vaultGroupReq{GroupID: gid, Rights: "view"}, nil)
 }
 

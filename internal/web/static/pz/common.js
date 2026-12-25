@@ -52,6 +52,33 @@ export async function api(method, path, body) {
   return data;
 }
 
+// ---- files of items
+
+// The id of a file comes from the content of its item, which another
+// member of a shared vault may have written: only an id as pz.uuid makes
+// it ever becomes part of an address ("../vaults/…" would name something
+// else, with this user's session).
+const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function isFileID(id) { return typeof id === "string" && FILE_ID.test(id); }
+
+// fetchFile returns the sealed bytes of a file.
+export async function fetchFile(id) {
+  if (!isFileID(id)) throw new Error(t("This file is damaged."));
+  const r = await fetch("/api/files/" + id, { credentials: "same-origin", cache: "no-store" });
+  if (!r.ok) throw new Error(t("Something went wrong (%s).", r.status));
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+// dropFile removes a file nothing uses any more; a failure only leaves it
+// behind.
+export async function dropFile(id) {
+  if (isFileID(id)) await api("DELETE", "/api/files/" + id).catch(() => {});
+}
+
+// unsure tells whether a failed request may have done its work after all:
+// no answer came, or one from in front of the server.
+export function unsure(e) { return e instanceof ApiError && (e.status === 0 || e.status >= 500); }
+
 // ---- DOM
 
 export function el(tag, attrs, ...kids) {

@@ -40,9 +40,6 @@ func (s *Server) showNetwork(w http.ResponseWriter, r *http.Request, status int,
 }
 
 func (s *Server) handleNetworkSave(w http.ResponseWriter, r *http.Request) {
-	if s.holdForApproval(w, r, "settings.network", "change the network and access settings", "/settings/network") {
-		return
-	}
 	n := NetworkSettings{MgmtListen: strings.TrimSpace(r.FormValue("mgmt_listen")), MgmtAllowed: netacl.Split(r.FormValue("mgmt_allowed")),
 		PublicURL: strings.TrimRight(strings.TrimSpace(r.FormValue("public_url")), "/"), TrustedProxies: netacl.Split(r.FormValue("trusted_proxies"))}
 	if err := n.Validate(); err != nil {
@@ -61,6 +58,14 @@ func (s *Server) handleNetworkSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		s.showNetwork(w, r, http.StatusBadRequest, n, "Your own address would not be allowed any more. Add it to the list.")
+		return
+	}
+	old, err := s.Network(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if s.holdForApproval(w, r, approval{"settings.network", "change the network and access settings", "/settings/network", approvalState(old), settingChanges(old, n)}) {
 		return
 	}
 	if err := s.SaveNetwork(r.Context(), n); err != nil {
@@ -103,9 +108,6 @@ func formInt(r *http.Request, k string) int {
 }
 
 func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
-	if s.holdForApproval(w, r, "settings.security", "change the sign-in and security settings", "/settings/security") {
-		return
-	}
 	x := SecuritySettings{SessionHours: formInt(r, "session_hours"), IdleMinutes: formInt(r, "idle_minutes"), MaxAttempts: formInt(r, "max_attempts"),
 		WindowMinutes: formInt(r, "window_minutes"), BlockMinutes: formInt(r, "block_minutes"), InviteDays: formInt(r, "invite_days"), ExtDays: formInt(r, "ext_days"), ExtIdleDays: formInt(r, "ext_idle_days"),
 		TrustedAPIClients: strings.Fields(r.FormValue("trusted_api_clients"))}
@@ -114,6 +116,10 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x.TrustedAPIClients, _ = parseTrustedAPIClients(x.TrustedAPIClients)
+	old := s.security(r.Context())
+	if s.holdForApproval(w, r, approval{"settings.security", "change the sign-in and security settings", "/settings/security", approvalState(old), settingChanges(old, x)}) {
+		return
+	}
 	if err := s.store.SetSetting(r.Context(), settingSecurity, x); err != nil {
 		s.serverError(w, r, err)
 		return
@@ -187,9 +193,6 @@ func (s *Server) showPolicy(w http.ResponseWriter, r *http.Request, status int, 
 }
 
 func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
-	if s.holdForApproval(w, r, "settings.policy", "change the vault policy", "/settings/policy") {
-		return
-	}
 	p := Policy{LockMinutes: formInt(r, "lock_minutes"), ClipboardSeconds: formInt(r, "clipboard_seconds"),
 		MinPasswordLength: formInt(r, "min_password_length"), TrashDays: formInt(r, "trash_days"),
 		MaxFileMB: formInt(r, "max_file_mb"), StorageMB: formInt(r, "storage_mb"), BreachCheck: r.FormValue("breach_check") == "1",
@@ -199,6 +202,13 @@ func (s *Server) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 	p.KDF.M, p.KDF.T, p.KDF.P = formInt(r, "kdf_m")*1024, formInt(r, "kdf_t"), formInt(r, "kdf_p")
 	if err := p.Validate(); err != nil {
 		s.showPolicy(w, r, http.StatusBadRequest, p, err.Error())
+		return
+	}
+	old, summary := s.policy(r.Context()), "change the vault policy"
+	if old.FourEyes && !p.FourEyes {
+		summary = "switch the four-eyes principle off (vault policy)"
+	}
+	if s.holdForApproval(w, r, approval{"settings.policy", summary, "/settings/policy", approvalState(old), settingChanges(old, p)}) {
 		return
 	}
 	// the history behind the answers for unknown sign-in addresses: the

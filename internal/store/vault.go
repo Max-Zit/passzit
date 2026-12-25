@@ -400,8 +400,19 @@ func (s *Store) itemAction(ctx context.Context, userID int64, id, q string, args
 		return 0, place, err
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&place.VaultID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1`, id).Scan(&place.VaultID); err != nil {
 		return 0, place, notFound(err)
+	}
+	// the vault before the item, as everywhere
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM vaults WHERE id=$1 FOR SHARE`, place.VaultID); err != nil {
+		return 0, place, err
+	}
+	var cur string
+	if err := tx.QueryRow(ctx, `SELECT vault_id::text FROM items WHERE id=$1 FOR UPDATE`, id).Scan(&cur); err != nil {
+		return 0, ItemPlace{}, notFound(err)
+	}
+	if cur != place.VaultID {
+		return 0, ItemPlace{}, ErrStale // moved meanwhile
 	}
 	r, err := memberRights(ctx, tx, place.VaultID, userID, s.now())
 	if errors.Is(err, ErrForbidden) {
@@ -509,7 +520,15 @@ func (s *Store) CurrentRevision(ctx context.Context, userID int64) (int64, error
 
 // Housekeeping empties the trash (items deleted before trashBefore) and
 // forgets old removals.
-func (s *Store) Housekeeping(ctx context.Context, trashBefore time.Time) (int64, error) {
+func (s *Store) Housekeeping(ctx context.Context, trashBefore time.Time) (n int64, err error) {
+	err = retryTx(ctx, func() error {
+		n, err = s.housekeeping(ctx, trashBefore)
+		return err
+	})
+	return n, err
+}
+
+func (s *Store) housekeeping(ctx context.Context, trashBefore time.Time) (int64, error) {
 	tag, err := s.db.Exec(ctx, `WITH d AS (DELETE FROM items WHERE deleted_at < $1 RETURNING id, vault_id)
 		INSERT INTO tombstones(id, kind, vault_id, revision) SELECT id, 'item', vault_id, pz_rev() FROM d
 		`+onTombstone, trashBefore)

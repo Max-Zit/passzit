@@ -329,6 +329,7 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 		b.Passphrase = s.store.SealSecret(sealBackupKey, p)
 	}
 	b.SFTP.Enabled = r.FormValue("sftp_enabled") == "1"
+	was := b.SFTP
 	host := strings.TrimSpace(r.FormValue("sftp_host"))
 	if host != b.SFTP.Host {
 		b.SFTP.HostKey = "" // another server: trust its key again
@@ -349,6 +350,10 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.SFTP.Port == 0 {
 		b.SFTP.Port = 22
+	}
+	if b.SFTP.Password != "" && b.SFTP.Password == was.Password && (b.SFTP.Host != was.Host || b.SFTP.Port != was.Port || b.SFTP.User != was.User) {
+		s.redirectErr(w, r, back, errSecretMoved)
+		return
 	}
 	if b.SFTP.Enabled && (b.SFTP.Host == "" || b.SFTP.User == "" || (b.SFTP.Password == "" && b.SFTP.Key == "") || b.SFTP.Port < 1 || b.SFTP.Port > 65535) {
 		s.redirectErr(w, r, back, "The SFTP copy needs a server, a user and a password or key.")

@@ -138,9 +138,6 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 			r.Form.Set(name, string(b))
 		}
 	}
-	if s.holdForApproval(w, r, "settings.certificate", "change the console certificate", back) {
-		return
-	}
 	old := s.certSettings(r.Context())
 	c := CertSettings{
 		Mode:         r.FormValue("mode"),
@@ -160,6 +157,13 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := c.Validate(); err != nil {
 		s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
+		return
+	}
+	changes := settingChanges(old, c)
+	if len(readPEM(r, "cert_pem")) > 0 || len(readPEM(r, "key_pem")) > 0 {
+		changes = append(changes, store.ApprovalChange{Label: "Certificate", To: "changed"})
+	}
+	if s.holdForApproval(w, r, approval{"settings.certificate", "change the console certificate", back, approvalState(old), changes}) {
 		return
 	}
 	switch c.Mode {

@@ -527,3 +527,5 @@ dialog.docdlg { width: min(980px, calc(100vw - 32px)); }
 .connection-host { font-size: 17px; overflow-wrap: anywhere; }
 /* a fingerprint is compared by eye: it breaks only between its groups */
 code.fp { overflow-wrap: normal; word-break: normal; }
+.changes { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.changes del { color: var(--muted); }

@@ -63,14 +63,21 @@ func accepted(path string, now time.Time) (map[string]string, error) {
 func run(r io.Reader, ok map[string]string) (called []string, err error) {
 	seen := map[string]bool{}
 	d := json.NewDecoder(bufio.NewReader(r))
+	started := false
 	for {
 		var m struct {
+			Config *struct {
+				ScannerName string `json:"scanner_name"`
+			} `json:"config"`
 			Finding *finding `json:"finding"`
 		}
 		if err := d.Decode(&m); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return nil, fmt.Errorf("govulncheck output: %w", err)
+		}
+		if m.Config != nil && m.Config.ScannerName != "" {
+			started = true
 		}
 		f := m.Finding
 		if f == nil || len(f.Trace) == 0 || f.Trace[0].Function == "" || seen[f.OSV] {
@@ -82,6 +89,11 @@ func run(r io.Reader, ok map[string]string) (called []string, err error) {
 			continue
 		}
 		called = append(called, f.OSV+" ("+f.Trace[0].Module+" "+f.Trace[0].Function+")")
+	}
+	// govulncheck describes itself first: without that it did not run, and
+	// "nothing found" would be a guess
+	if !started {
+		return nil, errors.New("govulncheck output: empty or not from govulncheck")
 	}
 	sort.Strings(called)
 	return called, nil

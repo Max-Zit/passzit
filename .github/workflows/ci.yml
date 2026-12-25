@@ -102,6 +102,7 @@ jobs:
       - name: govulncheck (accepted entries with reason and date in .govulncheck-accepted)
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          set -o pipefail
           govulncheck -format json ./... | go run ./tools/vulngate .govulncheck-accepted
       - name: gitleaks (secrets in the history)
         run: |

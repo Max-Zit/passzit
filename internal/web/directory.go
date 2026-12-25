@@ -198,6 +198,19 @@ func setConfirmedCookie(w http.ResponseWriter, r *http.Request, v string, maxAge
 		Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 }
 
+// enrollCookie asks for the setup of an authenticator app after a single
+// sign-on (it grants nothing).
+const enrollCookie = "pzenroll"
+
+func wantsEnroll(r *http.Request) bool {
+	_, err := r.Cookie(enrollCookie)
+	return err == nil
+}
+
+// errSecretMoved: a saved password or secret is sent only to the server it
+// was entered for.
+const errSecretMoved = "Another server, account or certificate: enter the password or secret again. PassZit does not send a saved one to a new address."
+
 // ssoConfirmed reports whether the identity provider confirmed this user
 // in this browser a moment ago.
 func ssoConfirmed(r *http.Request, u *store.User) bool {
@@ -334,6 +347,13 @@ func newSPKey() (keyPEM, certPEM string, err error) {
 func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	c := s.SSO(ctx)
+	// from My account: after the sign-in, set up an authenticator app
+	age := -1
+	if r.FormValue("authenticator") == "1" {
+		age = 600
+	}
+	// #nosec G124 -- Secure whenever the request came over TLS (only the loopback dev listener is plain)
+	http.SetCookie(w, &http.Cookie{Name: enrollCookie, Value: "1", Path: "/", MaxAge: age, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 	switch c.Protocol {
 	case "oidc":
 		cfg, _, err := s.oidcFor(ctx, c, r)
@@ -521,14 +541,19 @@ const settingGroupsSeen = "sso_groups_seen"
 // set up to send it. Only after groups arrived once with these settings an
 // absent list counts; before that it would take everybody's vaults away.
 func (s *Server) groupsKnown(ctx context.Context, c SSOSettings, sent bool) bool {
-	id := strings.Join([]string{c.Protocol, c.Issuer, c.MetadataURL, c.ClientID, c.GroupsClaim}, "|")
+	return s.groupsSeen(ctx, settingGroupsSeen, strings.Join([]string{c.Protocol, c.Issuer, c.MetadataURL, c.ClientID, c.GroupsClaim}, "|"), sent, c.SyncGroups)
+}
+
+// groupsSeen remembers under key that the source id sent groups once (when
+// note is set) and tells whether it did, now or before.
+func (s *Server) groupsSeen(ctx context.Context, key, id string, sent, note bool) bool {
 	var seen string
-	if err := s.store.GetSetting(ctx, settingGroupsSeen, &seen); err != nil {
+	if err := s.store.GetSetting(ctx, key, &seen); err != nil {
 		return sent
 	}
-	if sent && c.SyncGroups && seen != id {
-		if err := s.store.SetSetting(ctx, settingGroupsSeen, id); err != nil {
-			s.log.Warn("groups of the identity provider", "err", err)
+	if sent && note && seen != id {
+		if err := s.store.SetSetting(ctx, key, id); err != nil {
+			s.log.Warn("groups of the company directory", "err", err)
 		}
 	}
 	return sent || seen == id
@@ -601,12 +626,9 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 	if c.SyncGroups && partial {
 		// taking an incomplete list would take vaults away
 		s.log.Warn("the identity provider sent no complete group list; the groups stay as they are", "user", u.Email)
-	} else if c.SyncGroups {
-		if n, err := s.store.SetUserGroups(ctx, u.ID, groupNames(groups)); err != nil {
-			s.log.Warn("group sync failed", "user", u.Email, "err", err)
-		} else if n > 0 {
-			s.orphanedBySync(r, u.Email, n)
-		}
+	} else if c.SyncGroups && !s.syncGroups(r, u, groups) {
+		s.ssoFailed(w, r, errGroupSync)
+		return
 	}
 	setStateCookie(w, r, "", -1)
 	setConfirmedCookie(w, r, signState(10*time.Minute, strconv.FormatInt(u.ID, 10), u.Email, subject), 600)
@@ -857,14 +879,43 @@ func (s *Server) directoryCheck(r *http.Request, u *store.User, web bool) string
 	if c.SyncGroups && a.PartialGroups != nil {
 		// taking an incomplete list would take vaults away
 		s.log.Warn("the nested groups could not be read; the groups stay as they are", "user", u.Email, "err", a.PartialGroups)
-	} else if c.SyncGroups {
-		if n, err := s.store.SetUserGroups(ctx, u.ID, groupNames(a.Groups)); err != nil {
-			s.log.Warn("group sync failed", "user", u.Email, "err", err)
-		} else if n > 0 {
-			s.orphanedBySync(r, u.Email, n)
-		}
+	} else if c.SyncGroups && !s.ldapGroupsKnown(ctx, c, len(a.Groups) > 0) {
+		s.log.Warn("the directory never gave groups of an account; the groups stay as they are", "user", u.Email)
+	} else if c.SyncGroups && !s.syncGroups(r, u, a.Groups) && u.Role != store.RoleAdmin {
+		return translate(s.lang(r, nil), string(errGroupSync))
 	}
 	return ""
+}
+
+// errGroupSync stops a sign-in whose groups could not be set: the person
+// might keep vaults of a group they are no longer in.
+var errGroupSync = uiMsg("Your groups could not be updated from the company directory. Try again in a moment.")
+
+// syncGroups puts a user into the groups the directory names; false when
+// that failed (it is in the audit log then and the administrators hear of
+// it).
+func (s *Server) syncGroups(r *http.Request, u *store.User, groups []string) bool {
+	n, err := s.store.SetUserGroups(r.Context(), u.ID, groupNames(groups))
+	if err != nil {
+		s.log.Error("group sync failed", "user", u.Email, "err", err)
+		s.auditAs(r, u.Email, "groups.sync.failed", "user:"+u.Email, "the groups of the company directory could not be set; the groups stay as they were")
+		s.notifyAdmins(r.Context(), mailText{Subject: "Groups could not be updated",
+			Lines: [][]any{{"At a sign-in of %s, the groups from the company directory could not be set. The person keeps the former groups until the next sign-in works; the server log has the reason.", u.Email}}}, "/groups")
+		return false
+	}
+	if n > 0 {
+		s.orphanedBySync(r, u.Email, n)
+	}
+	return true
+}
+
+const settingLDAPGroupsSeen = "ldap_groups_seen"
+
+// ldapGroupsKnown is groupsKnown for the directory: some servers (OpenLDAP
+// without the memberof overlay) never say in which groups an account is.
+// Only after they did once does "no groups" mean "in no group".
+func (s *Server) ldapGroupsKnown(ctx context.Context, c LDAPSettings, sent bool) bool {
+	return s.groupsSeen(ctx, settingLDAPGroupsSeen, strings.Join([]string{c.URL, c.BaseDN}, "|"), sent, true)
 }
 
 // ---- Settings → Company sign-in
@@ -891,9 +942,6 @@ func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
-	if s.holdForApproval(w, r, "settings.sso", "change single sign-on", "/settings/directory") {
-		return
-	}
 	old := s.SSO(r.Context())
 	c := SSOSettings{Protocol: r.FormValue("protocol"), Label: strings.TrimSpace(r.FormValue("label")), Issuer: strings.TrimSpace(r.FormValue("issuer")),
 		ClientID: strings.TrimSpace(r.FormValue("client_id")), ClientSecret: old.ClientSecret, MetadataURL: strings.TrimSpace(r.FormValue("metadata_url")),
@@ -902,12 +950,20 @@ func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 		RequireTOTP: r.FormValue("require_totp") == "1", Required: r.FormValue("required") == "1", SyncGroups: r.FormValue("sync_groups") == "1"}
 	if v := r.FormValue("client_secret"); v != "" {
 		c.ClientSecret = s.store.SealSecret("settings.sso.client", v)
+	} else if old.ClientSecret != "" && c.Protocol == "oidc" && (c.Issuer != old.Issuer || c.CACert != old.CACert) {
+		s.redirectErr(w, r, "/settings/directory", errSecretMoved)
+		return
 	}
-	if len(c.Label) > 40 {
-		c.Label = c.Label[:40]
-	}
+	c.Label = clip(c.Label, 40)
 	if err := c.Validate(); err != nil {
 		s.redirectErr(w, r, "/settings/directory", err.Error())
+		return
+	}
+	summary := "change single sign-on"
+	if old.Protocol != "" && (c.Protocol != old.Protocol || c.Issuer != old.Issuer || c.MetadataURL != old.MetadataURL || c.MetadataXML != old.MetadataXML) {
+		summary = "change who confirms sign-ins (another identity provider, or none)"
+	}
+	if s.holdForApproval(w, r, approval{"settings.sso", summary, "/settings/directory", approvalState(old), settingChanges(old, c)}) {
 		return
 	}
 	if c.Protocol == "saml" && c.SPKey == "" {
@@ -946,12 +1002,17 @@ func (s *Server) ldapFromForm(r *http.Request) LDAPSettings {
 }
 
 func (s *Server) handleLDAPSave(w http.ResponseWriter, r *http.Request) {
-	if s.holdForApproval(w, r, "settings.ldap", "change the directory check", "/settings/directory") {
+	old, c := s.LDAP(r.Context()), s.ldapFromForm(r)
+	// the saved password goes only where it was given for
+	if r.FormValue("bind_password") == "" && old.BindPassword != "" && (c.URL != old.URL || c.StartTLS != old.StartTLS || c.CACert != old.CACert || c.BindDN != old.BindDN) {
+		s.redirectErr(w, r, "/settings/directory", errSecretMoved)
 		return
 	}
-	c := s.ldapFromForm(r)
 	if err := c.Validate(); err != nil {
 		s.redirectErr(w, r, "/settings/directory", err.Error())
+		return
+	}
+	if s.holdForApproval(w, r, approval{"settings.ldap", "change the directory check", "/settings/directory", approvalState(old), settingChanges(old, c)}) {
 		return
 	}
 	if err := s.store.SetSetting(r.Context(), settingLDAP, c); err != nil {
@@ -977,6 +1038,8 @@ func (s *Server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
 		s.showDirectory(w, r, translate(lang, "Lookup failed:")+" "+err.Error(), false)
 	case a.Disabled:
 		s.showDirectory(w, r, translate(lang, "Found, but disabled: %s", a.DN), false)
+	case c.SyncGroups && len(a.Groups) == 0 && !s.ldapGroupsKnown(r.Context(), c, false):
+		s.showDirectory(w, r, translate(lang, "Found and active: %s, but the directory names no groups of this account. If it is in groups, the server does not say so (OpenLDAP needs the memberof overlay); until it names groups once, PassZit leaves everybody's groups as they are.", a.DN), false)
 	default:
 		s.showDirectory(w, r, translate(lang, "Found and active: %s (groups: %s)", a.DN, strings.Join(groupNames(a.Groups), ", ")), true)
 	}

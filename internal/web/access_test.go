@@ -295,7 +295,7 @@ func TestFourEyes(t *testing.T) {
 	}
 	// turning the rule off needs approval too; a rejection keeps it on
 	if code, _ := admin.form("/settings/policy", url.Values{"lock_minutes": {"15"}, "clipboard_seconds": {"30"}, "min_password_length": {"12"}, "trash_days": {"30"},
-		"max_file_mb": {"10"}, "storage_mb": {"500"}, "kdf_m": {"19"}, "kdf_t": {"2"}, "kdf_p": {"1"}}); code != http.StatusSeeOther {
+		"history_count": {"10"}, "max_file_mb": {"10"}, "storage_mb": {"500"}, "kdf_m": {"19"}, "kdf_t": {"2"}, "kdf_p": {"1"}}); code != http.StatusSeeOther {
 		t.Fatalf("policy change: %d", code)
 	}
 	list, _ = e.st.Approvals(ctx)

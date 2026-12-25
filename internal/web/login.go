@@ -401,7 +401,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	// The identity provider confirmed the person a moment ago (with its own
 	// second factor): with the master password that is enough.
-	if c := s.SSO(r.Context()); c.Protocol != "" && !c.RequireTOTP && ssoConfirmed(r, u) {
+	if c := s.SSO(r.Context()); c.Protocol != "" && !c.RequireTOTP && ssoConfirmed(r, u) && (u.TOTPEnabled || !wantsEnroll(r)) {
 		setConfirmedCookie(w, r, "", -1)
 		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent()}
 		if s.finishLogin(w, r, x, u, "single sign-on ("+c.label()+") and master password") {
@@ -572,7 +572,7 @@ type enrollResp struct {
 
 // apiEnrollStart begins the mandatory authenticator setup.
 func (s *Server) apiEnrollStart(w http.ResponseWriter, r *http.Request) {
-	_, u := s.mfaUser(r)
+	x, u := s.mfaUser(r)
 	if u == nil {
 		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
 		return
@@ -581,21 +581,38 @@ func (s *Server) apiEnrollStart(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "enrolled", "Two-factor sign-in is already set up.")
 		return
 	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
+	if !s.mayEnroll(w, r, u) {
+		return
+	}
+	secret, fresh, err := s.store.PendingTOTP(r.Context(), x.Hash, auth.NewTOTPSecret)
+	if errors.Is(err, store.ErrNotFound) {
+		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
+		return
+	}
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	if tf.Secret == "" {
-		tf.Secret = auth.NewTOTPSecret()
-		if err := s.store.SetPendingTOTP(r.Context(), u.ID, tf.Secret); err != nil {
-			s.serverError(w, r, err)
-			return
-		}
+	if fresh {
+		s.auditAs(r, u.Email, "2fa.setup", "user:"+u.Email, "master password accepted; setup of an authenticator app started")
 	}
-	uri := auth.TOTPURI(tf.Secret, u.Email)
+	uri := auth.TOTPURI(secret, u.Email)
 	qr, _ := auth.QRFor(uri)
-	writeJSON(w, http.StatusOK, enrollResp{Secret: tf.Secret, URI: uri, QR: qr})
+	writeJSON(w, http.StatusOK, enrollResp{Secret: secret, URI: uri, QR: qr})
+}
+
+// mayEnroll: an account linked to the identity provider sets up an
+// authenticator app only after the provider confirmed the person. With the
+// master password alone somebody else could add an app of their own and so
+// go around the provider for good. Administrators may (the provider can be
+// down), and the others hear of it (apiEnrollFinish).
+func (s *Server) mayEnroll(w http.ResponseWriter, r *http.Request, u *store.User) bool {
+	c := s.SSO(r.Context())
+	if c.Protocol == "" || !u.SSOLinked || u.IsAdmin() || ssoConfirmed(r, u) {
+		return true
+	}
+	apiError(w, http.StatusForbidden, "sso", s.msg(r, "Sign in with %s first.", c.label()))
+	return false
 }
 
 type enrollDone struct {
@@ -619,26 +636,31 @@ func (s *Server) apiEnrollFinish(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "enrolled", "Two-factor sign-in is already set up.")
 		return
 	}
-	if !s.guardOK(w, r, u.Email) {
+	if !s.guardOK(w, r, u.Email) || !s.mayEnroll(w, r, u) {
 		return
 	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
-	if err != nil {
+	// (a secret made here was never shown: no code fits it)
+	secret, _, err := s.store.PendingTOTP(r.Context(), x.Hash, auth.NewTOTPSecret)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.serverError(w, r, err)
 		return
 	}
-	step, ok := auth.TOTPVerify(tf.Secret, q.Code, s.now(), 0)
-	if tf.Secret == "" || !ok {
+	step, ok := auth.TOTPVerify(secret, q.Code, s.now(), 0)
+	if secret == "" || !ok {
 		s.guard.fail(r.Context(), clientIP(r), u.Email, "second factor setup")
 		apiError(w, http.StatusBadRequest, "wrong", s.msg(r, "The code is wrong. Check that the time of your phone is correct and try again."))
 		return
 	}
 	plain, hashed := auth.NewRecoveryCodes()
-	if err := s.store.EnableTOTP(r.Context(), u.ID, step, hashed); err != nil {
+	if err := s.store.EnableTOTP(r.Context(), u.ID, secret, step, hashed); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	s.auditAs(r, u.Email, "2fa.enable", "user:"+u.Email, "authenticator app set up")
+	if c := s.SSO(r.Context()); c.Protocol != "" && u.SSOLinked && !ssoConfirmed(r, u) {
+		s.notifyAdmins(r.Context(), mailText{Subject: "Authenticator app set up without single sign-on",
+			Lines: [][]any{{"The administrator %s set up an authenticator app with the master password only, without %s. If this was not the administrator, reset the two-factor sign-in of the account now.", u.Email, c.label()}}}, "/users")
+	}
 	if s.finishLogin(w, r, x, u, "new authenticator") {
 		writeJSON(w, http.StatusOK, enrollDone{Next: "done", Codes: plain})
 	}
@@ -773,6 +795,7 @@ type recoverStartResp struct {
 type recoveryTicket struct {
 	user  int64
 	until time.Time
+	state string // see store.CheckRecovery
 }
 
 var (
@@ -785,6 +808,7 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 2<<10, &q) {
 		return
 	}
+	q.Email = strings.TrimSpace(q.Email)
 	if !s.guardOK(w, r, q.Email) {
 		return
 	}
@@ -802,7 +826,7 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	u, err := s.store.CheckRecovery(r.Context(), q.Email, q.RecoveryAuth)
+	u, state, err := s.store.CheckRecovery(r.Context(), q.Email, q.RecoveryAuth)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			s.serverError(w, r, err)
@@ -834,7 +858,7 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 			delete(tickets, id)
 		}
 	}
-	tickets[t] = recoveryTicket{user: u.ID, until: s.now().Add(10 * time.Minute)}
+	tickets[t] = recoveryTicket{user: u.ID, state: state, until: s.now().Add(10 * time.Minute)}
 	ticketsMu.Unlock()
 	writeJSON(w, http.StatusOK, recoverStartResp{Ticket: t, RecoveryWrappedKey: k.RecoveryWrappedKey, KDF: s.policy(r.Context()).KDF})
 }
@@ -862,7 +886,11 @@ func (s *Server) apiRecoverFinish(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "expired", s.msg(r, "The recovery took too long. Start again."))
 		return
 	}
-	if err := s.store.SetMasterKeys(r.Context(), u.ID, q.Keys, "", ""); err != nil {
+	if err := s.store.RecoverMasterKeys(r.Context(), u.ID, q.Keys, t.state); err != nil {
+		if errors.Is(err, store.ErrStale) || errors.Is(err, store.ErrNotFound) {
+			apiError(w, http.StatusUnauthorized, "expired", s.msg(r, "The account was changed meanwhile. Start the recovery again."))
+			return
+		}
 		// nothing changed: the ticket works again until its time is over
 		ticketsMu.Lock()
 		tickets[q.Ticket] = t

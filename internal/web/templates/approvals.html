@@ -7,7 +7,7 @@
   <div class="table-wrap"><table>
     <thead><tr><th>{{.T "Action"}}</th><th>{{.T "Requested by"}}</th><th class="hide-sm">{{.T "Time"}}</th><th>{{.T "State"}}</th><th></th></tr></thead>
     <tbody>{{range .Data.List}}<tr>
-      <td><b>{{.Summary}}</b>{{with .Result}}<br><small class="muted">{{.}}</small>{{end}}</td>
+      <td><b>{{.Summary}}</b>{{if .Changes}}<ul class="changes small">{{range .Changes}}<li>{{$.T .Label}}: {{if .From}}<del>{{$.T .From}}</del> → {{end}}<b>{{if .To}}{{$.T .To}}{{else}}—{{end}}</b></li>{{end}}</ul>{{end}}{{with .Result}}<br><small class="muted">{{.}}</small>{{end}}</td>
       <td>{{.RequestedBy}}</td>
       <td class="hide-sm nowrap">{{$.Time .RequestedAt}}</td>
       <td>{{if eq .Status "pending"}}<span class="badge warn">{{$.T "waiting"}}</span>{{else if eq .Status "approved"}}<span class="badge ok">{{$.T "approved"}}</span> <small class="muted">{{.DecidedBy}}</small>{{else if eq .Status "rejected"}}<span class="badge">{{$.T "rejected"}}</span> <small class="muted">{{.DecidedBy}}</small>{{else if eq .Status "failed"}}<span class="badge bad">{{$.T "failed"}}</span>{{else}}<span class="badge">{{$.T "expired"}}</span>{{end}}</td>

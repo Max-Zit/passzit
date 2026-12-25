@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -71,7 +72,7 @@ func (s *Server) publicBase(r *http.Request) string {
 }
 
 func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
-	if r.FormValue("role") == store.RoleAdmin && s.holdForApproval(w, r, "user.invite-admin", "invite "+strings.TrimSpace(r.FormValue("email"))+" as administrator", "/users") {
+	if r.FormValue("role") == store.RoleAdmin && s.holdForApproval(w, r, approval{action: "user.invite-admin", summary: "invite " + strings.TrimSpace(r.FormValue("email")) + " as administrator", back: "/users"}) {
 		return
 	}
 	d := &usersData{Email: strings.TrimSpace(r.FormValue("email")), Role: r.FormValue("role")}
@@ -115,6 +116,10 @@ type userData struct {
 	U    *store.User
 	Self bool
 	Keys int // security keys of the user
+	// Sole: shared vaults that go with the account; Held: vaults without a
+	// manager whose key is held for the user; Invites: open invitations the
+	// user made, which end when the user is no administrator any more.
+	Sole, Held, Invites int
 }
 
 func (s *Server) loadUser(w http.ResponseWriter, r *http.Request) *store.User {
@@ -147,7 +152,17 @@ func (s *Server) showUser(w http.ResponseWriter, r *http.Request, status int, u 
 		s.serverError(w, r, err)
 		return
 	}
-	p := &Page{Title: u.Email, Nav: "users", Data: &userData{U: u, Self: u.ID == userFrom(r).ID, Keys: len(keys)}}
+	d := &userData{U: u, Self: u.ID == userFrom(r).ID, Keys: len(keys)}
+	for _, c := range []struct {
+		n   *int
+		get func(context.Context, int64) (int, error)
+	}{{&d.Sole, s.store.SoleVaults}, {&d.Held, s.store.HeldVaults}, {&d.Invites, s.store.OpenInvitesOf}} {
+		if *c.n, err = c.get(r.Context(), u.ID); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+	}
+	p := &Page{Title: u.Email, Nav: "users", Data: d}
 	if errMsg != "" {
 		p.Error = translate(s.lang(r, userFrom(r)), errMsg)
 	}
@@ -168,22 +183,28 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		r.Form.Del("disabled")
 	}
 	back := fmt.Sprintf("/users/%d", u.ID)
-	if role == store.RoleAdmin && u.Role != store.RoleAdmin && s.holdForApproval(w, r, "user.admin", "make "+u.Email+" an administrator", back) {
+	state := userState(u)
+	if s.staleApproval(w, r, state, back) {
+		return
+	}
+	changes := settingChanges(map[string]any{"role": u.Role, "disabled": u.Disabled, "name": u.DisplayName},
+		map[string]any{"role": role, "disabled": disabled, "name": strings.TrimSpace(r.FormValue("display_name"))})
+	if role == store.RoleAdmin && u.Role != store.RoleAdmin && s.holdForApproval(w, r, approval{"user.admin", "make " + u.Email + " an administrator", back, state, changes}) {
 		return
 	}
 	// Fewer administrators would switch the four-eyes rule off: taking the
 	// role away or disabling an administrator waits for a second one too.
 	if u.Role == store.RoleAdmin && !u.Disabled {
-		if role != store.RoleAdmin && s.holdForApproval(w, r, "user.demote", "take the administrator role from "+u.Email, back) {
+		if role != store.RoleAdmin && s.holdForApproval(w, r, approval{"user.demote", "take the administrator role from " + u.Email, back, state, changes}) {
 			return
 		}
-		if role == store.RoleAdmin && disabled && s.holdForApproval(w, r, "user.disable-admin", "disable the administrator "+u.Email, back) {
+		if role == store.RoleAdmin && disabled && s.holdForApproval(w, r, approval{"user.disable-admin", "disable the administrator " + u.Email, back, state, changes}) {
 			return
 		}
 	}
 	// Enabling a disabled administrator again gives back the full role:
 	// like making one, it waits for a second administrator.
-	if u.Disabled && !disabled && role == store.RoleAdmin && s.holdForApproval(w, r, "user.enable-admin", "enable the administrator "+u.Email+" again", back) {
+	if u.Disabled && !disabled && role == store.RoleAdmin && s.holdForApproval(w, r, approval{"user.enable-admin", "enable the administrator " + u.Email + " again", back, state, changes}) {
 		return
 	}
 	if err := s.store.UpdateUser(r.Context(), u.ID, r.FormValue("display_name"), role, disabled); err != nil {
@@ -199,7 +220,7 @@ func (s *Server) handleUserReset2FA(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
-	if s.holdForApproval(w, r, "user.reset-2fa", "reset the two-factor sign-in of "+u.Email, fmt.Sprintf("/users/%d", u.ID)) {
+	if s.holdForApproval(w, r, approval{"user.reset-2fa", "reset the two-factor sign-in of " + u.Email, fmt.Sprintf("/users/%d", u.ID), userState(u), nil}) {
 		return
 	}
 	if u.ID == userFrom(r).ID {
@@ -222,7 +243,7 @@ func (s *Server) handleUserResetSSO(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
-	if s.holdForApproval(w, r, "user.reset-sso", "reset the single sign-on link of "+u.Email, fmt.Sprintf("/users/%d", u.ID)) {
+	if s.holdForApproval(w, r, approval{"user.reset-sso", "reset the single sign-on link of " + u.Email, fmt.Sprintf("/users/%d", u.ID), userState(u), nil}) {
 		return
 	}
 	if u.ID == userFrom(r).ID {
@@ -244,7 +265,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
-	if s.holdForApproval(w, r, "user.delete", "delete the user "+u.Email, fmt.Sprintf("/users/%d", u.ID)) {
+	if s.holdForApproval(w, r, approval{"user.delete", "delete the user " + u.Email, fmt.Sprintf("/users/%d", u.ID), userState(u), nil}) {
 		return
 	}
 	if u.ID == userFrom(r).ID {

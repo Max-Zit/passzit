@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -92,9 +93,40 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		// A new member gets the vault keys of the group's vaults from the
 		// managers' browsers: with four-eyes on, a second administrator
 		// approves it (an administrator cannot give himself such access).
-		if names := s.newGroupMembers(r, g, members); names != "" &&
-			s.holdForApproval(w, r, "group.members", fmt.Sprintf("add %s to the group %q", names, g.Name), back) {
+		state := approvalState([]any{g.ID, g.Name, slices.Sorted(slices.Values(g.Members))})
+		if s.staleApproval(w, r, state, back) {
 			return
+		}
+		name := strings.TrimSpace(r.FormValue("name"))
+		names := s.newGroupMembers(r, g, members)
+		// While groups follow a company directory by name, another name
+		// lets other people in: it waits like adding them.
+		renamed := !strings.EqualFold(name, g.Name) && s.syncsGroups(r.Context())
+		if names != "" || renamed {
+			summary := fmt.Sprintf("add %s to the group %q", names, g.Name)
+			if names == "" {
+				summary = fmt.Sprintf("rename the group %q to %q", g.Name, name)
+			}
+			var changes []store.ApprovalChange
+			if name != g.Name {
+				changes = append(changes, store.ApprovalChange{Label: "Name", From: g.Name, To: clip(name, 80)})
+			}
+			emails := s.userEmails(r)
+			var out []int64
+			for _, m := range g.Members {
+				if !slices.Contains(members, m) {
+					out = append(out, m)
+				}
+			}
+			if names != "" {
+				changes = append(changes, store.ApprovalChange{Label: "Added", To: names})
+			}
+			if len(out) > 0 {
+				changes = append(changes, store.ApprovalChange{Label: "Removed", To: userList(emails, out)})
+			}
+			if s.holdForApproval(w, r, approval{"group.members", summary, back, state, changes}) {
+				return
+			}
 		}
 	}
 	gid, err := s.store.SaveGroup(r.Context(), id, r.FormValue("name"), strings.TrimSpace(r.FormValue("description")))
@@ -217,8 +249,8 @@ func (s *Server) orphanMsg(r *http.Request, err error) string {
 // manager is back in the group).
 func (s *Server) orphanedBySync(r *http.Request, email string, n int) {
 	s.log.Warn("group sync left shared vaults without a manager", "user", email, "vaults", n)
-	s.auditAs(r, email, "vault.orphaned", "user:"+email, "the company directory removed %s from a group: %d shared vault(s) have no manager now", email, n)
+	s.auditAs(r, email, "vault.orphaned", "user:"+email, "the company directory removed %s from a group: %d shared vault(s) have no manager now (the key is held for %s)", email, n, email)
 	s.notifyAdmins(r.Context(), mailText{Subject: "Shared vaults without a manager",
 		Lines: [][]any{{"The company directory removed %s from a group. %d shared vault(s) have no manager now: their members still use them, but nobody can share them or give them a new key.", email, n},
-			{"To fix it, put a manager of those vaults back into the group in the company directory."}}}, "/groups")
+			{"PassZit holds the vault key for %s. When this person is in a group with access to those vaults again (in the company directory, or added by hand under Groups), they manage the vaults again and can make another member a manager. Do not delete the account before: without it, nobody can manage the vaults any more.", email}}}, "/groups")
 }

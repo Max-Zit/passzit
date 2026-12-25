@@ -407,7 +407,7 @@ type approvedKey struct{}
 // needsApproval tells whether an action must wait for a second
 // administrator (the policy is on and there is another active one).
 func (s *Server) needsApproval(r *http.Request) bool {
-	if r.Context().Value(approvedKey{}) != nil || !s.policy(r.Context()).FourEyes {
+	if _, ok := r.Context().Value(approvedKey{}).(approved); ok || !s.policy(r.Context()).FourEyes {
 		return false
 	}
 	users, err := s.store.Users(r.Context())
@@ -425,7 +425,11 @@ func (s *Server) needsApproval(r *http.Request) bool {
 
 // holdForApproval stores the request when it needs a second
 // administrator; true means it was held (the handler stops).
-func (s *Server) holdForApproval(w http.ResponseWriter, r *http.Request, action, summary, back string) bool {
+func (s *Server) holdForApproval(w http.ResponseWriter, r *http.Request, h approval) bool {
+	action, summary, back := h.action, h.summary, h.back
+	if s.staleApproval(w, r, h.state, back) {
+		return true
+	}
 	if !s.needsApproval(r) {
 		return false
 	}
@@ -437,7 +441,7 @@ func (s *Server) holdForApproval(w http.ResponseWriter, r *http.Request, action,
 	// kept sealed with the server key until it runs.
 	raw, _ := json.Marshal(r.PostForm)
 	form := map[string][]string{"sealed": {s.store.SealSecret("approval.form", string(raw))}}
-	id, err := s.store.CreateApproval(r.Context(), store.Approval{Action: action, Summary: summary, Path: r.URL.Path, Form: form, RequestedBy: userFrom(r).Email})
+	id, err := s.store.CreateApproval(r.Context(), store.Approval{Action: action, Summary: summary, Path: r.URL.Path, Form: form, RequestedBy: userFrom(r).Email, Changes: h.changes, State: h.state})
 	if err != nil {
 		s.serverError(w, r, err)
 		return true
@@ -491,7 +495,10 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, back, "This request is no longer waiting.")
 		return
 	}
-	ok, result, page := s.replayApproved(r, a)
+	ok, result, page := false, "the administrator who asked for it is not an active administrator any more", []byte(nil)
+	if s.requesterActive(r.Context(), a.RequestedBy) {
+		ok, result, page = s.replayApproved(r, a)
+	}
 	_ = s.store.FinishApproval(r.Context(), id, ok, result)
 	s.audit(r, "approval.approve", fmt.Sprintf("approval:%d", id), "approved: %s (requested by %s) — %s", a.Summary, a.RequestedBy, result)
 	if !ok {
@@ -521,7 +528,7 @@ func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, re
 		return false, "the stored request cannot be read", nil
 	}
 	body := form.Encode()
-	ctx := context.WithValue(r.Context(), approvedKey{}, a.ID)
+	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, state: a.State})
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, a.Path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// links in the answer and in mails name the address of this console
