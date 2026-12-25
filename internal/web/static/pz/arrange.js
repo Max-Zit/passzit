@@ -363,7 +363,7 @@ export function moveDialog(what, toVault, toFolder) {
     list.length > 1 ? el("ul", { class: "vmove-list" }, ...list.slice(0, SHOW).map((it) => el("li", null, C.avatar(it, ""), el("span", { text: C.itemName(it) }))),
       list.length > SHOW ? el("li", { class: "muted", text: t("and %d more", list.length - SHOW) }) : null) : null,
     el("p", { class: "vmove-from" }, el("span", { class: "muted", text: t("From") }), " ", el("b", { text: from.slice(0, 3).join(", ") + (from.length > 3 ? " …" : "") })),
-    el("div", { class: "grid2" }, el("label", null, t("To the vault"), vaultSel), el("label", null, t("Folder"), folderSel)),
+    el("label", null, t("To the vault"), vaultSel), el("label", null, t("Folder"), folderSel),
     info, el("div", { class: "row end" }, cancel, go));
   const d = el("dialog", { class: "dlg" }, f);
   let running = false, todo = null, total = 0, done = 0;
