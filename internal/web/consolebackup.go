@@ -28,10 +28,11 @@ import (
 
 const (
 	settingBackup = "backup"
-	backupPrefix  = "passzit-backup-"
-	sealBackupKey = "settings.backup.passphrase"
-	sealSFTPPass  = "settings.backup.sftp.password"
-	sealSFTPKey   = "settings.backup.sftp.key"
+	// settingBackupWatch is the state of warnOldBackup.
+	settingBackupWatch = "backup_watch"
+	sealBackupKey      = "settings.backup.passphrase"
+	sealSFTPPass       = "settings.backup.sftp.password"
+	sealSFTPKey        = "settings.backup.sftp.key"
 )
 
 // BackupSettings control the console backups. The passphrase and the SFTP
@@ -59,15 +60,35 @@ type BackupSettings struct {
 	LastCopy  string    `json:"last_copy,omitempty"` // SFTP result of the last backup
 	// LastOKAt is the start of the last backup that worked (copy included).
 	LastOKAt time.Time `json:"last_ok_at,omitzero"`
+	// LastLocalAt is the start of the last backup written on this server,
+	// whatever became of its copy.
+	LastLocalAt time.Time `json:"last_local_at,omitzero"`
 }
 
-func (s *Server) backupSettings(ctx context.Context) BackupSettings {
+// lastGood is the time of the last backup that is good enough: with the
+// SFTP copy on, one that was also copied.
+func (b BackupSettings) lastGood() time.Time {
+	t := b.LastOKAt
+	if t.IsZero() && b.LastOK { // backups made before 0.9.12
+		t = b.LastRun
+	}
+	if !b.SFTP.Enabled && b.LastLocalAt.After(t) {
+		t = b.LastLocalAt
+	}
+	return t
+}
+
+// backupSettings reads the settings. After an error they must not be saved:
+// the defaults would replace the passphrase and the SFTP folder.
+func (s *Server) backupSettings(ctx context.Context) (BackupSettings, error) {
 	b := BackupSettings{Hour: 2, Keep: 7}
-	_ = s.store.GetSetting(ctx, settingBackup, &b)
+	if err := s.store.GetSetting(ctx, settingBackup, &b); err != nil {
+		return BackupSettings{}, fmt.Errorf("the backup settings cannot be read: %w", err)
+	}
 	if b.Keep < 1 {
 		b.Keep = 7
 	}
-	return b
+	return b, nil
 }
 
 // backupRunner allows one backup at a time.
@@ -78,20 +99,93 @@ type backupRunner struct {
 
 func (s *Server) backupDir() string { return filepath.Join(s.DataDir, "backups") }
 
-// RunBackups starts the scheduled backup once a day at the set hour.
+// RunBackups starts the scheduled backup once a day at the set hour and
+// warns when there has been no good backup for days.
 func (s *Server) RunBackups(ctx context.Context) {
 	if s.DataDir == "" {
 		return
 	}
-	b := s.backupSettings(ctx)
+	b, err := s.backupSettings(ctx)
+	if err != nil {
+		s.log.Error("console backup", "err", err)
+		return
+	}
 	now := s.now().Local()
-	if !b.Enabled || now.Hour() != b.Hour {
+	last := b.LastRun.Local()
+	if b.Enabled && now.Hour() == b.Hour && (last.Year() != now.Year() || last.YearDay() != now.YearDay()) {
+		s.startBackup("system")
+	}
+	s.warnOldBackup(ctx, b)
+}
+
+const (
+	backupMaxAge  = 48 * time.Hour
+	backupMaxTime = 6 * time.Hour // the longest a backup may run
+)
+
+// backupWatch is what warnOldBackup remembers.
+type backupWatch struct {
+	Since    time.Time `json:"since,omitzero"`    // daily backups are on since
+	Notified time.Time `json:"notified,omitzero"` // the last notice
+}
+
+// warnOldBackup tells the administrators, at most once a day, that daily
+// backups are on but the last good one is older than two days. A failed
+// backup sends its own mail; this one also covers backups that do not run at
+// all.
+func (s *Server) warnOldBackup(ctx context.Context, b BackupSettings) {
+	var was backupWatch
+	if err := s.store.GetSetting(ctx, settingBackupWatch, &was); err != nil {
+		s.log.Error("console backup", "err", err)
 		return
 	}
-	if last := b.LastRun.Local(); last.Year() == now.Year() && last.YearDay() == now.YearDay() {
+	now, w := s.now(), was
+	switch {
+	case !b.Enabled:
+		w = backupWatch{}
+	case w.Since.IsZero():
+		w.Since = now // just switched on: the first backup gets its two days
+	}
+	good := b.lastGood()
+	from, limit := good, backupMaxAge
+	if w.Since.After(from) {
+		from = w.Since
+	}
+	if s.backupRunning() {
+		limit += backupMaxTime // it may still become the good one
+	}
+	since := now.Sub(w.Notified)
+	warn := b.Enabled && now.Sub(from) > limit && (since < 0 || since >= 24*time.Hour)
+	if warn {
+		w.Notified = now
+	}
+	if w != was {
+		// Not remembered means not sent: otherwise it would go out every 5 minutes.
+		if err := s.store.SetSetting(ctx, settingBackupWatch, w); err != nil {
+			s.log.Error("console backup", "err", err)
+			return
+		}
+	}
+	if !warn {
 		return
 	}
-	s.startBackup("system")
+	line, detail := []any{"Daily backups of the PassZit console are on, but none has worked yet."}, "no console backup has worked yet"
+	if !good.IsZero() {
+		at := good.Local().Format("2006-01-02 15:04")
+		line, detail = []any{"The last good backup of the PassZit console is from %s.", at}, "the last good console backup is from "+at
+	}
+	lines := [][]any{line}
+	if b.SFTP.Enabled && b.LastLocalAt.After(good) {
+		at := b.LastLocalAt.Local().Format("2006-01-02 15:04")
+		lines = append(lines, []any{"Backups are still written on the server (the last one on %s), but their copy to the SFTP folder fails.", at})
+		detail += "; the last one without its SFTP copy is from " + at
+	}
+	lines = append(lines, []any{"Check the backup under Settings → Console backup. This notice comes once a day until a backup works."})
+	s.log.Warn("console backup is old", "detail", detail)
+	s.notifyAdmins(ctx, mailText{Subject: "There is no recent console backup", Lines: lines}, "/settings/backup")
+	if err := s.store.Audit(ctx, "system", "", "backup.old", "settings", detail); err != nil {
+		s.log.Error("audit log write failed", "action", "backup.old", "err", err)
+	}
 }
 
 // startBackup runs a backup in the background; false when one runs.
@@ -109,7 +203,7 @@ func (s *Server) startBackup(by string) bool {
 			s.backups.running = false
 			s.backups.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+		ctx, cancel := context.WithTimeout(context.Background(), backupMaxTime)
 		defer cancel()
 		s.runBackup(ctx, by)
 	}()
@@ -125,14 +219,17 @@ func (s *Server) backupRunning() bool {
 // runBackup writes one backup, prunes the old ones, copies it to SFTP and
 // records the outcome (audit log; an alert email when it fails).
 func (s *Server) runBackup(ctx context.Context, by string) {
-	b := s.backupSettings(ctx)
 	start := s.now()
-	name, size, err := s.writeBackup(ctx, b, start)
+	b, err := s.backupSettings(ctx)
+	var name string
+	var size int64
+	if err == nil {
+		name, size, err = s.writeBackup(ctx, b, start)
+	}
 	b.LastRun, b.LastOK, b.LastError, b.LastCopy = start, err == nil, "", ""
 	if err != nil {
 		b.LastError = clip(err.Error(), 500)
 	} else {
-		b.LastFile, b.LastSize = name, size
 		s.pruneBackups(b.Keep)
 		if b.SFTP.Enabled {
 			if cerr := s.copyBackup(ctx, b, name); cerr != nil {
@@ -142,12 +239,23 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 			}
 		}
 	}
-	fresh := s.backupSettings(ctx) // keep settings saved meanwhile
-	fresh.LastRun, fresh.LastOK, fresh.LastError, fresh.LastFile, fresh.LastSize, fresh.LastCopy = b.LastRun, b.LastOK, b.LastError, b.LastFile, b.LastSize, b.LastCopy
-	if b.LastOK {
-		fresh.LastOKAt = start
+	// The outcome is recorded also when the backup ran out of time.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	fresh, serr := s.backupSettings(ctx) // keep settings saved meanwhile
+	if serr == nil {
+		fresh.LastRun, fresh.LastOK, fresh.LastError, fresh.LastCopy = b.LastRun, b.LastOK, b.LastError, b.LastCopy
+		if err == nil {
+			fresh.LastFile, fresh.LastSize, fresh.LastLocalAt = name, size, start
+		}
+		if b.LastOK {
+			fresh.LastOKAt = start
+		}
+		serr = s.store.SetSetting(ctx, settingBackup, fresh)
 	}
-	_ = s.store.SetSetting(ctx, settingBackup, fresh)
+	if serr != nil {
+		s.log.Error("the result of the console backup is not saved", "err", serr)
+	}
 	switch {
 	case err != nil:
 		s.log.Error("console backup failed", "err", err)
@@ -174,7 +282,7 @@ func (s *Server) writeBackup(ctx context.Context, b BackupSettings, at time.Time
 	if err != nil {
 		return "", 0, errors.New("the backup passphrase cannot be read; set it again")
 	}
-	name := backupPrefix + at.Local().Format("20060102-150405") + backup.Ext
+	name := backup.FileName(at.Local())
 	tmp := filepath.Join(dir, name+".part")
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- our own folder and name
 	if err != nil {
@@ -206,7 +314,8 @@ type backupFile struct {
 	Encrypted bool
 }
 
-// localBackups lists the backups, newest first.
+// localBackups lists the backups, newest first (also copies brought back
+// from the SFTP folder, whose names hold the server id).
 func (s *Server) localBackups() []backupFile {
 	ents, err := os.ReadDir(s.backupDir())
 	if err != nil {
@@ -215,7 +324,7 @@ func (s *Server) localBackups() []backupFile {
 	var out []backupFile
 	for _, e := range ents {
 		n := e.Name()
-		if !e.Type().IsRegular() || !strings.HasPrefix(n, backupPrefix) || !strings.HasSuffix(n, backup.Ext) {
+		if !e.Type().IsRegular() || !strings.HasPrefix(n, backup.NamePrefix) || !strings.HasSuffix(n, backup.Ext) {
 			continue
 		}
 		info, err := e.Info()
@@ -231,7 +340,7 @@ func (s *Server) localBackups() []backupFile {
 		}
 		out = append(out, bf)
 	}
-	slices.SortFunc(out, func(a, b backupFile) int { return strings.Compare(b.Name, a.Name) })
+	slices.SortFunc(out, func(a, b backupFile) int { return backup.CompareNames(b.Name, a.Name) })
 	return out
 }
 
@@ -279,7 +388,11 @@ func (s *Server) copyBackup(ctx context.Context, b BackupSettings, name string) 
 		return err
 	}
 	defer f.Close()
-	return backup.UploadSFTP(ctx, c, name, backupPrefix, b.Keep, f)
+	id, err := s.store.InstanceID(ctx)
+	if err != nil {
+		return err
+	}
+	return backup.UploadSFTP(ctx, c, name, id, b.Keep, f)
 }
 
 // ---- pages
@@ -295,7 +408,11 @@ type backupData struct {
 }
 
 func (s *Server) handleBackupSettings(w http.ResponseWriter, r *http.Request) {
-	b := s.backupSettings(r.Context())
+	b, err := s.backupSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	hours := make([]int, 24)
 	for i := range hours {
 		hours[i] = i
@@ -308,7 +425,11 @@ func (s *Server) handleBackupSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 	const back = "/settings/backup"
-	b := s.backupSettings(r.Context())
+	b, err := s.backupSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	b.Enabled = r.FormValue("enabled") == "1"
 	b.Hour, _ = strconv.Atoi(r.FormValue("hour"))
 	b.Keep, _ = strconv.Atoi(r.FormValue("keep"))
@@ -388,7 +509,11 @@ func (s *Server) handleBackupRun(w http.ResponseWriter, r *http.Request) {
 // trusts the server's host key (the administrator sees its fingerprint).
 func (s *Server) handleBackupTest(w http.ResponseWriter, r *http.Request) {
 	const back = "/settings/backup"
-	b := s.backupSettings(r.Context())
+	b, err := s.backupSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	c, err := s.sftpOf(b)
 	if err != nil {
 		s.redirectErr(w, r, back, err.Error())
@@ -415,6 +540,16 @@ func (s *Server) handleBackupTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.SFTP.HostKey != fp {
+		// The test took a while: save only the key, into the settings as they are now.
+		host := b.SFTP.Host
+		if b, err = s.backupSettings(r.Context()); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if b.SFTP.Host != host {
+			s.redirectErr(w, r, back, "The SFTP server was changed during the test; test it again.")
+			return
+		}
 		b.SFTP.HostKey = fp
 		if err := s.store.SetSetting(r.Context(), settingBackup, b); err != nil {
 			s.serverError(w, r, err)

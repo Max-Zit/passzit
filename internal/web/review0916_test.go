@@ -435,7 +435,7 @@ func TestSavedSecretsStayWithTheirServer(t *testing.T) {
 	sftp := url.Values{"hour": {"3"}, "keep": {"5"}, "passphrase": {"backup-passphrase"}, "passphrase2": {"backup-passphrase"}, "sftp_enabled": {"1"}, "sftp_host": {"nas"}, "sftp_port": {"22"}, "sftp_user": {"b"}, "sftp_password": {"sftp-secret"}}
 	admin.form("/settings/backup", sftp)
 	state := func() string {
-		m, l, o, b := e.srv.emailSettings(ctx), e.srv.LDAP(ctx), e.srv.SSO(ctx), e.srv.backupSettings(ctx)
+		m, l, o, b := e.srv.emailSettings(ctx), e.srv.LDAP(ctx), e.srv.SSO(ctx), backupSet(e)
 		if m.Password == "" || l.BindPassword == "" || o.ClientSecret == "" || b.SFTP.Password == "" {
 			t.Fatal("a secret is not saved")
 		}

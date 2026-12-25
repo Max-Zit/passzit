@@ -360,7 +360,12 @@ func (s *Server) v1Summary(w http.ResponseWriter, r *http.Request) {
 	up.CheckedAt = timePtr(s.upd.checked)
 	s.upd.mu.Unlock()
 
-	b := s.backupSettings(ctx)
+	b, err := s.backupSettings(ctx)
+	if err != nil {
+		s.log.Error("admin API summary", "err", err)
+		writeV1Error(w, http.StatusInternalServerError, "internal", "Internal error.", "")
+		return
+	}
 	bk := v1Backup{Enabled: b.Enabled, LastRunAt: timePtr(b.LastRun), LastOKAt: timePtr(b.LastOKAt)}
 	switch {
 	case s.backupRunning():

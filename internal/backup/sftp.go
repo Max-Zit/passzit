@@ -8,10 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -41,6 +42,7 @@ func (e *ErrHostKey) Error() string {
 // sftpClient speaks the SFTP protocol version 3 over one SSH channel, one
 // request after another (writes are pipelined).
 type sftpClient struct {
+	line *sftpLine
 	conn *ssh.Client
 	sess *ssh.Session
 	in   io.WriteCloser
@@ -72,6 +74,68 @@ const (
 	sftpWindow  = 16 // writes in flight
 	maxResponse = 1 << 20
 )
+
+// Time limits: a server that accepts the connection and then says nothing
+// must not hold a backup (and every later one) for ever. Variables for the
+// tests.
+var (
+	sftpHello  = 45 * time.Second // from the connection to the SFTP hello
+	sftpStall  = 2 * time.Minute  // silence in the middle of the work
+	sftpUpload = 5 * time.Hour    // a whole copy, also one that crawls
+)
+
+// sftpLine is the TCP connection with its limits: first one deadline for
+// the whole sign-in, then (working) one for every read and write. During
+// the work the server answers every request, so silence means it hangs.
+type sftpLine struct {
+	net.Conn
+	idle    atomic.Int64 // time.Duration; 0 during the sign-in
+	stalled atomic.Bool
+}
+
+func (l *sftpLine) working() {
+	l.idle.Store(int64(sftpStall))
+	_ = l.SetDeadline(time.Now().Add(sftpStall)) // also for the read that waits already
+}
+
+func (l *sftpLine) check(err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		l.stalled.Store(true)
+	}
+	return err
+}
+
+func (l *sftpLine) Read(p []byte) (int, error) {
+	if d := time.Duration(l.idle.Load()); d > 0 {
+		_ = l.SetReadDeadline(time.Now().Add(d))
+	}
+	n, err := l.Conn.Read(p)
+	return n, l.check(err)
+}
+
+func (l *sftpLine) Write(p []byte) (int, error) {
+	if d := time.Duration(l.idle.Load()); d > 0 {
+		_ = l.SetWriteDeadline(time.Now().Add(d))
+	}
+	n, err := l.Conn.Write(p)
+	return n, l.check(err)
+}
+
+// why names the reason of an error: when the connection was ended by a time
+// limit, the SSH library only says EOF.
+func (l *sftpLine) why(ctx context.Context, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return errors.New("the SFTP server took too long")
+	case ctx.Err() != nil:
+		return fmt.Errorf("the SFTP connection was ended: %w", ctx.Err())
+	case l.stalled.Load():
+		return errors.New("the SFTP server stopped answering")
+	}
+	return err
+}
 
 // dialSFTP connects and starts the sftp subsystem. seen receives the host
 // key fingerprint the server showed (also when it is rejected).
@@ -110,48 +174,47 @@ func dialSFTP(ctx context.Context, c SFTP, seen *string) (*sftpClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc, chans, reqs, err := ssh.NewClientConn(nc, addr, cfg)
-	if err != nil {
+	line := &sftpLine{Conn: nc}
+	_ = nc.SetDeadline(time.Now().Add(sftpHello))             // the Timeout of ssh.ClientConfig covers only ssh.Dial
+	stop := context.AfterFunc(ctx, func() { _ = nc.Close() }) // a cancelled backup ends the connection, also during the sign-in
+	fail := func(err error) (*sftpClient, error) {
+		stop()
 		_ = nc.Close()
+		return nil, line.why(ctx, err)
+	}
+	sc, chans, reqs, err := ssh.NewClientConn(line, addr, cfg)
+	if err != nil {
 		var hk *ErrHostKey
 		if errors.As(err, &hk) {
-			return nil, hk
+			err = hk
 		}
-		return nil, err
+		return fail(err)
 	}
 	conn := ssh.NewClient(sc, chans, reqs)
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() }) // a cancelled backup ends the connection
 	sess, err := conn.NewSession()
 	if err != nil {
-		_ = conn.Close()
-		return nil, err
+		return fail(err)
 	}
 	in, err := sess.StdinPipe()
 	if err != nil {
-		_ = conn.Close()
-		return nil, err
+		return fail(err)
 	}
 	out, err := sess.StdoutPipe()
 	if err != nil {
-		_ = conn.Close()
-		return nil, err
+		return fail(err)
 	}
 	if err := sess.RequestSubsystem("sftp"); err != nil {
-		_ = conn.Close()
-		return nil, errors.New("the server does not offer SFTP")
+		return fail(errors.New("the server does not offer SFTP"))
 	}
-	cl := &sftpClient{conn: conn, sess: sess, in: in, out: out, stop: stop}
-	var p []byte
-	p = binary.BigEndian.AppendUint32(p, 3)
-	if err := cl.send(fxpInit, p); err != nil {
-		cl.Close()
-		return nil, err
+	cl := &sftpClient{line: line, conn: conn, sess: sess, in: in, out: out, stop: stop}
+	if err := cl.send(fxpInit, binary.BigEndian.AppendUint32(nil, 3)); err != nil {
+		return fail(err)
 	}
 	typ, _, err := cl.recv()
 	if err != nil || typ != fxpVersion {
-		cl.Close()
-		return nil, errors.New("the SFTP server did not answer")
+		return fail(errors.New("the SFTP server did not answer"))
 	}
+	line.working()
 	return cl, nil
 }
 
@@ -457,37 +520,36 @@ func TestSFTP(ctx context.Context, c SFTP) (string, error) {
 	defer cl.Close()
 	name := ".passzit-test-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	if err := cl.upload(c.Dir, name, strings.NewReader("PassZit backup test\n")); err != nil {
-		return fp, err
+		return fp, cl.line.why(ctx, err)
 	}
-	return fp, cl.remove(path.Join(c.Dir, name))
+	return fp, cl.line.why(ctx, cl.remove(path.Join(c.Dir, name)))
 }
 
-// UploadSFTP copies r to the folder as name and removes the oldest backups
-// there (names that start with prefix) beyond keep.
-func UploadSFTP(ctx context.Context, c SFTP, name, prefix string, keep int, r io.Reader) error {
+// UploadSFTP copies r, the local backup name, to the folder and removes the
+// oldest backups there beyond keep. The name there also holds id, the short
+// id of this server (see RemoteName): several servers may use one folder,
+// and each removes only its own backups.
+func UploadSFTP(ctx context.Context, c SFTP, name, id string, keep int, r io.Reader) error {
+	remote, err := RemoteName(name, id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, sftpUpload)
+	defer cancel()
 	cl, err := dialSFTP(ctx, c, nil)
 	if err != nil {
 		return err
 	}
 	defer cl.Close()
-	if err := cl.upload(c.Dir, name, r); err != nil {
-		return err
+	if err := cl.upload(c.Dir, remote, r); err != nil {
+		return cl.line.why(ctx, err)
 	}
 	names, err := cl.list(c.Dir)
 	if err != nil {
 		return nil // the copy is there; pruning can wait for the next one
 	}
-	var ours []string
-	for _, n := range names {
-		if strings.HasPrefix(n, prefix) && !strings.HasSuffix(n, ".part") {
-			ours = append(ours, n)
-		}
-	}
-	// The names hold the time (prefix-YYYYMMDD-HHMMSS), so they sort by age.
-	slices.Sort(ours)
-	for len(ours) > keep && keep > 0 {
-		_ = cl.remove(path.Join(c.Dir, ours[0]))
-		ours = ours[1:]
+	for _, n := range pruneRemote(names, remote, keep) {
+		_ = cl.remove(path.Join(c.Dir, n))
 	}
 	return nil
 }

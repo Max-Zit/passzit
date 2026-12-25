@@ -1014,18 +1014,18 @@ func TestConsoleBackupRestore(t *testing.T) {
 	// no passphrase: no backup
 	ctx := context.Background()
 	e.srv.runBackup(ctx, "test")
-	if b := e.srv.backupSettings(ctx); b.LastOK || !strings.Contains(b.LastError, "passphrase") {
+	if b := backupSet(e); b.LastOK || !strings.Contains(b.LastError, "passphrase") {
 		t.Fatalf("backup without passphrase: %+v", b)
 	}
 	if code, _ := admin.form("/settings/backup", url.Values{"hour": {"2"}, "keep": {"3"}, "passphrase": {"short"}, "passphrase2": {"short"}}); code != http.StatusSeeOther {
 		t.Fatalf("short passphrase: %d", code)
 	}
-	if b := e.srv.backupSettings(ctx); b.Passphrase != "" {
+	if b := backupSet(e); b.Passphrase != "" {
 		t.Fatal("short passphrase saved")
 	}
 	pass := "backup passphrase 42"
 	admin.form("/settings/backup", url.Values{"enabled": {"1"}, "hour": {"2"}, "keep": {"3"}, "passphrase": {pass}, "passphrase2": {pass}})
-	b := e.srv.backupSettings(ctx)
+	b := backupSet(e)
 	if b.Passphrase == "" || strings.Contains(b.Passphrase, pass) {
 		t.Fatalf("passphrase not sealed: %q", b.Passphrase)
 	}
@@ -1038,7 +1038,7 @@ func TestConsoleBackupRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.srv.runBackup(ctx, "test")
-	b = e.srv.backupSettings(ctx)
+	b = backupSet(e)
 	if !b.LastOK || b.LastFile == "" || b.LastOKAt.IsZero() {
 		t.Fatalf("backup: %+v", b)
 	}

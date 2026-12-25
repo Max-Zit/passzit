@@ -52,7 +52,7 @@
 <h2 id="email">E-mail</h2>
 <p>Under <i>Settings → E-mail</i> enter an SMTP server (STARTTLS on port 587 or TLS on 465; the password is stored encrypted and is sent only over an encrypted connection), the sender address and the administrators' addresses. <i>Send a test message to me</i> checks it.</p>
 <ul>
-  <li><b>Administrators</b> get notices about the server: a Let's Encrypt certificate that was not renewed, an uploaded certificate that expires within 21 days (once a day), a failed console backup or backup copy, and a change that waits for a second administrator (four-eyes principle).</li>
+  <li><b>Administrators</b> get notices about the server: a Let's Encrypt certificate that was not renewed, an uploaded certificate that expires within 21 days (once a day), a failed console backup or backup copy, no good console backup for more than two days (once a day), and a change that waits for a second administrator (four-eyes principle).</li>
   <li><b>Users</b> get mail about what concerns them, in their own language: an invitation (when you tick <i>Also send the invitation by e-mail</i>), and emergency access that was requested, approved or rejected.</li>
 </ul>
 <p>Messages say only what happened and link to the console; they never contain passwords or other secrets. A message that cannot be sent is noted in the audit log.</p>
