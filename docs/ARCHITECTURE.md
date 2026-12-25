@@ -128,6 +128,22 @@ encrypted with a backup password (the vault data is ciphertext anyway).
   query about people can take one for a person. The service token works only
   while the read token of its connection does. A manager's browser seals the
   vault key to the service's key; a key rotation must cover it like a member.
+- **Lock order:** accounts → connections → groups (by id) → vaults (by id) →
+  items, memberships, users; `retryTx` repeats a change PostgreSQL ended because
+  of another one. `internal/store/model_test.go` runs random changes in parallel
+  and checks what must always hold (longer with `PASSZIT_MODEL_SECONDS`).
+- **Held keys:** when the company directory takes the last manager out of the
+  group that made them one, the sealed key moves to `held_members`. It gives no
+  access; the membership returns when the person is in a group of the vault
+  again. A new vault key drops it.
+- **Forward-only keys:** the web vault and the extension remember the newest key
+  (version and hash) of each shared vault and refuse an earlier one until the
+  user accepts it; the kind of a vault never changes; the extension also pins
+  the account's public key. Decrypted items pass `pz/item.js` (`tidyItem`): other
+  members write them, so their shape is not trusted, nor is an id in them.
+- **Ownership test:** `internal/web/ownership_test.go` calls every route that
+  names an object as somebody it does not belong to; a new route without a row
+  there fails the test.
 - **Certificates:** extensions need a certificate the browser trusts. Built-in
   ACME (Let's Encrypt, HTTP-01, or DNS-01 through Cloudflare for servers that
   are not reachable from the internet; the Cloudflare token is sealed with the
@@ -206,7 +222,7 @@ key, wrapped private key, recovery-wrapped account key, TOTP), `sessions`
 (secret links), `emergency_contacts`, `item_access`, `approvals` (four-eyes),
 `access_requests`, `audit_log`, `settings`, `invites`, `login_blocks`,
 `admin_tokens`, `connections`, `connect_codes`, `service_users`,
-`service_members` (service user, vault, wrapped key).
+`service_members` (service user, vault, wrapped key), `held_members`.
 Every change bumps a revision so clients sync only what changed.
 
 ## 7. What is reused from the other products
