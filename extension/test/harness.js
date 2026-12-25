@@ -235,6 +235,16 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys: bad }]);
   await sleep(800);
   step("wrong keys are refused", !(await bg("status")).unlocked);
+  // the keys of another account the server made up: the key pair this
+  // extension knows does not change
+  const memKey = server + "|" + email;
+  const mem = async (change) => { const { accounts } = await api.storage.local.get({ accounts: {} }); change(accounts[memKey] || (accounts[memKey] = {})); await api.storage.local.set({ accounts }); };
+  let ownKey = "";
+  await mem((a) => { ownKey = a.own; a.own = "another key"; });
+  await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys }]);
+  await sleep(700);
+  step("a key pair other than the known one is refused", !!ownKey && !(await bg("status")).unlocked, ownKey);
+  await mem((a) => { a.own = ownKey; });
   await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys }]);
   let open = false;
   for (let i = 0; i < 30 && !open; i++) { await sleep(100); open = (await bg("status")).unlocked; }
@@ -435,6 +445,16 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   await bg("sync");
   step("a vault the server only calls personal takes no new login", evilSave !== "saved" && (await bg("search", { q: "dave@example.com" })).items.length === 0, evilSave);
   step("the own vault is back after a full sync", (await bg("search", { q: "" })).items.length === 4 + extra);
+  // an earlier key of a shared vault comes back: it stays closed until the
+  // user accepts it
+  const all0 = (await bg("search", { q: "" })).items.length;
+  let was = null;
+  await mem((a) => { const id = Object.keys(a.vaults || {})[0]; was = id; if (id) a.vaults[id] = { v: 99, h: "x" }; });
+  await bg("sync");
+  const older = (await bg("page")).older || [];
+  step("an earlier vault key: the vault stays closed", was && older.length === 1 && older[0].id === was && older[0].name === "Team" && (await bg("search", { q: "" })).items.length < all0, JSON.stringify(older));
+  await bg("acceptOlder", { id: was });
+  step("an earlier vault key: open after the user accepted it", (await bg("search", { q: "" })).items.length === all0 && !((await bg("page")).older || []).length);
   // cards and addresses: the identity fills the address fields, the card
   // the payment fields; nothing else is touched
   const co = await openTab(site.replace("/login", "/checkout"));

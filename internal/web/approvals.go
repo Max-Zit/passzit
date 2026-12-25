@@ -61,7 +61,7 @@ func (s *Server) requesterActive(ctx context.Context, email string) bool {
 // settingLabels are the names of settings as their pages show them, the
 // ones that matter most first.
 var settingLabels = []struct{ key, label string }{
-	{"four_eyes", "Four-eyes principle"},
+	{"four_eyes", "Four-eyes principle"}, {"role", "Role"}, {"disabled", "Disabled"}, {"name", "Full name"},
 	{"protocol", "Protocol"}, {"issuer", "Issuer"}, {"metadata_url", "Metadata URL of the identity provider"}, {"metadata_xml", "or its metadata XML"},
 	{"client_id", "Client ID"}, {"client_secret", "Client secret"}, {"label", "Name on the sign-in page"},
 	{"required", "Users must sign in through the identity provider (administrators may still sign in without it)"},

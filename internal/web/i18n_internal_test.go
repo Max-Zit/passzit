@@ -89,6 +89,11 @@ func uiTexts(t *testing.T) map[string]bool {
 		"A change waits for a second administrator", "%s asks: %s.", "It runs only after a second administrator approves it under Approvals.",
 		"The console backup failed", "The backup of the PassZit console failed: %s", "The copy of the console backup failed", "The backup %s was written, but its copy failed: %s",
 		"There is no recent console backup", "Daily backups of the PassZit console are on, but none has worked yet.", "The last good backup of the PassZit console is from %s.",
+		// what an approval changes (approvals.go)
+		"Role", "Disabled", "Full name", "Added", "Removed", "Name", "Certificate", "changed", "On", "Off", errSecretMoved,
+		"Groups could not be updated", "At a sign-in of %s, the groups from the company directory could not be set. The person keeps the former groups until the next sign-in works; the server log has the reason.",
+		"Authenticator app set up without single sign-on", "The administrator %s set up an authenticator app with the master password only, without %s. If this was not the administrator, reset the two-factor sign-in of the account now.",
+		"PassZit holds the vault key for %s. When this person is in a group with access to those vaults again (in the company directory, or added by hand under Groups), they manage the vaults again and can make another member a manager. Do not delete the account before: without it, nobody can manage the vaults any more.",
 		"Backups are still written on the server (the last one on %s), but their copy to the SFTP folder fails.",
 		"Check the backup under Settings → Console backup. This notice comes once a day until a backup works.",
 		"The certificate was not renewed", "PassZit could not renew the Let's Encrypt certificate of the console: %s", "The current certificate stays in use until it expires.",

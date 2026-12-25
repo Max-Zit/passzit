@@ -168,6 +168,18 @@ try {
   expect("mixed addresses", r.items[0].login.urls.length === 2, r.items);
   const card = (n) => ({ type: "card", name: "Visa", card: { number: n } });
   expect("same name, other card", tr.dedupeKey(card("1")) !== tr.dedupeKey(card("2")) && tr.dedupeKey(card("1")) === tr.dedupeKey(card("1")));
+  expect("local network with a trailing dot", localNet("http://nas./") && localNet("http://server.local./") && !localNet("http://shop.example./"));
+  const { tidyItem, vaultKeyState } = await import("/static/pz/item.js");
+  const good = { type: "login", name: "N", x: { any: [1] }, login: { username: "u", password: "p", urls: ["a"], totp: "", later: 5 }, fields: [{ name: "a", value: "b", hidden: true }], history: [{ password: "o", changed: "c" }],
+    attachments: [{ id: "i", name: "f", size: 3, key: "k", doc: true }], doc: { file: { id: "i", key: "k", size: 2 }, preview: "p", updated: "u" }, connect: { tool: "ssh", host: "h", port: 22 }, passkey: { rpId: "r", signCount: 0 }, rotation: { days: 90 }, card: null };
+  expect("a right item stays as it is", tidyItem(good) === good);
+  const odd = tidyItem({ type: "login", name: 7, notes: { a: 1 }, login: { username: 1, password: [1], urls: 1 }, fields: "x", history: [1, { password: 2 }], attachments: 5, doc: 1, connect: { host: 1, port: "x", tool: null }, card: 3, identity: { first: {}, last: "L" }, later: 1 });
+  expect("a wrong item gets the right shape", odd.name === "7" && odd.notes === "" && odd.login.username === "1" && odd.login.password === "" && odd.login.urls.length === 1 && odd.login.urls[0] === "1" &&
+    odd.fields.length === 0 && odd.history.length === 1 && odd.history[0].password === "2" && odd.attachments.length === 0 && odd.doc === null && odd.connect.host === "1" && odd.connect.port === 0 && odd.connect.tool === "" &&
+    odd.card === null && odd.identity.first === "" && odd.identity.last === "L" && odd.later === 1, odd);
+  expect("no item at all", tidyItem(5) === null && tidyItem([]) === null && tidyItem(null) === null);
+  expect("vault keys move forward", vaultKeyState(null, 1, "a") === "new" && vaultKeyState({ v: 1, h: "a" }, 1, "a") === "same" && vaultKeyState({ v: 1, h: "a" }, 1, "b") === "old" &&
+    vaultKeyState({ v: 2, h: "a" }, 1, "a") === "old" && vaultKeyState({ v: 1, h: "a" }, 2, "b") === "new");
   expect("exact", !exact("192.168.1.1", "http://192.168.1.1/") && !exact("192.168.1.1", "http://192.168.1.1:8080/") && !exact("http://nas", "http://nas/") && exact("https://192.168.1.1", "https://192.168.1.1/") &&
     exact("192.168.1.1", "https://192.168.1.1/") && !exact("192.168.1.1", "https://192.168.1.1:8443/") && exact("http://shop.example", "http://shop.example/") && exact("github.com", "https://github.com/login"));
   out.imports = imp;

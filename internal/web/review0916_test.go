@@ -324,7 +324,7 @@ func TestApprovalOfOldState(t *testing.T) {
 	path := fmt.Sprintf("/users/%d", bobID)
 	// bob was disabled after somebody asked to make him an administrator
 	admin.form(path, url.Values{"role": {"admin"}, "display_name": {"Bob"}})
-	if a := lastApproval(t, e); len(a.Changes) == 0 || a.Changes[len(a.Changes)-1].To != "admin" {
+	if a := lastApproval(t, e); len(a.Changes) == 0 || a.Changes[0].Label != "Role" || a.Changes[0].To != "admin" {
 		t.Fatalf("the approval does not show the change: %+v", a.Changes)
 	}
 	if err := e.st.UpdateUser(ctx, bobID, "", store.RoleUser, true); err != nil {
