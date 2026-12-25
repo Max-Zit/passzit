@@ -292,6 +292,8 @@ func (s *Server) vaultErr(w http.ResponseWriter, r *http.Request, err error) {
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "You may not change this vault."))
 	case errors.Is(err, store.ErrNotFound):
 		apiError(w, http.StatusNotFound, "not_found", s.msg(r, "Not found."))
+	case errors.Is(err, store.ErrItemQuota):
+		apiError(w, http.StatusRequestEntityTooLarge, "quota", s.msg(r, "The storage for items is full (%d MB). Delete items you no longer need for good, or ask your administrator for more.", s.policy(r.Context()).ItemsMB))
 	default:
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, err.Error()))
 	}

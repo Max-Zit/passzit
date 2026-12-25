@@ -24,6 +24,7 @@
     <div class="cols">
       <label>{{.T "Largest attached file (MB)"}}<input type="number" name="max_file_mb" value="{{.Data.MaxFileMB}}" min="1" max="100" required></label>
       <label>{{.T "Storage for files per user (MB)"}}<input type="number" name="storage_mb" value="{{.Data.StorageMB}}" min="1" max="100000" required></label>
+      <label>{{.T "Storage for items per user (MB)"}}<input type="number" name="items_mb" value="{{.Data.ItemsMB}}" min="10" max="10000" required><small>{{.T "Encrypted passwords and notes in the vaults of a user, own ones and shared ones they made. The default is far above what a team needs; it keeps one account from filling the server."}}</small></label>
     </div>
     <label class="check"><input type="checkbox" name="breach_check" value="1" {{if .Data.BreachCheck}}checked{{end}}> {{.T "Let users check their passwords against known data breaches (Have I Been Pwned)"}}</label>
     <p class="small muted">{{.T "The browser sends only the first 5 characters of a password's SHA-1 hash; this server asks api.pwnedpasswords.com for all hashes starting with them, padded with random entries. Neither this server nor the service learns a password. The server needs access to the internet for it."}}</p>

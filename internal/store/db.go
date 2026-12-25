@@ -30,7 +30,14 @@ type Store struct {
 	db  *pgxpool.Pool
 	box *box
 	now func() time.Time
+	// itemQuota is the most item data one user's vaults may hold (nil or
+	// 0: no limit); see SetItemQuota.
+	itemQuota func(context.Context) int64
 }
+
+// SetItemQuota sets where the limit of item data per user comes from (the
+// vault policy).
+func (s *Store) SetItemQuota(f func(context.Context) int64) { s.itemQuota = f }
 
 // Open connects to PostgreSQL and applies pending migrations.
 func Open(ctx context.Context, url string) (*Store, error) {

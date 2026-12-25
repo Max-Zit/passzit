@@ -1382,6 +1382,7 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 	if !SealedOK(data, MaxItemData) {
 		return 0, mv, errors.New("invalid or too large item")
 	}
+	quota := s.quota(ctx)
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, mv, err
@@ -1441,6 +1442,15 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 		}
 		if n >= MaxItems {
 			return 0, mv, errors.New("the vault is full")
+		}
+		var payer, target int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT COALESCE(owner_id, created_by) FROM vaults WHERE id=$1), 0), COALESCE((SELECT COALESCE(owner_id, created_by) FROM vaults WHERE id=$2), -1)`, from, toVault).Scan(&payer, &target); err != nil {
+			return 0, mv, err
+		}
+		if payer != target { // the same user's vaults: nothing is added
+			if err := s.itemSpace(ctx, tx, quota, toVault, int64(len(data))); err != nil {
+				return 0, mv, err
+			}
 		}
 	}
 	// Members of the old vault learn that the item is gone from it. The

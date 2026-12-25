@@ -328,6 +328,40 @@ func checkKeyVersion(ctx context.Context, tx pgx.Tx, vaultID string, keyVersion 
 	return nil
 }
 
+// ErrItemQuota is returned when new item data would pass the limit.
+var ErrItemQuota = errors.New("the storage for items is full")
+
+// itemSpace refuses add more bytes of item data in a vault when the vaults
+// of its owner (the user it belongs to, or who made a shared one) are full:
+// a sync holds a whole vault in memory, so it must stay bounded. Changes that
+// make an item smaller always go. Parallel saves may pass the limit by
+// their own size.
+func (s *Store) itemSpace(ctx context.Context, tx pgx.Tx, quota int64, vaultID string, add int64) error {
+	if quota <= 0 || add <= 0 {
+		return nil
+	}
+	var used int64
+	err := tx.QueryRow(ctx, `WITH o AS (SELECT COALESCE(owner_id, created_by) AS id FROM vaults WHERE id=$1)
+		SELECT COALESCE(sum(octet_length(i.data)), 0) FROM items i JOIN vaults v ON v.id=i.vault_id
+		WHERE v.id=$1 OR v.owner_id=(SELECT id FROM o) OR v.created_by=(SELECT id FROM o)`, vaultID).Scan(&used)
+	if err != nil {
+		return err
+	}
+	if used+add > quota {
+		return ErrItemQuota
+	}
+	return nil
+}
+
+// quota is the limit now. It is read before the transaction begins: inside,
+// it would need a second connection of the pool.
+func (s *Store) quota(ctx context.Context) int64 {
+	if s.itemQuota == nil {
+		return 0
+	}
+	return s.itemQuota(ctx)
+}
+
 // PutItem creates (base 0) or replaces (base = the revision the client
 // changed) an item and returns its new revision. keyVersion is the vault
 // key the data is sealed with (nil: not checked).
@@ -338,6 +372,7 @@ func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data str
 	if !SealedOK(data, MaxItemData) {
 		return 0, errors.New("invalid or too large item")
 	}
+	quota := s.quota(ctx)
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -363,12 +398,22 @@ func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data str
 		if n >= MaxItems {
 			return 0, errors.New("the vault is full")
 		}
+		if err := s.itemSpace(ctx, tx, quota, vaultID, int64(len(data))); err != nil {
+			return 0, err
+		}
 		err = tx.QueryRow(ctx, `INSERT INTO items(id, vault_id, data, revision, created_at, updated_at) VALUES($1,$2,$3,pz_rev(),$4,$4) RETURNING revision`,
 			id, vaultID, data, now).Scan(&rev)
 		if isUnique(err) {
 			return 0, ErrStale
 		}
 	} else {
+		var old int64
+		if err := tx.QueryRow(ctx, `SELECT octet_length(data) FROM items WHERE id=$1 AND vault_id=$2`, id, vaultID).Scan(&old); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, err
+		}
+		if err := s.itemSpace(ctx, tx, quota, vaultID, int64(len(data))-old); err != nil {
+			return 0, err
+		}
 		// The item stays in its vault (moving between vaults re-encrypts: later).
 		err = tx.QueryRow(ctx, `UPDATE items SET data=$3, revision=pz_rev(), updated_at=$4 WHERE id=$1 AND vault_id=$2 AND revision=$5 RETURNING revision`,
 			id, vaultID, data, now, base).Scan(&rev)
@@ -583,6 +628,7 @@ func (s *Store) PutItems(ctx context.Context, userID int64, items []NewItem) (in
 	if len(items) == 0 || len(items) > MaxBatch {
 		return 0, errors.New("a batch holds 1–500 items")
 	}
+	quota := s.quota(ctx)
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -620,6 +666,15 @@ func (s *Store) PutItems(ctx context.Context, userID int64, items []NewItem) (in
 			}
 			if n+len(items) > MaxItems {
 				return 0, errors.New("the vault is full")
+			}
+			var add int64
+			for _, x := range items {
+				if x.VaultID == it.VaultID {
+					add += int64(len(x.Data))
+				}
+			}
+			if err := s.itemSpace(ctx, tx, quota, it.VaultID, add); err != nil {
+				return 0, err
 			}
 			checked[it.VaultID] = true
 		}

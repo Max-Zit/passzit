@@ -5,7 +5,11 @@ if ! getent passwd passzit >/dev/null; then
       || useradd --system --home-dir /var/lib/passzit --shell /sbin/nologin passzit
 fi
 install -d -m 0700 -o passzit -g passzit /var/lib/passzit
-install -d -m 0750 -o passzit -g passzit /var/lib/passzit/helper
+# This one lies in a directory the console user controls: made and set as
+# that user, so a link put there cannot make root give another file away.
+runuser -u passzit -- sh -c 'umask 027; d=/var/lib/passzit/helper
+    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then rm -f "$d"; fi
+    mkdir -p "$d" && chmod 0750 "$d"' || echo "passzit: cannot set up /var/lib/passzit/helper" >&2
 install -d -m 0700 -o root -g root /var/cache/passzit
 chown root:passzit /etc/passzit/server.env
 chmod 640 /etc/passzit/server.env

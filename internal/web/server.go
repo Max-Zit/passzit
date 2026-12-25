@@ -90,6 +90,7 @@ func New(ctx context.Context, st *store.Store, log *slog.Logger) (*Server, error
 		return nil, err
 	}
 	s := &Server{store: st, log: log, tmpl: t, now: time.Now, Version: "dev"}
+	st.SetItemQuota(func(ctx context.Context) int64 { return int64(s.policy(ctx).ItemsMB) << 20 })
 	s.guard = newLoginGuard(st, func() time.Time { return s.now() })
 	n, err := s.Network(ctx)
 	if err != nil {
@@ -353,11 +354,14 @@ type Policy struct {
 	// HistoryCount: how many former passwords an item keeps (0 in older
 	// settings: the default).
 	HistoryCount int `json:"history_count,omitempty"`
+	// ItemsMB limits the (encrypted) items in the vaults of a user, own and
+	// shared ones they made (0 in older settings: the default).
+	ItemsMB int `json:"items_mb,omitempty"`
 }
 
 // DefaultPolicy: no automatic lock (until the browser closes), clear the
 // clipboard after 30 s, Argon2id with 64 MiB, 3 passes, 4 lanes.
-var DefaultPolicy = Policy{LockMinutes: 0, ClipboardSeconds: 30, KDF: vaultcrypto.DefaultKDF, MinPasswordLength: 12, TrashDays: 30, MaxFileMB: 10, StorageMB: 500, HistoryCount: 10}
+var DefaultPolicy = Policy{LockMinutes: 0, ClipboardSeconds: 30, KDF: vaultcrypto.DefaultKDF, MinPasswordLength: 12, TrashDays: 30, MaxFileMB: 10, StorageMB: 500, HistoryCount: 10, ItemsMB: 250}
 
 // Validate checks the ranges.
 func (p Policy) Validate() error {
@@ -375,6 +379,9 @@ func (p Policy) Validate() error {
 	case p.MaxFileMB < 1 || p.MaxFileMB > 100 || p.StorageMB < p.MaxFileMB || p.StorageMB > 100000:
 		return errors.New("files may be 1–100 MB, the storage of a user at least one file and at most 100000 MB")
 	}
+	if p.ItemsMB < 10 || p.ItemsMB > 10000 {
+		return errors.New("the items of a user may take 10–10000 MB")
+	}
 	return p.KDF.Validate()
 }
 
@@ -383,6 +390,9 @@ func (s *Server) policy(ctx context.Context) Policy {
 	err := s.store.GetSetting(ctx, settingPolicy, &p)
 	if p.HistoryCount == 0 {
 		p.HistoryCount = DefaultPolicy.HistoryCount
+	}
+	if p.ItemsMB == 0 {
+		p.ItemsMB = DefaultPolicy.ItemsMB
 	}
 	if err != nil || p.Validate() != nil {
 		return DefaultPolicy
