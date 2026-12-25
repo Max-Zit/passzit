@@ -58,9 +58,11 @@ export async function loadKnown(keys) {
     if (!r.list && listSeen(keys)) {
       if (!(await confirmBox(t("The server has no list of the keys you confirmed, but there was one before. After a restored backup that is right; otherwise somebody may want you to accept other keys. Start a new list? You then compare every fingerprint again."), t("Start a new list"), true))) return false;
     }
+    const fresh = !r.list && listSeen(keys);
     if (r.list) listSeen(keys, true);
     known = r.list || {};
     knownRev = r.rev;
+    if (fresh) await saveKnown(null, keys); // the user said yes: asked once
   } catch (e) { console.warn("known keys", e); }
   return !!known;
 }
@@ -80,10 +82,10 @@ async function saveKnown(id, keys) {
       return;
     } catch (e) {
       if (!left || e.status !== 409) throw e;
-      const mine = known[id];
+      const mine = id === null ? {} : { [id]: known[id] };
       const r = await fetchKnown(keys);
       if (!r.list) throw e;
-      known = Object.assign({}, r.list, { [id]: mine });
+      known = Object.assign({}, r.list, mine);
       knownRev = r.rev;
     }
   }
@@ -104,8 +106,10 @@ export async function keyCheck(userID, pubB64, email) {
   const fp = await pz.fingerprint(pz.unb64u(pubB64));
   let k = known[userID];
   if (!k && email) {
-    const e = String(email).toLowerCase();
-    k = Object.values(known).find((x) => x && String(x.email || "").toLowerCase() === e);
+    // among people only: the name of a FullZit is no address of a person
+    const e = String(email).toLowerCase(), person = Number.isInteger(userID);
+    const [, found] = Object.entries(known).find(([id, x]) => x && id.startsWith("service:") !== person && String(x.email || "").toLowerCase() === e) || [];
+    k = found;
   }
   // the confirmed key under another address: somebody else to the user
   const other = k && k.email && email && String(k.email).toLowerCase() !== String(email).toLowerCase() && Number.isInteger(userID);

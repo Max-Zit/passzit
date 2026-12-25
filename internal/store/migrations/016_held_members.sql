@@ -2,6 +2,9 @@
 -- the group that made them one. Their sealed vault key is the only way
 -- back to managing the vault, so it is held here until they are in a
 -- group of the vault again. It gives no access: only vault_members does.
+-- (It may be left from this version when somebody went back to 0.9.15 and
+-- restored a backup there: that version does not know the table.)
+DROP TABLE IF EXISTS held_members;
 CREATE TABLE held_members (
     vault_id    uuid NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
     user_id     bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,

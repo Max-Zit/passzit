@@ -119,10 +119,10 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if names != "" {
-				changes = append(changes, store.ApprovalChange{Label: "Added", To: names})
+				changes = append(changes, store.ApprovalChange{Label: "People added", To: names})
 			}
 			if len(out) > 0 {
-				changes = append(changes, store.ApprovalChange{Label: "Removed", To: userList(emails, out)})
+				changes = append(changes, store.ApprovalChange{Label: "People removed", To: userList(emails, out)})
 			}
 			if s.holdForApproval(w, r, approval{"group.members", summary, back, state, changes}) {
 				return

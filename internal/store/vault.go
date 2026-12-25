@@ -331,9 +331,14 @@ func checkKeyVersion(ctx context.Context, tx pgx.Tx, vaultID string, keyVersion 
 // ErrItemQuota is returned when new item data would pass the limit.
 var ErrItemQuota = errors.New("the storage for items is full")
 
-// itemSpace refuses add more bytes of item data in a vault when the vaults
-// of its owner (the user it belongs to, or who made a shared one) are full:
-// a sync holds a whole vault in memory, so it must stay bounded. Changes that
+// itemPool names what a vault v shares its limit with: the shared vaults one
+// member made count together; a personal vault, and one whose maker left,
+// counts alone. So nobody else can fill up a user's own vault.
+const itemPool = `(CASE WHEN v.kind='shared' AND EXISTS(SELECT 1 FROM vault_members cm WHERE cm.vault_id=v.id AND cm.user_id=v.created_by) THEN 'by '||v.created_by ELSE v.id::text END)`
+
+// itemSpace refuses add more bytes of item data in a vault when the limit of
+// its pool (itemPool) is reached: a sync holds all vaults of a user in
+// memory, so they must stay bounded. Changes that
 // make an item smaller always go. Parallel saves may pass the limit by
 // their own size.
 func (s *Store) itemSpace(ctx context.Context, tx pgx.Tx, quota int64, vaultID string, add int64) error {
@@ -341,9 +346,9 @@ func (s *Store) itemSpace(ctx context.Context, tx pgx.Tx, quota int64, vaultID s
 		return nil
 	}
 	var used int64
-	err := tx.QueryRow(ctx, `WITH o AS (SELECT COALESCE(owner_id, created_by) AS id FROM vaults WHERE id=$1)
-		SELECT COALESCE(sum(octet_length(i.data)), 0) FROM items i JOIN vaults v ON v.id=i.vault_id
-		WHERE v.id=$1 OR v.owner_id=(SELECT id FROM o) OR v.created_by=(SELECT id FROM o)`, vaultID).Scan(&used)
+	err := tx.QueryRow(ctx, `WITH me AS (SELECT `+itemPool+` AS pool, v.created_by FROM vaults v WHERE v.id=$1)
+		SELECT COALESCE(sum(octet_length(i.data)), 0) FROM items i WHERE i.vault_id IN (
+			SELECT v.id FROM vaults v, me WHERE v.id=$1 OR (v.created_by=me.created_by AND `+itemPool+`=me.pool))`, vaultID).Scan(&used)
 	if err != nil {
 		return err
 	}

@@ -59,6 +59,24 @@ func TestItemQuota(t *testing.T) {
 	if _, err := s.PutItem(ctx, u[0], a, v1, size(2400), rev, &one); !errors.Is(err, ErrItemQuota) {
 		t.Fatalf("a growing item: %v", err)
 	}
+	// others cannot use up the own vault of who made the shared one, nor a
+	// vault they left
+	own := newUUID()
+	if _, err := s.db.Exec(ctx, `WITH v AS (INSERT INTO vaults(id, kind, owner_id) VALUES($1,'personal',$2) RETURNING id) INSERT INTO vault_members(vault_id, user_id, rights, wrapped_key) SELECT id, $2, 'manage', 'k' FROM v`, own, u[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutItem(ctx, u[0], newUUID(), own, size(1500), 0, &one); err != nil {
+		t.Fatalf("the own vault: %v", err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE vaults SET created_by=NULL WHERE id=$1`, v2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutItem(ctx, u[0], newUUID(), v2, size(1000), 0, &one); err != nil {
+		t.Fatalf("a vault without its maker: %v", err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE vaults SET created_by=$2 WHERE id=$1`, v2, u[0]); err != nil {
+		t.Fatal(err)
+	}
 	s.SetItemQuota(func(context.Context) int64 { return 100 }) // lowered below what is there
 	if rev, err = s.PutItem(ctx, u[0], a, v1, size(1100), rev, &one); err != nil {
 		t.Fatalf("a shrinking item: %v", err)

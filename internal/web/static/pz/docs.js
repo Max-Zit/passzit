@@ -189,7 +189,7 @@ export async function openDoc(item, edit) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const f = await putFile(it, bytes);
       // the dialog closed during the upload: nobody uses the picture
-      if (closed) { await dropFile(f.id); return; }
+      if (closed) { await dropFile(f.id, it.id); return; }
       const meta = { id: f.id, name: (file.name || "picture").slice(0, 200), size: f.size, type: file.type, key: f.key, doc: true };
       files.set(f.id, meta);
       added.push(meta);
@@ -263,7 +263,7 @@ export async function openDoc(item, edit) {
         for (let i = added.length - 1; i >= 0; i--) if (used.has(added[i].id)) added.splice(i, 1);
         read();
       } catch (e) {
-        if (unsure(e)) added.length = 0; // a page saved after all shows them
+        if (e.itemSave && unsure(e)) added.length = 0; // a page saved after all shows them
         toast(e.message, true);
       } finally {
         saving = false;
@@ -272,11 +272,11 @@ export async function openDoc(item, edit) {
       }
     } });
     const cancel = button(t("Cancel"), { class: "ghost", onclick: async () => {
-      for (const f of added) await dropFile(f.id);
+      for (const f of added) await dropFile(f.id, it.id);
       added.length = 0;
       if (html) read(); else d0.close();
     } });
-    d0.addEventListener("close", () => { for (const f of added) dropFile(f.id); });
+    d0.addEventListener("close", () => { for (const f of added) dropFile(f.id, it.id); });
     body.replaceChildren(bar, page, el("small", { class: "muted", text: t("Paste or drop screenshots straight into the page. Text, pictures and files are encrypted in this browser like the rest of the item.") }),
       el("div", { class: "row end" }, cancel, save));
     page.focus();
@@ -312,17 +312,18 @@ export async function openDoc(item, edit) {
       await C.saveItem(cur, data);
     } catch (e) {
       if (!unsure(e)) {
-        if (doc) await dropFile(doc.file.id);
+        if (doc) await dropFile(doc.file.id, cur.id);
         throw e;
       }
+      e.itemSave = true;
       // without an answer the save may have worked: the item tells, and a
       // file it may use is never removed
       const now = await C.sync(0).then(() => C.S.items.get(cur.id), () => null);
       if (!now || !now.data || docID(now.data) !== (doc ? doc.file.id : "")) throw e;
     }
-    if (old) await dropFile(old.id);
-    for (const f of gone) await dropFile(f.id);
-    for (const f of files.values()) if (!used.has(f.id)) await dropFile(f.id);
+    if (old) await dropFile(old.id, cur.id);
+    for (const f of gone) await dropFile(f.id, cur.id);
+    for (const f of files.values()) if (!used.has(f.id)) await dropFile(f.id, cur.id);
     html = stored;
     htmlDoc = doc ? doc.file.id : "";
     toast(empty ? t("The documentation was removed.") : t("Saved."));

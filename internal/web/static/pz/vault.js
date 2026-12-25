@@ -17,7 +17,7 @@ import { initSends, openSends, itemText } from "./sends.js";
 import { initRequests, openRequests, refreshCount as refreshRequests } from "./requests.js";
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
-import { tidyItem, vaultKeyState } from "./item.js";
+import { tidyItem, vaultKeyState, vaultKeySeen } from "./item.js";
 
 // The largest sealed item the server takes (store.MaxItemData).
 const MAX_ITEM_DATA = 96 << 10;
@@ -422,6 +422,8 @@ async function sync(since) {
     if (key && v.kind === "shared") {
       older = await olderKey(v.id, v.key_version, key);
       if (older) key = null; // until the user accepts it (olderBanner)
+      // accepted meanwhile, maybe in another tab: its items did not open yet
+      else if (!full && old && old.older) return sync(0);
     }
     let name = "", nameBad = false;
     if (v.kind === "shared" && key && v.data) {
@@ -481,7 +483,7 @@ async function olderKey(id, version, key) {
   const seen = seenVaultKeys(), h = await keyHash(key);
   const state = vaultKeyState(seen[id], version, h);
   if (state === "new") {
-    seen[id] = { v: version, h };
+    seen[id] = vaultKeySeen(seen[id], version, h);
     try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (e) { /* private window: not remembered */ }
   }
   return state === "old";
@@ -496,7 +498,6 @@ function olderBanner(id) {
     const seen = seenVaultKeys();
     delete seen[id];
     try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (e) { /* not kept */ }
-    S.vaults.delete(id);
     try { await sync(0); render(); } catch (e) { toast(e.message, true); }
   } });
   return el("div", { class: "flash warn" }, icon("alert"), el("span", { text: t("This vault came back with an earlier key than this browser saw before, so it stays closed.") }), b);
@@ -1594,7 +1595,7 @@ async function addFile(it, file) {
     await saveItem(it, data);
   } catch (e) {
     if (!unsure(e)) {
-      await dropFile(id);
+      await dropFile(id, it.id);
       throw e;
     }
     // without an answer the save may have worked: the item tells, and a
@@ -1620,7 +1621,7 @@ async function removeFile(it, f) {
   const cur = S.items.get(it.id);
   const data = Object.assign({}, cur.data, { attachments: (cur.data.attachments || []).filter((x) => x.id !== f.id) });
   await saveItem(cur, data);
-  await dropFile(f.id);
+  await dropFile(f.id, it.id);
   render();
 }
 

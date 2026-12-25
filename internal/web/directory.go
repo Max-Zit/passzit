@@ -950,9 +950,12 @@ func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 		RequireTOTP: r.FormValue("require_totp") == "1", Required: r.FormValue("required") == "1", SyncGroups: r.FormValue("sync_groups") == "1"}
 	if v := r.FormValue("client_secret"); v != "" {
 		c.ClientSecret = s.store.SealSecret("settings.sso.client", v)
-	} else if old.ClientSecret != "" && c.Protocol == "oidc" && (c.Issuer != old.Issuer || c.CACert != old.CACert) {
-		s.redirectErr(w, r, "/settings/directory", errSecretMoved)
-		return
+	} else if old.ClientSecret != "" && (c.Issuer != old.Issuer || c.CACert != old.CACert) {
+		if c.Protocol == "oidc" {
+			s.redirectErr(w, r, "/settings/directory", errSecretMoved)
+			return
+		}
+		c.ClientSecret = "" // not kept beside an address it was not entered for
 	}
 	c.Label = clip(c.Label, 40)
 	if err := c.Validate(); err != nil {

@@ -69,10 +69,11 @@ export async function fetchFile(id) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-// dropFile removes a file nothing uses any more; a failure only leaves it
-// behind.
-export async function dropFile(id) {
-  if (isFileID(id)) await api("DELETE", "/api/files/" + id).catch(() => {});
+// dropFile removes a file of an item nothing uses any more; a failure only
+// leaves it behind. The item is named: a reference somebody planted may be
+// the right id of a file in another item, which the server then keeps.
+export async function dropFile(id, itemID) {
+  if (isFileID(id) && isFileID(itemID)) await api("DELETE", "/api/files/" + id + "?item=" + itemID).catch(() => {});
 }
 
 // unsure tells whether a failed request may have done its work after all:

@@ -23,7 +23,7 @@ func (s *Server) sharingErr(w http.ResponseWriter, r *http.Request, err error) {
 		apiError(w, http.StatusForbidden, "own", s.msg(r, err.Error()))
 	case errors.Is(err, store.ErrLimitedManager):
 		apiError(w, http.StatusForbidden, "limited_manager", s.msg(r, err.Error()))
-	case errors.Is(err, store.ErrGroupWaits):
+	case errors.Is(err, store.ErrGroupWaits), errors.Is(err, store.ErrHeldKey):
 		apiError(w, http.StatusConflict, "group_waits", s.msg(r, err.Error()))
 	case errors.Is(err, store.ErrGroupMembership):
 		apiError(w, http.StatusConflict, "group_member", s.msg(r, err.Error()))

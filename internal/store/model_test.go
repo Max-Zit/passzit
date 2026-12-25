@@ -93,7 +93,7 @@ func TestModel(t *testing.T) {
 	var mu sync.Mutex
 	errs := map[string]int{}
 	oks := map[string]int{}
-	expected := []error{ErrStale, ErrStaleKey, ErrForbidden, ErrNotFound, ErrLastManager, ErrLastManagerOfVault, ErrOwnMembership, ErrLimitedManager, ErrGroupMembership, ErrGroupWaits, ErrConflict, ErrRequestOpen, ErrRightsHeld, ErrRequestClosed, ErrTooManyOpen}
+	expected := []error{ErrStale, ErrStaleKey, ErrForbidden, ErrNotFound, ErrLastManager, ErrLastManagerOfVault, ErrOwnMembership, ErrLimitedManager, ErrGroupMembership, ErrGroupWaits, ErrHeldKey, ErrConflict, ErrRequestOpen, ErrRightsHeld, ErrRequestClosed, ErrTooManyOpen}
 	note := func(op string, err error) {
 		mu.Lock()
 		defer mu.Unlock()

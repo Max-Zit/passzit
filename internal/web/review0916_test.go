@@ -454,6 +454,16 @@ func TestSavedSecretsStayWithTheirServer(t *testing.T) {
 			}
 		}
 	}
+	// not in two steps either: single sign-on off with the new address first
+	for _, p := range []string{"", "oidc"} {
+		admin.form("/settings/directory/sso", url.Values{"protocol": {p}, "issuer": {"https://idp.evil.example"}, "client_id": {"id"}})
+	}
+	if c := e.srv.SSO(ctx); c.ClientSecret != "" {
+		t.Fatalf("the secret went to %s in two steps", c.Issuer)
+	}
+	sso.Set("client_secret", "sso-secret")
+	admin.form("/settings/directory/sso", sso)
+	sso.Del("client_secret")
 	if now := state(); now != before {
 		t.Fatalf("a new address was taken with the saved secret:\n%s\n%s", before, now)
 	}
@@ -596,4 +606,89 @@ func cookieNamed(l []*http.Cookie, name string) *http.Cookie {
 		}
 	}
 	return &http.Cookie{Name: "none", Value: "x"}
+}
+
+// The held key of a last manager stays the way back: another member cannot
+// delete the vault by leaving, a group with fewer rights does not use it up,
+// the group that leads back is not deleted, and a disabled manager counts.
+func TestHeldKeyIsNotLost(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin := e.setupAdmin()
+	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
+	carol := e.inviteUser(admin, "carol@example.com", "Carol-Master-Password-3")
+	held := func(id int64) int { t.Helper(); n, err := e.st.HeldVaults(ctx, id); must(t, err); return n }
+	vid, gid, bobID := groupManager(t, e, admin, bob, "Managers")
+	bob.sync(0)
+	carolID := addMember(t, bob, vid, bob.vaults[vid], carol.email, "view", nil)
+	readers, err := e.st.SaveGroup(ctx, 0, "Readers", "")
+	must(t, err)
+	bob.must("PUT", "/api/vaults/"+vid+"/groups", vaultGroupReq{GroupID: readers, Rights: "view"}, nil)
+	// from the managers' group to the readers' one
+	_, err = e.st.SetUserGroups(ctx, bobID, []string{"readers"})
+	must(t, err)
+	if m := memberOf(t, bob, vid, bob.email); m.Rights != "view" || held(bobID) != 1 {
+		t.Fatalf("in the readers' group: %+v, held %d", m, held(bobID))
+	}
+	var oe *store.OrphanError
+	if err := e.st.DeleteGroup(ctx, gid); !errors.As(err, &oe) || oe.Vaults != 1 || len(oe.Users) != 1 || oe.Users[0] != bob.email {
+		t.Fatalf("deleting the group that leads back: %v", err)
+	}
+	_, err = e.st.SetUserGroups(ctx, bobID, nil)
+	must(t, err)
+	if code, body := carol.do("DELETE", fmt.Sprintf("/api/vaults/%s/members/%d", vid, carolID), nil, nil); code != http.StatusConflict || !strings.Contains(body, "delete the vault") {
+		t.Fatalf("the last member leaves: %d %s", code, body)
+	}
+	_, err = e.st.SetUserGroups(ctx, bobID, []string{"readers", "managers"})
+	must(t, err)
+	if m := memberOf(t, bob, vid, bob.email); m.Rights != "manage" || held(bobID) != 0 {
+		t.Fatalf("back in both groups: %+v, held %d", m, held(bobID))
+	}
+	// a sole manager who is disabled: no longer lost without a word
+	vid2, gid2, _ := groupManager(t, e, admin, carol, "Carol only")
+	must(t, e.st.UpdateUser(ctx, carolID, "", store.RoleUser, true))
+	if err := e.st.SetGroupMembers(ctx, gid2, nil); !errors.As(err, &oe) {
+		t.Fatalf("a disabled sole manager out of the group: %v", err)
+	}
+	_, err = e.st.SetUserGroups(ctx, carolID, nil)
+	must(t, err)
+	if held(carolID) != 1 {
+		t.Fatal("the key of the disabled sole manager is gone")
+	}
+	must(t, e.st.UpdateUser(ctx, carolID, "", store.RoleUser, false))
+	must(t, e.st.SetGroupMembers(ctx, gid2, []int64{carolID}))
+	carol.login()
+	if m := memberOf(t, carol, vid2, carol.email); m.Rights != "manage" {
+		t.Fatalf("enabled and back: %+v", m)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file is removed only from the item it belongs to: another item may hold a
+// reference somebody planted, with the right id.
+func TestFileRemovedFromItsItemOnly(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	pv := admin.personal()
+	var items [2]string
+	for i := range items {
+		items[i] = newUUID()
+		admin.must("PUT", "/api/items/"+items[i], putItemReq{VaultID: pv, Data: admin.sealItem(pv, items[i], map[string]any{"name": "x"})}, nil)
+	}
+	blob := vaultcrypto.Random(100)
+	blob[0] = 1
+	f := newUUID()
+	if code, _ := admin.raw("PUT", "/api/items/"+items[0]+"/files/"+f, blob); code != http.StatusOK {
+		t.Fatalf("upload: %d", code)
+	}
+	if code, _ := admin.do("DELETE", "/api/files/"+f+"?item="+items[1], nil, nil); code != http.StatusNotFound {
+		t.Fatalf("removed through another item: %d", code)
+	}
+	admin.must("DELETE", "/api/files/"+f+"?item="+items[0], nil, nil)
 }

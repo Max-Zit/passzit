@@ -7,7 +7,7 @@ import { api, settings, saveSettings, call, loadTexts, t, sameServer, deviceName
 import { match, exact, parse, localNet } from "./domain.js";
 import { newPasskey, sign as passkeySign, rpCheck } from "./passkeys.js";
 import { parse as totpParse, code as totpCode } from "./pz/totp.js";
-import { tidyItem, vaultKeyState } from "./pz/item.js";
+import { tidyItem, vaultKeyState, vaultKeySeen } from "./pz/item.js";
 
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
@@ -111,7 +111,8 @@ async function sync(full) {
         const k = v.kind === "personal"
           ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
           : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
-        if (v.kind === "shared" && Number.isInteger(v.key_version)) {
+        // (servers before 0.9.11 name no version; what was seen still counts)
+        if (v.kind === "shared" && (Number.isInteger(v.key_version) || seen.vaults[v.id])) {
           const h = (await keyHash(k)).slice(0, 22);
           const state = vaultKeyState(seen.vaults[v.id], v.key_version, h);
           if (state === "old") {
@@ -120,7 +121,7 @@ async function sync(full) {
             S.older.set(v.id, name || t("Shared vault"));
             continue;
           }
-          if (state === "new") { seen.vaults[v.id] = { v: v.key_version, h }; news = true; }
+          if (state === "new") { seen.vaults[v.id] = vaultKeySeen(seen.vaults[v.id], v.key_version, h); news = true; }
         }
         S.vaultKeys.set(v.id, k);
         S.vaultWraps.set(v.id, wrapTag(v));
@@ -1027,7 +1028,9 @@ const OPEN_TOOLS = ["rdp", "ssh", "winscp", "winbox", "vnc", "telnet", "custom"]
 
 // consoleLogin picks the login saved for a device of a console: same
 // address and tool (any tool for "custom"), the console's user name first,
-// then those of the own vault: others may put logins into a shared one.
+// then its port, then those of the own vault: others may put logins into a
+// shared one.
+const TOOL_PORTS = { rdp: 3389, ssh: 22, winscp: 22, winbox: 8291, vnc: 5900, telnet: 23 };
 function consoleLogin(req) {
   const host = req.host.toLowerCase().replace(/^\[|\]$/g, "");
   const found = [];
@@ -1039,10 +1042,10 @@ function consoleLogin(req) {
     found.push(it);
   }
   const user = (it) => ((it.data.login && it.data.login.username) || it.data.connect.user || "").toLowerCase();
-  const port = (it) => it.data.connect.port || 0;
+  const port = (it) => it.data.connect.port || TOOL_PORTS[it.data.connect.tool] || 0;
   found.sort((a, b) => (req.user ? (user(b) === req.user.toLowerCase()) - (user(a) === req.user.toLowerCase()) : 0) ||
-    (b.vault_id === S.personal) - (a.vault_id === S.personal) ||
     (req.port ? (port(b) === req.port) - (port(a) === req.port) : 0) ||
+    (b.vault_id === S.personal) - (a.vault_id === S.personal) ||
     (a.data.name || "").localeCompare(b.data.name || "", undefined, { sensitivity: "base" }));
   return found[0] || null;
 }

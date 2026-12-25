@@ -121,6 +121,11 @@ var ErrGroupMembership = errors.New("this access comes through a group; an admin
 // groups have members without a key yet.
 var ErrGroupWaits = errors.New("you are the only one with the key of this vault, and members of its groups still wait for it; give them access first (open the vault's members), take the group away or delete the vault")
 
+// ErrHeldKey is returned when the last member leaves a vault whose manager
+// lost it through the company directory: the vault would be deleted, and the
+// key PassZit holds for that manager with it.
+var ErrHeldKey = errors.New("you are the last one in this vault, and its manager is only out of a group for now; leaving would delete the vault. Ask an administrator to put the manager back into the group first")
+
 // requireManage checks that a user manages a shared vault (at the time now)
 // and locks the vault row. It returns when the manage rights end: nil for a
 // permanent manager, else the end of the temporary rights or of the access,
@@ -668,6 +673,13 @@ func (s *Store) removeMember(ctx context.Context, actor int64, vaultID string, u
 		if waiting {
 			return ErrGroupWaits
 		}
+		var held bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM held_members WHERE vault_id=$1 AND user_id<>$2)`, vaultID, userID).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return ErrHeldKey
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM vaults WHERE id=$1`, vaultID); err != nil {
 			return err
 		}
@@ -1064,8 +1076,25 @@ func dropGroupAccess(ctx context.Context, tx pgx.Tx, groupID int64, users []int6
 		}
 		touched = append(touched, ids...)
 	}
+	// who managed for good, also while disabled: enabled again, they would
+	// have been the way back
+	lost := map[string]bool{}
+	for _, p := range gone {
+		if !p.manage || lost[p.v] {
+			continue
+		}
+		var any bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM vault_members WHERE vault_id=$1 AND rights='manage' AND rights_until IS NULL AND expires_at IS NULL)`, p.v).Scan(&any); err != nil {
+			return nil, err
+		}
+		lost[p.v] = !any
+	}
 	var orphans []string
 	for v, n := range before {
+		if lost[v] {
+			orphans = append(orphans, v)
+			continue
+		}
 		if n == 0 {
 			continue
 		}
@@ -1093,16 +1122,16 @@ func dropGroupAccess(ctx context.Context, tx pgx.Tx, groupID int64, users []int6
 	return orphans, touchUsers(ctx, tx, touched)
 }
 
-// returnHeld gives users their held memberships back in the vaults a group
-// of theirs has now (with the rights of that group). A held key from
-// before a new vault key opens nothing any more and is dropped.
+// returnHeld gives users their held keys back in the vaults a group of
+// theirs has now. With a group that manages the vault they manage it again and
+// nothing is held any more; with a group of fewer rights they get those,
+// and the key stays held for the way back to managing.
 func returnHeld(ctx context.Context, tx pgx.Tx, users []int64) error {
 	if len(users) == 0 {
 		return nil
 	}
-	const back = ` FROM held_members h JOIN vault_groups vg ON vg.vault_id=h.vault_id JOIN group_members gm ON gm.group_id=vg.group_id AND gm.user_id=h.user_id
-		WHERE h.user_id = ANY($1)`
-	rows, err := tx.Query(ctx, `SELECT DISTINCT h.vault_id::text`+back, users)
+	rows, err := tx.Query(ctx, `SELECT DISTINCT h.vault_id::text FROM held_members h JOIN vault_groups vg ON vg.vault_id=h.vault_id
+		JOIN group_members gm ON gm.group_id=vg.group_id AND gm.user_id=h.user_id WHERE h.user_id = ANY($1)`, users)
 	if err != nil {
 		return err
 	}
@@ -1119,7 +1148,9 @@ func returnHeld(ctx context.Context, tx pgx.Tx, users []int64) error {
 		JOIN vault_groups vg ON vg.vault_id=h.vault_id JOIN group_members gm ON gm.group_id=vg.group_id AND gm.user_id=h.user_id
 		WHERE h.user_id = ANY($1)
 		ORDER BY h.vault_id, h.user_id, array_position(ARRAY['manage','edit','view','use'], vg.rights)
-		ON CONFLICT DO NOTHING RETURNING user_id`, users)
+		ON CONFLICT (vault_id, user_id) DO UPDATE SET rights=EXCLUDED.rights, group_id=EXCLUDED.group_id, base_rights=NULL, rights_until=NULL, expires_at=NULL, revision=pz_rev()
+			WHERE EXCLUDED.rights='manage'
+		RETURNING user_id`, users)
 	if err != nil {
 		return err
 	}
@@ -1127,7 +1158,8 @@ func returnHeld(ctx context.Context, tx pgx.Tx, users []int64) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM held_members x USING (SELECT h.vault_id, h.user_id`+back+`) b WHERE x.vault_id=b.vault_id AND x.user_id=b.user_id`, users); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM held_members h USING vault_members m WHERE h.user_id = ANY($1) AND m.vault_id=h.vault_id AND m.user_id=h.user_id
+		AND m.rights='manage' AND m.rights_until IS NULL AND m.expires_at IS NULL`, users); err != nil {
 		return err
 	}
 	return touchUsers(ctx, tx, ids)
@@ -1169,6 +1201,33 @@ func (s *Store) deleteGroup(ctx context.Context, id int64) error {
 	}
 	if _, err := dropGroupAccess(ctx, tx, id, nil, "", true, s.now()); err != nil {
 		return err
+	}
+	// the group may look empty and still be the only way back for a manager
+	// whose key is held: only its grant makes them one again
+	rows, err := tx.Query(ctx, `SELECT DISTINCT h.vault_id::text, u.email FROM held_members h JOIN users u ON u.id=h.user_id
+		JOIN vault_groups vg ON vg.vault_id=h.vault_id AND vg.group_id=$1 AND vg.rights='manage'
+		WHERE NOT EXISTS (SELECT 1 FROM vault_groups o WHERE o.vault_id=h.vault_id AND o.group_id<>$1 AND o.rights='manage') ORDER BY 2`, id)
+	if err != nil {
+		return err
+	}
+	vaults, held := map[string]bool{}, []string{}
+	for rows.Next() {
+		var v, m string
+		if err := rows.Scan(&v, &m); err != nil {
+			rows.Close()
+			return err
+		}
+		vaults[v] = true
+		if !slices.Contains(held, m) {
+			held = append(held, m)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(vaults) > 0 {
+		return &OrphanError{Vaults: len(vaults), Users: held}
 	}
 	tag, err := tx.Exec(ctx, `DELETE FROM groups WHERE id=$1`, id)
 	if err != nil {
@@ -1443,11 +1502,11 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 		if n >= MaxItems {
 			return 0, mv, errors.New("the vault is full")
 		}
-		var payer, target int64
-		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT COALESCE(owner_id, created_by) FROM vaults WHERE id=$1), 0), COALESCE((SELECT COALESCE(owner_id, created_by) FROM vaults WHERE id=$2), -1)`, from, toVault).Scan(&payer, &target); err != nil {
+		var same bool
+		if err := tx.QueryRow(ctx, `SELECT (SELECT `+itemPool+` FROM vaults v WHERE v.id=$1)=(SELECT `+itemPool+` FROM vaults v WHERE v.id=$2)`, from, toVault).Scan(&same); err != nil {
 			return 0, mv, err
 		}
-		if payer != target { // the same user's vaults: nothing is added
+		if !same { // else nothing is added
 			if err := s.itemSpace(ctx, tx, quota, toVault, int64(len(data))); err != nil {
 				return 0, mv, err
 			}
