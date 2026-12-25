@@ -831,6 +831,10 @@ func (s *Store) deleteUser(ctx context.Context, id int64) error {
 	if err := lockManagedVaults(ctx, tx, id); err != nil {
 		return err
 	}
+	// (and the account: see managersLeft)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, id); err != nil {
+		return err
+	}
 	if n, err := lastManagerOf(ctx, tx, id); err != nil {
 		return err
 	} else if n > 0 {

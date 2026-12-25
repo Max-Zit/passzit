@@ -283,12 +283,13 @@ func (h *Helper) installPackage(ctx context.Context, format, version, pkg string
 	if err != nil {
 		return err
 	}
+	// (the system may be installing its own updates just now: wait for it)
 	var args []string
 	switch {
 	case format == "deb" && recorded == version:
-		args = []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "--reinstall", pkg}
+		args = []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "-q", "--reinstall", pkg}
 	case format == "deb":
-		args = []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "--allow-downgrades", pkg}
+		args = []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "-q", "--allow-downgrades", pkg}
 	case recorded == version:
 		args = []string{"dnf", "reinstall", "-y", "-q", pkg}
 	case update.Newer(recorded, version):

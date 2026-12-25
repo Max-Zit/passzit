@@ -134,7 +134,7 @@ func TestUpdateInstalls(t *testing.T) {
 	if r.Status != "done" {
 		t.Fatalf("result %+v", r)
 	}
-	if !fs.ran("apt-get install -y -q --allow-downgrades "+filepath.Join(h.CacheDir, "packages")) || !fs.ran("systemctl restart passzit-server") {
+	if !fs.ran("apt-get -o DPkg::Lock::Timeout=120 install -y -q --allow-downgrades "+filepath.Join(h.CacheDir, "packages")) || !fs.ran("systemctl restart passzit-server") {
 		t.Fatalf("commands %v", fs.cmds)
 	}
 	backups, _ := os.ReadDir(filepath.Join(h.CacheDir, "backups"))
@@ -252,7 +252,7 @@ func TestUpdateReinstallsRecordedVersion(t *testing.T) {
 	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "done" {
 		t.Fatalf("result %+v", r)
 	}
-	if !fs.ran("apt-get install -y -q --reinstall " + filepath.Join(h.CacheDir, "packages", "passzit-server-0.4.0.deb")) {
+	if !fs.ran("apt-get -o DPkg::Lock::Timeout=120 install -y -q --reinstall " + filepath.Join(h.CacheDir, "packages", "passzit-server-0.4.0.deb")) {
 		t.Fatalf("commands %v", fs.cmds)
 	}
 }
@@ -286,7 +286,7 @@ func TestUpdateRollbackInstallsPreviousPackage(t *testing.T) {
 	if r.Status != "rolled-back" {
 		t.Fatalf("result %+v", r)
 	}
-	if !fs.ran("apt-get install -y -q --allow-downgrades "+filepath.Join(pkgDir, "passzit-server-0.3.0.deb")) || fs.pkg != "0.3.0" {
+	if !fs.ran("apt-get -o DPkg::Lock::Timeout=120 install -y -q --allow-downgrades "+filepath.Join(pkgDir, "passzit-server-0.3.0.deb")) || fs.pkg != "0.3.0" {
 		t.Fatalf("previous package not installed again: %v", fs.cmds)
 	}
 

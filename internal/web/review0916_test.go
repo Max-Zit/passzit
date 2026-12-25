@@ -692,3 +692,22 @@ func TestFileRemovedFromItsItemOnly(t *testing.T) {
 	}
 	admin.must("DELETE", "/api/files/"+f+"?item="+items[0], nil, nil)
 }
+
+// A request of a manager that was on its way when the account was disabled
+// changes nothing: the vault would get members but no manager.
+func TestDisabledManagerChangesNothing(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin := e.setupAdmin()
+	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
+	e.inviteUser(admin, "carol@example.com", "Carol-Master-Password-3")
+	vid, vkey := sharedVault(t, bob, "Bob's")
+	bobID, _ := admin.directoryKey(bob.email)
+	carolID, pub := admin.directoryKey("carol@example.com")
+	must(t, e.st.UpdateUser(ctx, bobID, "", store.RoleUser, true))
+	wk, _ := vaultcrypto.SealTo(pub, vkey, vaultcrypto.AADVaultKey(vid))
+	ver := 1
+	if _, err := e.st.PutMember(ctx, bobID, bob.email, vid, store.MemberChange{UserID: carolID, WrappedKey: wk, Rights: "view", KeyVersion: &ver}); !errors.Is(err, store.ErrForbidden) {
+		t.Fatalf("member added by a disabled manager: %v", err)
+	}
+}

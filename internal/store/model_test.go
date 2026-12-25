@@ -64,6 +64,7 @@ type mirror struct {
 // a deadlock. PASSZIT_MODEL_SECONDS runs it longer (before a release).
 func TestModel(t *testing.T) {
 	secs, _ := strconv.Atoi(os.Getenv("PASSZIT_MODEL_SECONDS"))
+	rush := os.Getenv("PASSZIT_MODEL_DISABLE") != "" // many accounts disabled and enabled
 	if secs == 0 {
 		secs = 4
 	}
@@ -133,6 +134,10 @@ func TestModel(t *testing.T) {
 		if r.Intn(40) == 0 {
 			k := keys.Add(1)
 			note("create", s.CreateVault(ctx, u, newUUID(), tagSeal(k), tagSealTo(k)))
+			return
+		}
+		if rush && r.Intn(4) == 0 {
+			note("updateUser", s.UpdateUser(ctx, u, "", "admin", r.Intn(2) == 0))
 			return
 		}
 		switch r.Intn(30) {

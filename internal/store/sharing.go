@@ -160,6 +160,15 @@ func requireManage(ctx context.Context, tx pgx.Tx, vaultID string, userID int64,
 	if kind != "shared" || r != "manage" {
 		return nil, ErrForbidden
 	}
+	// a request that was on its way when the account was disabled (that change
+	// locks the vaults the user manages first, so this sees it)
+	var disabled bool
+	if err := tx.QueryRow(ctx, `SELECT disabled FROM users WHERE id=$1`, userID).Scan(&disabled); err != nil {
+		return nil, notFound(err)
+	}
+	if disabled {
+		return nil, ErrForbidden
+	}
 	end := expires
 	if until != nil && until.After(now) && (base == nil || *base != "manage") && (end == nil || until.Before(*end)) {
 		end = until
@@ -184,6 +193,19 @@ func permanentManagers(ctx context.Context, tx pgx.Tx, vaultID string) (int, err
 	return n, err
 }
 
+// managersLeft is permanentManagers after a change took some away. Their
+// accounts are locked until the commit: one that is being disabled or deleted
+// at the same moment is counted as it is then, not as it was.
+func managersLeft(ctx context.Context, tx pgx.Tx, vaultID string) (int, error) {
+	rows, err := tx.Query(ctx, `SELECT u.id FROM vault_members m JOIN users u ON u.id=m.user_id AND NOT u.disabled
+		WHERE m.vault_id=$1 AND m.rights='manage' AND m.rights_until IS NULL AND m.expires_at IS NULL ORDER BY u.id FOR NO KEY UPDATE OF u`, vaultID)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	return len(ids), err
+}
+
 // keepManager refuses a change that took away the last permanent manager
 // (before: their number before the change). A vault that had none already
 // (from an older version) does not block changes that do not add one.
@@ -191,7 +213,7 @@ func keepManager(ctx context.Context, tx pgx.Tx, vaultID string, before int) err
 	if before == 0 {
 		return nil
 	}
-	n, err := permanentManagers(ctx, tx, vaultID)
+	n, err := managersLeft(ctx, tx, vaultID)
 	if err != nil {
 		return err
 	}
@@ -1098,7 +1120,7 @@ func dropGroupAccess(ctx context.Context, tx pgx.Tx, groupID int64, users []int6
 		if n == 0 {
 			continue
 		}
-		left, err := permanentManagers(ctx, tx, v)
+		left, err := managersLeft(ctx, tx, v)
 		if err != nil {
 			return nil, err
 		}
