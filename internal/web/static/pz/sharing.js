@@ -448,6 +448,7 @@ export async function openVault(vaultID) {
   const manage = v.rights === "manage";
   const body = el("div", { class: "stack" }, el("p", { class: "busy" }, el("span", { class: "spinner" })));
   const d = C.dialog(vaultLabel(vaultID), body);
+  d.classList.add("members");
   const refresh = async () => {
     let data, dir = [], groups = [], services = [];
     try {

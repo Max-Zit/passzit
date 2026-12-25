@@ -732,7 +732,7 @@ function visibleItems() {
         const hay = [d.name, d.login && d.login.username, ...(d.login && d.login.urls || []), d.connect && d.connect.host, d.notes].join("\n").toLowerCase();
         if (!hay.includes(q)) continue;
       }
-    }
+    } else if (q || S.kind) continue; // what cannot be opened fits no search
     out.push(it);
   }
   return out.sort(byName);
