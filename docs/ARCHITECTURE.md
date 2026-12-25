@@ -252,10 +252,12 @@ unlocked client.
   Locked or no match: the console opens the launcher as before.
 - **Password rotation:** `passzit rotate` changes a device password over SSH
   (Linux, MikroTik, Windows) on the computer it runs on: a new password is
-  made, the device is changed with the old one, the new one is checked with a
-  fresh sign-in, and only then is the item saved (the old password goes into
-  its history). Items opt in with a method and an interval; `passzit rotate
-  --due` from cron or the Task Scheduler changes all that are due.
+  made and saved in the item as a hidden field, the device is changed with the
+  old one, the new one is checked with a fresh sign-in, and only then does it
+  become the item's password (the old one goes into its history, the field
+  away). Items opt in with a method and an interval; `passzit rotate --due`
+  from cron or the Task Scheduler changes all that are due, in the own vault
+  and in the shared vaults accepted once on that computer.
 
 ## 9. Versions
 

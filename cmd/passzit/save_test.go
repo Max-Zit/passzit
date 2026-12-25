@@ -42,14 +42,14 @@ func TestSaveItemOldServer(t *testing.T) {
 	defer srv.Close()
 	c := &config{Server: srv.URL, Token: "t"}
 	it := rawItem{ID: "i", VaultID: "v", Revision: 3, KeyVersion: 2}
-	if err := saveItem(c, it, "sealed"); err != nil {
-		t.Fatalf("old server: %v", err)
+	if rev, err := saveItem(c, it, "sealed"); err != nil || rev != 9 {
+		t.Fatalf("old server: revision %d, %v", rev, err)
 	}
 	if len(bodies) != 2 || bodies[0]["key_version"] == nil || bodies[1]["key_version"] != nil || bodies[1]["data"] != "sealed" {
 		t.Fatalf("requests: %v", bodies)
 	}
 	bodies, status = nil, http.StatusConflict
-	if err := saveItem(c, it, "sealed"); err == nil || len(bodies) != 1 {
+	if _, err := saveItem(c, it, "sealed"); err == nil || len(bodies) != 1 {
 		t.Fatalf("stale key retried or accepted: %v %d", err, len(bodies))
 	}
 }

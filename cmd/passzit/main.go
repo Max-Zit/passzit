@@ -59,7 +59,8 @@ const usage = `PassZit command line client %s
   passzit list [TEXT]                              list items, optionally only matching TEXT
   passzit get password|username|totp|notes|url|item NAME-OR-ID
   passzit generate [--length N] [--words N]        a new password or passphrase
-  passzit rotate NAME-OR-ID | --due [--dry-run]  change device passwords over SSH and save them
+  passzit rotate NAME-OR-ID | --due [--dry-run]    change device passwords over SSH and save them
+  passzit rotate --accept-vaults                   choose the shared vaults rotate --due may work in (asked once per vault)
   passzit status                                   server, account, locked or not
   passzit logout                                   sign this computer out
 
@@ -118,6 +119,9 @@ type config struct {
 	// had here: a server that later asks for a weaker one would get a
 	// value that is easier to guess the master password from.
 	KDF map[string]vaultcrypto.KDF `json:"kdf,omitempty"`
+	// VaultsOK are the marks of the shared vaults passzit rotate may work
+	// in (vaultMark): each was accepted once on this computer.
+	VaultsOK []string `json:"vaults_ok,omitempty"`
 }
 
 // checkKDF refuses a key derivation weaker than the account had before,
@@ -415,7 +419,7 @@ func cmdLogin(args []string) error {
 	if c.Token != "" && c.Server == srv {
 		_ = call(srv, c.Token, "POST", "/api/ext/logout", nil, nil)
 	}
-	*c = config{Server: srv, Email: *email, Token: res.Token, Device: device, KDF: c.KDF}
+	*c = config{Server: srv, Email: *email, Token: res.Token, Device: device, KDF: c.KDF, VaultsOK: c.VaultsOK}
 	if err := c.save(); err != nil {
 		return err
 	}
@@ -478,7 +482,7 @@ func cmdLogout() error {
 	if c.Token != "" {
 		_ = call(c.Server, c.Token, "POST", "/api/ext/logout", nil, nil)
 	}
-	*c = config{Server: c.Server, Email: c.Email, KDF: c.KDF}
+	*c = config{Server: c.Server, Email: c.Email, KDF: c.KDF, VaultsOK: c.VaultsOK}
 	if err := c.save(); err != nil {
 		return err
 	}

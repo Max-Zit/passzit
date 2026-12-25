@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -30,7 +31,9 @@ type fakeDevice struct {
 	user, pw string
 	addr     string
 	// how a change ends: "" normal, "drop": the connection ends after the
-	// device took the password, "other": it got some other password
+	// device took the password, "other": it got some other password,
+	// "refuse": RouterOS says no with a text and no error status, "silent":
+	// nothing changes and nothing tells so
 	after string
 }
 
@@ -75,7 +78,10 @@ func (d *fakeDevice) password() string {
 func (d *fakeDevice) set(old, nw string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if old != d.pw {
+	if d.after == "silent" {
+		return true
+	}
+	if old != d.pw || d.after == "refuse" {
 		return false
 	}
 	d.pw = nw
@@ -109,7 +115,7 @@ func (d *fakeDevice) serve(c net.Conn, cfg *ssh.ServerConfig) {
 					_ = req.Reply(true, nil)
 					cmd := string(req.Payload[4:])
 					code := d.run(ch, cmd)
-					if d.after != "" {
+					if d.after == "drop" || d.after == "other" {
 						_ = c.Close()
 						return
 					}
@@ -225,7 +231,8 @@ func TestDue(t *testing.T) {
 
 // rotateOne never loses a new password: a change the device made although
 // the connection failed is saved, one that cannot be checked is kept in a
-// hidden field, and a device that was not reached changes nothing.
+// hidden field, and a device that kept the old one or was not reached leaves
+// the item as it was. Every change is preceded by a save of that field.
 func TestRotateKeepsPassword(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("APPDATA", t.TempDir())
@@ -233,14 +240,17 @@ func TestRotateKeepsPassword(t *testing.T) {
 	const vid, id = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 	for _, c := range []struct {
 		name, after   string
+		method        string
 		offline       bool
 		ok            bool
 		saves, hidden int
 	}{
-		{name: "normal", ok: true, saves: 1},
-		{name: "connection lost after the change", after: "drop", ok: true, saves: 1},
+		{name: "normal", ok: true, saves: 2},
+		{name: "connection lost after the change", after: "drop", ok: true, saves: 2},
 		{name: "neither password works", after: "other", saves: 1, hidden: 1},
-		{name: "device not reached", offline: true},
+		{name: "device not reached", offline: true, saves: 2},
+		{name: "refused with a text only", after: "refuse", method: "mikrotik", saves: 2},
+		{name: "not changed, no error", after: "silent", saves: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dev := startDevice(t, "admin", "Old-Pass-1")
@@ -272,19 +282,24 @@ func TestRotateKeepsPassword(t *testing.T) {
 			it := rawItem{ID: id, VaultID: vid, Key: key, Rights: "edit", Data: map[string]any{
 				"login":    map[string]any{"username": "admin", "password": "Old-Pass-1"},
 				"connect":  map[string]any{"tool": "ssh", "host": host, "port": port},
-				"rotation": map[string]any{"method": "linux", "days": 30.0},
+				"rotation": map[string]any{"method": cmp.Or(c.method, "linux"), "days": 30.0},
 			}}
 			err := rotateOne(&config{Server: srv.URL, Token: "t"}, nil, it, 24)
 			if (err == nil) != c.ok || len(saved) != c.saves {
 				t.Fatalf("err %v, %d saves", err, len(saved))
 			}
-			if len(saved) == 0 {
-				return
+			// first the field alone, whatever comes after
+			if f, _ := saved[0]["fields"].([]any); len(f) != 1 || saved[0]["login"].(map[string]any)["password"] != "Old-Pass-1" {
+				t.Fatalf("first save: %v", saved[0])
 			}
-			pw := saved[0]["login"].(map[string]any)["password"].(string)
-			fields, _ := saved[0]["fields"].([]any)
+			last := saved[len(saved)-1]
+			pw := last["login"].(map[string]any)["password"].(string)
+			fields, _ := last["fields"].([]any)
 			if len(fields) != c.hidden {
 				t.Fatalf("fields %v", fields)
+			}
+			if !c.ok && pw != "Old-Pass-1" {
+				t.Fatalf("not changed, but the item has %q", pw)
 			}
 			if c.ok && pw != dev.password() {
 				t.Fatalf("saved %q, the device has %q", pw, dev.password())

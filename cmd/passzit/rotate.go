@@ -6,10 +6,11 @@ package main
 // device" in the web vault (method and interval); passzit rotate --due,
 // started daily by cron or the Task Scheduler, changes all that are due.
 //
-// Order of work: a new password is made, the device is changed with the old
-// one, the new one is checked with a fresh sign-in, and only then is the
-// item saved (the old password goes into its history). If saving fails the
-// new password is printed, so it is never lost.
+// Order of work: a new password is made and saved in the item as a hidden
+// field, so it is never lost; the device is changed with the old one; the
+// new one is checked with a fresh sign-in; and only then it becomes the
+// item's password (the old one goes into its history) and the field is
+// removed.
 
 import (
 	"bytes"
@@ -23,8 +24,10 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +53,7 @@ type rawItem struct {
 	Key         []byte
 	Rights      string // the user's rights in the vault
 	KeyVersion  int    // the vault key Key is
+	Personal    bool   // in the own personal vault
 	Data        map[string]any
 }
 
@@ -101,7 +105,23 @@ func (r rawItem) due(now time.Time) bool {
 	return err != nil || now.Sub(t) >= time.Duration(rt.Days)*24*time.Hour
 }
 
+// rawVault is a vault this account can open.
+type rawVault struct {
+	ID         string
+	Key        []byte
+	Personal   bool // the own vault: only the account key makes its key
+	Rights     string
+	KeyVersion int
+	Name       string // empty when it does not open
+}
+
 func loadRaw(c *config, k *keys) ([]rawItem, error) {
+	_, items, err := loadVaults(c, k)
+	return items, err
+}
+
+// loadVaults reads the vaults that open and their items.
+func loadVaults(c *config, k *keys) ([]rawVault, []rawItem, error) {
 	var d struct {
 		Vaults []struct {
 			ID         string `json:"id"`
@@ -109,6 +129,7 @@ func loadRaw(c *config, k *keys) ([]rawItem, error) {
 			WrappedKey string `json:"wrapped_key"`
 			Rights     string `json:"rights"`
 			KeyVersion int    `json:"key_version"`
+			Data       string `json:"data"` // the sealed name
 		} `json:"vaults"`
 		Items []struct {
 			ID        string     `json:"id"`
@@ -119,34 +140,34 @@ func loadRaw(c *config, k *keys) ([]rawItem, error) {
 		} `json:"items"`
 	}
 	if err := call(c.Server, c.Token, "GET", "/api/sync", nil, &d); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	vk := map[string][]byte{}
-	type vaultInfo struct {
-		rights  string
-		version int
-	}
-	info := map[string]vaultInfo{}
+	var vaults []rawVault
+	byID := map[string]rawVault{}
 	for _, v := range d.Vaults {
-		info[v.ID] = vaultInfo{v.Rights, v.KeyVersion}
-		var key []byte
+		rv := rawVault{ID: v.ID, Personal: v.Kind == "personal", Rights: v.Rights, KeyVersion: v.KeyVersion}
 		var err error
-		if v.Kind == "personal" {
-			key, err = vaultcrypto.Open(k.account, v.WrappedKey, vaultcrypto.AADVaultKey(v.ID))
+		if rv.Personal {
+			rv.Key, err = vaultcrypto.Open(k.account, v.WrappedKey, vaultcrypto.AADVaultKey(v.ID))
 		} else {
-			key, err = vaultcrypto.OpenSealed(k.private, v.WrappedKey, vaultcrypto.AADVaultKey(v.ID))
+			rv.Key, err = vaultcrypto.OpenSealed(k.private, v.WrappedKey, vaultcrypto.AADVaultKey(v.ID))
 		}
-		if err == nil {
-			vk[v.ID] = key
+		if err != nil {
+			continue
 		}
+		if name, err := vaultcrypto.Open(rv.Key, v.Data, vaultcrypto.AADVaultName(v.ID)); err == nil {
+			rv.Name = string(name)
+		}
+		vaults = append(vaults, rv)
+		byID[v.ID] = rv
 	}
 	var out []rawItem
 	for _, it := range d.Items {
-		key := vk[it.VaultID]
-		if key == nil || it.DeletedAt != nil {
+		v, ok := byID[it.VaultID]
+		if !ok || it.DeletedAt != nil {
 			continue
 		}
-		plain, err := vaultcrypto.Open(key, it.Data, vaultcrypto.AADItem(it.VaultID, it.ID))
+		plain, err := vaultcrypto.Open(v.Key, it.Data, vaultcrypto.AADItem(it.VaultID, it.ID))
 		if err != nil {
 			continue
 		}
@@ -154,10 +175,9 @@ func loadRaw(c *config, k *keys) ([]rawItem, error) {
 		if json.Unmarshal(plain, &m) != nil {
 			continue
 		}
-		v := info[it.VaultID]
-		out = append(out, rawItem{ID: it.ID, VaultID: it.VaultID, Revision: it.Revision, Key: key, Rights: v.rights, KeyVersion: v.version, Data: m})
+		out = append(out, rawItem{ID: it.ID, VaultID: it.VaultID, Revision: it.Revision, Key: v.Key, Rights: v.Rights, KeyVersion: v.KeyVersion, Personal: v.Personal, Data: m})
 	}
-	return out, nil
+	return vaults, out, nil
 }
 
 // newDevicePassword avoids characters that shells and RouterOS quote.
@@ -179,12 +199,19 @@ func cmdRotate(args []string) error {
 	dueOnly := fs.Bool("due", false, "change every password that is due")
 	dry := fs.Bool("dry-run", false, "only show what would change")
 	length := fs.Int("length", 24, "length of the new passwords")
+	accept := fs.Bool("accept-vaults", false, "choose the shared vaults whose devices may be changed from this computer")
 	_ = fs.Parse(args)
 	if *length < 12 || *length > 64 {
 		return errors.New("the length must be 12 to 64")
 	}
+	if *accept {
+		if *dueOnly || *dry || fs.NArg() > 0 {
+			return errors.New("--accept-vaults is used alone")
+		}
+		return acceptVaults()
+	}
 	if !*dueOnly && fs.NArg() == 0 {
-		return errors.New("usage: passzit rotate NAME-OR-ID | passzit rotate --due [--dry-run]")
+		return errors.New("usage: passzit rotate NAME-OR-ID | passzit rotate --due [--dry-run] | passzit rotate --accept-vaults")
 	}
 	c, err := signedIn()
 	if err != nil {
@@ -194,7 +221,7 @@ func cmdRotate(args []string) error {
 	if err != nil {
 		return err
 	}
-	all, err := loadRaw(c, k)
+	vaults, all, err := loadVaults(c, k)
 	if err != nil {
 		return err
 	}
@@ -223,11 +250,22 @@ func cmdRotate(args []string) error {
 		if !canChange(cands[0].Rights) {
 			return errors.New(noRightsText)
 		}
+		if !*dry && !c.vaultAccepted(cands[0]) {
+			if err := acceptForItem(c, vaults, cands[0]); err != nil {
+				return err
+			}
+		}
 		todo = cands
 	}
 	todo, skipped := changeable(todo)
 	for _, it := range skipped {
 		fmt.Fprintf(os.Stderr, "skipped: %s — %s\n", safe(it.str("name"), false), noRightsText)
+	}
+	unknown := 0
+	if *dueOnly {
+		n := len(todo)
+		todo = skipUnaccepted(c, vaults, todo)
+		unknown = n - len(todo)
 	}
 	failed := 0
 	for _, it := range todo {
@@ -242,6 +280,10 @@ func cmdRotate(args []string) error {
 			fmt.Printf("already changed: %s\n", name)
 			continue
 		}
+		if err == nil && !c.vaultAccepted(it) {
+			// the server sent another key (or vault) than a moment ago
+			err = errors.New("its vault has a new key that was not accepted on this computer, so the device is not touched; " + acceptHint)
+		}
 		if err == nil {
 			err = rotateOne(c, k, it, *length)
 		}
@@ -255,7 +297,7 @@ func cmdRotate(args []string) error {
 	if failed > 0 {
 		return fmt.Errorf("%d of %d passwords were not changed", failed, len(todo))
 	}
-	if len(todo) == 0 && len(skipped) == 0 {
+	if len(todo) == 0 && len(skipped) == 0 && unknown == 0 {
 		fmt.Fprintln(os.Stderr, "Nothing is due.")
 	}
 	return nil
@@ -286,6 +328,8 @@ func changeable(items []rawItem) (ok, skipped []rawItem) {
 	return ok, skipped
 }
 
+var errItemGone = errors.New("the item is no longer in the vault")
+
 // latestItem reads one item again, with the current key of its vault.
 func latestItem(c *config, k *keys, id string) (rawItem, error) {
 	all, err := loadRaw(c, k)
@@ -297,84 +341,180 @@ func latestItem(c *config, k *keys, id string) (rawItem, error) {
 			return it, nil
 		}
 	}
-	return rawItem{}, errors.New("the item is no longer in the vault")
+	return rawItem{}, errItemGone
 }
 
-// saveChange applies a change to an item and saves it. When the item or
-// the key of its vault changed meanwhile, the change is applied again to
-// what is there now, unless somebody else set another password.
-func saveChange(c *config, k *keys, it rawItem, old string, apply func(d map[string]any)) error {
-	for try := 0; ; try++ {
-		apply(it.Data)
-		plain, err := json.Marshal(it.Data)
-		if err != nil {
-			return err
-		}
-		sealed, err := vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
-		if err != nil {
-			return err
-		}
-		err = saveItem(c, it, sealed)
-		var ae *apiError
-		if err == nil || k == nil || try == 3 || !errors.As(err, &ae) || ae.Status != http.StatusConflict {
-			return err
-		}
-		now, lerr := latestItem(c, k, it.ID)
-		if lerr != nil {
-			return fmt.Errorf("%w; reading it again: %v", err, lerr)
-		}
-		if now.str("login", "password") != old {
-			return errors.New("somebody saved another password in the item meanwhile")
-		}
-		it = now
+// saveWaits are the pauses before a save is tried again when the server
+// cannot be reached or fails (a restart, an update): under two minutes in
+// all. Tests shorten them.
+var saveWaits = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 40 * time.Second}
+
+// transient tells whether a request may work when it is sent again: the
+// server was not reached, its answer was cut off, or it failed (5xx).
+func transient(err error) bool {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae.Status >= 500
 	}
+	var ue *url.Error
+	var se *json.SyntaxError
+	return errors.As(err, &ue) || errors.As(err, &se)
+}
+
+// change is one change to an item.
+type change struct {
+	old   string                      // the password the item must still have
+	apply func(d map[string]any)      // makes the change
+	done  func(d map[string]any) bool // whether the item has it already
+}
+
+// saveChange applies a change to an item, saves it and returns the item as
+// it is then. When the item or the key of its vault changed meanwhile, the
+// change is applied again to what is there now, unless somebody else set
+// another password. waits are the pauses before new tries after a transient
+// failure (none: no new try).
+func saveChange(c *config, k *keys, it rawItem, ch change, waits []time.Duration) (rawItem, error) {
+	conflicts, stale := 0, false
+	for {
+		var err error
+		if stale {
+			var now rawItem
+			if now, err = latestItem(c, k, it.ID); err == nil {
+				if ch.done(now.Data) {
+					return now, nil // a save whose answer was lost
+				}
+				if now.str("login", "password") != ch.old {
+					return it, errors.New("somebody saved another password in the item meanwhile")
+				}
+				it, stale = now, false
+			} else {
+				err = fmt.Errorf("the item changed meanwhile; reading it again: %w", err)
+			}
+		}
+		if err == nil {
+			var next rawItem
+			if next, err = saveOnce(c, it, ch.apply); err == nil {
+				return next, nil
+			}
+			var ae *apiError
+			if errors.As(err, &ae) && ae.Status == http.StatusConflict && k != nil && conflicts < 3 {
+				conflicts++
+				stale = true
+				continue
+			}
+		}
+		if !transient(err) || len(waits) == 0 {
+			return it, err
+		}
+		time.Sleep(waits[0])
+		waits = waits[1:]
+	}
+}
+
+// saveOnce applies a change to a copy of the item, so a second try does not
+// apply it twice, and saves that.
+func saveOnce(c *config, it rawItem, apply func(d map[string]any)) (rawItem, error) {
+	b, err := json.Marshal(it.Data)
+	if err != nil {
+		return it, err
+	}
+	var d map[string]any
+	if err := json.Unmarshal(b, &d); err != nil {
+		return it, err
+	}
+	apply(d)
+	plain, err := json.Marshal(d)
+	if err != nil {
+		return it, err
+	}
+	sealed, err := vaultcrypto.Seal(it.Key, plain, vaultcrypto.AADItem(it.VaultID, it.ID))
+	if err != nil {
+		return it, err
+	}
+	rev, err := saveItem(c, it, sealed)
+	if err != nil {
+		return it, err
+	}
+	it.Data, it.Revision = d, rev
+	return it, nil
+}
+
+// device is where and how an item's password is changed.
+type device struct {
+	method, addr, user, old string
+}
+
+func (r rawItem) device() (device, error) {
+	rt := r.rotation()
+	host, user, old := r.str("connect", "host"), r.str("login", "username"), r.str("login", "password")
+	if rt == nil || host == "" || user == "" || old == "" {
+		return device{}, errors.New("the item needs an address, a user name and the current password")
+	}
+	port := 22
+	if r.str("connect", "tool") == "ssh" {
+		if p, _ := strconv.Atoi(r.str("connect", "port")); p > 0 {
+			port = p
+		}
+	}
+	return device{rt.Method, net.JoinHostPort(host, strconv.Itoa(port)), user, old}, nil
 }
 
 func rotateOne(c *config, k *keys, it rawItem, length int) error {
 	if !canChange(it.Rights) {
 		return errors.New(noRightsText)
 	}
-	rt := it.rotation()
-	host, user, old := it.str("connect", "host"), it.str("login", "username"), it.str("login", "password")
-	if host == "" || user == "" || old == "" {
-		return errors.New("the item needs an address, a user name and the current password")
+	dev, err := it.device()
+	if err != nil {
+		return err
 	}
-	port := 22
-	if it.str("connect", "tool") == "ssh" {
-		if p, _ := strconv.Atoi(it.str("connect", "port")); p > 0 {
-			port = p
-		}
-	}
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	nw, err := newDevicePassword(length)
 	if err != nil {
 		return err
 	}
-	if err := changeOnDevice(rt.Method, addr, user, old, nw); err != nil {
-		// an error does not mean that nothing changed: the connection may
-		// have ended after the device took the new password
-		var untouched *notStartedError
-		switch {
-		case errors.As(err, &untouched): // no sign-in, so nothing was changed
-			return err
-		case sshCheck(addr, user, nw) == nil: // it did: go on and save it
-		case sshCheck(addr, user, old) == nil:
-			return err
-		default:
-			return keepUnconfirmed(c, k, it, nw, err)
-		}
+	// first into the item: whatever happens from here on, the password the
+	// device may get is not only in the memory of this command
+	it, err = keepUnconfirmed(c, k, it, dev.old, nw)
+	if err != nil {
+		return fmt.Errorf("the new password could not be saved in the item first (%w), so the device was not touched", err)
 	}
-	verifyErr := sshCheck(addr, user, nw)
-	// save: the old password into the history, the new one in place
+	// the save may have found a newer item, with another address
+	if dev, err = it.device(); err != nil {
+		return dropUnconfirmed(c, k, it, nw, err)
+	}
+	cause := changeOnDevice(dev.method, dev.addr, dev.user, dev.old, nw)
+	var untouched *notStartedError
+	if errors.As(cause, &untouched) { // no sign-in, so nothing was changed
+		return dropUnconfirmed(c, k, it, nw, cause)
+	}
+	// Only a sign-in tells what the device has now. An error does not mean
+	// that nothing changed (the connection may have ended after the device
+	// took the password), and no error does not mean that it did (RouterOS
+	// refuses with a text and no error status).
+	if err := sshCheck(dev.addr, dev.user, nw); err != nil {
+		if cause == nil {
+			cause = fmt.Errorf("signing in with the new password failed: %w", err)
+		}
+		if sshCheck(dev.addr, dev.user, dev.old) == nil {
+			return dropUnconfirmed(c, k, it, nw, fmt.Errorf("the device did not take the new password, the old one still works: %w", cause))
+		}
+		return fmt.Errorf("%w; the device answers to neither password now. It may have the new one: that is saved in the item as the hidden field %q", cause, unconfirmedField)
+	}
+	return confirm(c, k, it, dev.old, nw)
+}
+
+// confirm makes the new password, which the device has now, the item's
+// password: the old one goes into the history and the extra field away, in
+// one save.
+func confirm(c *config, k *keys, it rawItem, old, nw string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	keep := 10
 	var acct account
 	if call(c.Server, c.Token, "GET", "/api/account", nil, &acct) == nil && acct.HistoryCount > 0 {
 		keep = acct.HistoryCount
 	}
-	err = saveChange(c, k, it, old, func(d map[string]any) {
+	_, err := saveChange(c, k, it, change{old: old, apply: func(d map[string]any) {
 		login, _ := d["login"].(map[string]any)
-		login["password"] = nw // there is one: its password was read above
+		login["password"] = nw // there is one: its password was read before
 		hist, _ := d["history"].([]any)
 		hist = append(hist, map[string]any{"password": old, "changed": now, "by": c.Email})
 		if len(hist) > keep {
@@ -386,52 +526,89 @@ func rotateOne(c *config, k *keys, it rawItem, length int) error {
 		if rm, ok := d["rotation"].(map[string]any); ok {
 			rm["last"] = now
 		}
-	})
+		removeUnconfirmed(d, nw)
+	}, done: func(d map[string]any) bool {
+		return rawItem{Data: d}.str("login", "password") == nw
+	}}, saveWaits)
 	if err != nil {
-		return fmt.Errorf("the device has the NEW password %q, but saving it failed (%v): write it down and save it in the web vault", nw, err)
+		if k != nil {
+			// somebody may have removed the field or the item meanwhile: then
+			// this is the only copy
+			cur, lerr := latestItem(c, k, it.ID)
+			if errors.Is(lerr, errItemGone) || (lerr == nil && !hasUnconfirmed(cur.Data, nw)) {
+				return fmt.Errorf("the device has the NEW password %q, but saving it failed (%w) and the item does not hold it any more: write it down and save it in the web vault", nw, err)
+			}
+		}
+		return fmt.Errorf("the device has the NEW password, but making it the item's password failed (%w): it is in the item's hidden field %q; move it to the password in the web vault", err, unconfirmedField)
 	}
 	report(c, it.ID, "rotated")
-	if verifyErr != nil {
-		return fmt.Errorf("changed and saved, but signing in with the new password failed (%v); the old one is in the item's history", verifyErr)
-	}
 	return nil
 }
 
-// unconfirmedField is the item field that holds a new password when it is
-// not known whether the device took it.
+// unconfirmedField is the item field that holds a new password until it is
+// known that the device took it (its name goes on with the time).
 const unconfirmedField = "New password (not confirmed)"
 
-// keepUnconfirmed saves a new password the device may or may not have
-// taken as a hidden field of the item; the item's password stays. A field
-// left by an earlier attempt keeps its place in the list, so no password
-// that may be the right one is lost.
-func keepUnconfirmed(c *config, k *keys, it rawItem, nw string, cause error) error {
+// keepUnconfirmed saves a new password the device may get as a hidden field
+// of the item; the item's password stays. A field left by an earlier
+// attempt keeps its place in the list, so no password that may be the right
+// one is lost.
+func keepUnconfirmed(c *config, k *keys, it rawItem, old, nw string) (rawItem, error) {
 	name := unconfirmedField + " " + time.Now().UTC().Format("2006-01-02 15:04 UTC")
-	err := saveChange(c, k, it, it.str("login", "password"), func(d map[string]any) {
+	return saveChange(c, k, it, change{old: old, apply: func(d map[string]any) {
 		fields, _ := d["fields"].([]any)
 		d["fields"] = append(fields, map[string]any{"name": name, "value": nw, "hidden": true})
-	})
-	if err != nil {
-		return fmt.Errorf("%w; the device answers to neither password now and may have the NEW password %q, but saving it failed (%v): write it down", cause, nw, err)
-	}
-	return fmt.Errorf("%w; the device answers to neither password now. It may have the new one: that is saved in the item as the hidden field %q", cause, unconfirmedField)
+	}, done: func(d map[string]any) bool { return hasUnconfirmed(d, nw) }}, nil)
 }
 
-// saveItem saves the rotated item, naming the vault key it is sealed with.
-// Servers before 0.9.11 do not know key_version and refuse the request
-// ("bad_request")
-// although nothing else is wrong; the device already has the new password
-// then, so the save is repeated without it (those servers do not check the
-// key anyway). A newer server answers a stale key with 409, never this.
-func saveItem(c *config, it rawItem, sealed string) error {
+// dropUnconfirmed removes the field again when the device keeps the old
+// password, and returns the cause.
+func dropUnconfirmed(c *config, k *keys, it rawItem, nw string, cause error) error {
+	_, err := saveChange(c, k, it, change{old: it.str("login", "password"),
+		apply: func(d map[string]any) { removeUnconfirmed(d, nw) },
+		done:  func(d map[string]any) bool { return !hasUnconfirmed(d, nw) }}, saveWaits)
+	if err != nil {
+		return fmt.Errorf("%w; the hidden field %q could not be removed from the item (%v): the device does not have that password", cause, unconfirmedField, err)
+	}
+	return cause
+}
+
+// isUnconfirmed tells whether a field holds this new password. Fields of
+// earlier attempts hold others and stay.
+func isUnconfirmed(field any, nw string) bool {
+	f, _ := field.(map[string]any)
+	name, _ := f["name"].(string)
+	return strings.HasPrefix(name, unconfirmedField) && f["value"] == nw
+}
+
+func hasUnconfirmed(d map[string]any, nw string) bool {
+	fields, _ := d["fields"].([]any)
+	return slices.ContainsFunc(fields, func(f any) bool { return isUnconfirmed(f, nw) })
+}
+
+func removeUnconfirmed(d map[string]any, nw string) {
+	if fields, ok := d["fields"].([]any); ok {
+		d["fields"] = slices.DeleteFunc(fields, func(f any) bool { return isUnconfirmed(f, nw) })
+	}
+}
+
+// saveItem saves the item, naming the vault key it is sealed with, and
+// returns its new revision. Servers before 0.9.11 do not know key_version
+// and refuse the request ("bad_request") although nothing else is wrong; the
+// save is repeated without it then (those servers do not check the key
+// anyway). A newer server answers a stale key with 409, never this.
+func saveItem(c *config, it rawItem, sealed string) (int64, error) {
 	body := map[string]any{"vault_id": it.VaultID, "data": sealed, "revision": it.Revision, "key_version": it.KeyVersion}
-	err := call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, nil)
+	var res struct {
+		Revision int64 `json:"revision"`
+	}
+	err := call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, &res)
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == http.StatusBadRequest && ae.Code == "bad_request" {
 		delete(body, "key_version")
-		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, nil)
+		err = call(c.Server, c.Token, "PUT", "/api/items/"+it.ID, body, &res)
 	}
-	return err
+	return res.Revision, err
 }
 
 // ---- SSH
@@ -542,8 +719,10 @@ func changeOnDevice(method, addr, user, old, nw string) error {
 			return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(v) + `"`
 		}
 		err = s.Run("/password old-password=" + q(old) + " new-password=" + q(nw) + " confirm-new-password=" + q(nw))
-		if err == nil && strings.Contains(strings.ToLower(out.String()), "failure") {
-			err = errors.New(strings.TrimSpace(out.String()))
+		if err == nil && strings.TrimSpace(out.String()) != "" {
+			// it says nothing when it worked, and refuses with a text and no
+			// error status ("failure: …", "not enough permissions (9)")
+			err = errors.New("RouterOS answered")
 		}
 	case "windows":
 		err = s.Run("powershell -NoProfile -NonInteractive -EncodedCommand " + utf16Base64(windowsChange(user, old, nw)))
