@@ -79,8 +79,9 @@ type Server struct {
 	backups backupRunner
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
-	// requestMails limits the requests of a user that send e-mails.
-	requestMails rateCounter
+	// requestMails and emergencyMails limit the requests of a user that
+	// send e-mails.
+	requestMails, emergencyMails rateCounter
 	// ssoGroups are the groups of people the identity provider confirmed,
 	// until their master password was right too.
 	ssoGroups pendingGroups

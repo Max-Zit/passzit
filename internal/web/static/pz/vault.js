@@ -18,6 +18,7 @@ import { initRequests, openRequests, refreshCount as refreshRequests } from "./r
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 import { tidyItem, vaultKeyState, vaultKeySeen } from "./item.js";
+import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, siteMenu, leaveArrange } from "./arrange.js";
 
 // The largest sealed item the server takes (store.MaxItemData).
 const MAX_ITEM_DATA = 96 << 10;
@@ -59,6 +60,7 @@ async function start() {
   initSends({ dialog, fmtDate });
   initRequests({ S, render, sync, dialog, fmtDate });
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
+  initArrange({ S, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
   await loadTexts();
   wireLogout();
   let keys = null;
@@ -261,6 +263,7 @@ function wipeScreen() {
   S.vaults.clear(); S.items.clear(); S.folders.clear();
   S.editing = null; S.showing = false; S.selected = "";
   curItem = null; detailDlg = null; editDlg = null;
+  leaveArrange();
   for (const d of document.querySelectorAll("dialog")) d.remove();
   root.replaceChildren();
 }
@@ -278,7 +281,12 @@ const activity = (fromTab) => {
   clearTimeout(lockTimer);
   // 0: no automatic lock (until the browser closes or the user locks)
   const mins = +document.body.dataset.lock || 0;
-  if (mins > 0) lockTimer = setTimeout(() => { if (S.keys) lock(); }, mins * 60 * 1000);
+  // another tab may have been used since: then for the time that is left
+  const over = () => {
+    const left = idleLeft();
+    if (left > 0) lockTimer = setTimeout(over, left + 100); else if (S.keys) lock();
+  };
+  if (mins > 0) lockTimer = setTimeout(over, mins * 60 * 1000);
   // the other vault tabs stay open while this one is used (at most every 15 s)
   if (fromTab !== true && Date.now() - toldTabs > 15000) { toldTabs = Date.now(); tellTabs("activity"); }
 };
@@ -295,7 +303,13 @@ function stopTimers() {
   clearInterval(pollTimer);
 }
 
+// a computer that slept past the time: locked before anybody touches it
+function wakeUp() { if (S.keys && idleLeft() === 0) lock(); }
+document.addEventListener("visibilitychange", wakeUp);
+window.addEventListener("focus", wakeUp);
+
 async function poll() {
+  wakeUp();
   if (document.hidden || !S.keys || S.editing) return;
   try {
     const { revision } = await api("GET", "/api/revision");
@@ -720,9 +734,8 @@ function visibleItems() {
 }
 
 function render() {
-  if (!S.keys) return;
-  const grid = el("div", { class: "vgrid" }, renderFilters(), renderList());
-  root.replaceChildren(grid);
+  if (!S.keys || holdRender()) return;
+  vaultGrid(root, renderFilters(), renderList());
   syncDetails();
   syncEditor();
 }
@@ -852,8 +865,8 @@ function count(view, vaultID) {
 function renderFilters() {
   const link = (view, label, ic, vaultID) => {
     const on = S.view === view && (view !== "vault" || S.vault === vaultID);
-    return el("a", { href: "#", class: on ? "on" : "", onclick: (ev) => {
-      ev.preventDefault(); S.view = view; if (vaultID) S.vault = vaultID; S.kind = ""; S.cwd = ""; S.selected = ""; S.editing = null; render();
+    return el("a", { href: "#", class: on ? "on" : "", title: label, onclick: (ev) => {
+      ev.preventDefault(); clearMarks(); S.view = view; if (vaultID) S.vault = vaultID; S.kind = ""; S.cwd = ""; S.selected = ""; S.editing = null; render();
     } }, icon(ic), el("span", { text: label }), el("small", { text: String(count(view, vaultID)) }));
   };
   const nav = el("nav", { class: "vfilters", "aria-label": t("Filters") });
@@ -862,6 +875,7 @@ function renderFilters() {
   const vaultLink = (id, v) => {
     const a = link("vault", vaultLabel(id), v.kind === "personal" ? "lock" : "users", id);
     if (v.needsRotation && v.rights === "manage") a.append(el("span", { class: "dot warn", title: t("Needs a new key") }));
+    dropPlace(a, () => ({ vault: id, folder: "", mark: a }));
     return a;
   };
   const all = [...S.vaults.entries()];
@@ -873,15 +887,15 @@ function renderFilters() {
       ? el("button", { type: "button", class: "iconbtn sm", title: t("New shared vault"), "aria-label": t("New shared vault"), onclick: createVault }, icon("plus")) : null));
   }
   for (const [id, v] of teams) nav.append(vaultLink(id, v));
-  if (!teams.length && canCreate) nav.append(el("a", { href: "#", class: "muted", onclick: (ev) => { ev.preventDefault(); createVault(); } }, icon("plus"), el("span", { text: t("New shared vault") })));
+  if (!teams.length && canCreate) nav.append(el("a", { href: "#", class: "muted", title: t("New shared vault"), onclick: (ev) => { ev.preventDefault(); createVault(); } }, icon("plus"), el("span", { text: t("New shared vault") })));
   nav.append(...[el("span", { class: "navlabel brk" }), link("trash", t("Trash"), "trash"),
     el("span", { class: "navlabel", text: t("Tools") }),
-    el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); openHealth(); } }, icon("shield"), el("span", { text: t("Password health") })),
-    el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); openRequests(""); } }, icon("users"), el("span", { text: t("Access requests") }),
+    el("a", { href: "#", title: t("Password health"), onclick: (ev) => { ev.preventDefault(); openHealth(); } }, icon("shield"), el("span", { text: t("Password health") })),
+    el("a", { href: "#", title: t("Access requests"), onclick: (ev) => { ev.preventDefault(); openRequests(""); } }, icon("users"), el("span", { text: t("Access requests") }),
       S.requestsWaiting ? el("small", { class: "badge warn", title: t("Waiting for your decision"), text: String(S.requestsWaiting) }) : null),
-    S.acct.no_sends ? null : el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); openSends(""); } }, icon("link"), el("span", { text: t("Secret links") })),
-    el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); openImport(); } }, icon("upload"), el("span", { text: t("Import") })),
-    S.acct.no_export ? null : el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); openExport(); } }, icon("download"), el("span", { text: t("Export") }))].filter(Boolean));
+    S.acct.no_sends ? null : el("a", { href: "#", title: t("Secret links"), onclick: (ev) => { ev.preventDefault(); openSends(""); } }, icon("link"), el("span", { text: t("Secret links") })),
+    el("a", { href: "#", title: t("Import"), onclick: (ev) => { ev.preventDefault(); openImport(); } }, icon("upload"), el("span", { text: t("Import") })),
+    S.acct.no_export ? null : el("a", { href: "#", title: t("Export"), onclick: (ev) => { ev.preventDefault(); openExport(); } }, icon("download"), el("span", { text: t("Export") }))].filter(Boolean));
   return nav;
 }
 
@@ -906,6 +920,7 @@ function renderList() {
   const refresh = () => {
     const list = document.getElementById("vlist-items");
     if (list) list.replaceChildren(...listRows());
+    refreshMarks();
   };
   search.addEventListener("input", () => { S.q = search.value; refresh(); });
   const scope = el("button", { type: "button", class: "iconbtn sm" + (S.qAll ? " on" : ""), "aria-pressed": String(!!S.qAll),
@@ -932,11 +947,23 @@ function renderList() {
   tools.append(actions);
   if (S.view === "trash") tools.append(el("small", { class: "muted", text: t("Items in the trash are deleted after %d days.", S.acct.trash_days || 30) }));
   const banner = S.view === "vault" ? olderBanner(S.vault) || rotateBanner(S.vault) : null;
-  return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), el("ul", { class: "vitems", id: "vlist-items" }, ...listRows()));
+  const ul = el("ul", { class: "vitems", id: "vlist-items" }, ...listRows());
+  // dropped on a folder or on an item in it: into that folder; anywhere
+  // else in the list: to the top of the vault. A search result shows no
+  // places, so nothing can be dropped there.
+  dropPlace(ul, (ev) => {
+    if (S.view !== "vault" || searching()) return null;
+    const li = ev.target.closest ? ev.target.closest("li[data-in]") : null;
+    const folder = li ? li.dataset.in : "";
+    const row = folder ? [...ul.children].find((x) => x.dataset.folder === folder) : null;
+    return { vault: S.vault, folder, mark: row || ul };
+  });
+  if (S.view === "vault") dropPlace(tools, () => ({ vault: S.vault, folder: "", mark: tools }));
+  return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), markBar(), ul);
 }
 
 // KIND_ICONS are the list icons of the kinds of items.
-const KIND_ICONS = { web: "globe", cred: "idcard", rdp: "monitor", ssh: "terminal", winscp: "folderopen", winbox: "router", vnc: "screen", telnet: "terminal", sshkey: "key", note: "note", card: "card", identity: "user" };
+const KIND_ICONS = { web: "globe", cred: "idcard", rdp: "monitor", ssh: "terminal", winscp: "folderopen", winbox: "router", vnc: "screens", telnet: "plug", sshkey: "key", note: "note", card: "card", identity: "user" };
 
 // kindOf is the KINDS key of an item: devices by the program that opens
 // them, logins by whether they belong to a website.
@@ -963,8 +990,8 @@ function kindBar() {
     counts.set(k, (counts.get(k) || 0) + 1);
   }
   const PLURAL = { web: t("Websites"), cred: t("Credentials"), rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet", sshkey: t("SSH keys"), note: t("Secure notes"), card: t("Cards"), identity: t("Identities") };
-  const chip = (key, label, ic, n) => el("button", { type: "button", class: "kchip" + (S.kind === key ? " on" : ""), "aria-pressed": String(S.kind === key),
-    onclick: () => { S.kind = S.kind === key && key ? "" : key; S.selected = ""; S.editing = null; render(); } },
+  const chip = (key, label, ic, n) => el("button", { type: "button", class: "kchip" + (S.kind === key ? " on" : ""), "aria-pressed": String(S.kind === key), dataset: { kind: key },
+    onclick: () => { clearMarks(); S.kind = S.kind === key && key ? "" : key; S.selected = ""; S.editing = null; render(); } },
     ic ? icon(ic) : null, el("span", { text: label }), el("small", { text: String(n) }));
   const bar = el("div", { class: "kindbar", role: "toolbar", "aria-label": t("Kinds of items") }, chip("", t("All"), "", all));
   if (fav) bar.append(chip("fav", t("Favorites"), "star", fav));
@@ -975,16 +1002,42 @@ function kindBar() {
 // TOOL_NAMES name the programs of connections on buttons.
 const TOOL_NAMES = { rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet" };
 
+// kindTag is the short word for the kind of an item next to its name.
+function kindTag(k) {
+  const word = TOOL_NAMES[k] || { web: "Web", cred: t("Login"), sshkey: t("SSH key"), note: t("Secure note"), card: t("Card"), identity: t("Identity") }[k];
+  return word ? el("span", { class: "vtag", dataset: { kind: k }, text: word }) : null;
+}
+
+// sitesOf are the websites of a login that can be opened.
+function sitesOf(d) {
+  const out = [];
+  for (const u of (d && d.type === "login" && d.login && d.login.urls) || []) {
+    const href = safeHref(u);
+    if (href && !out.some((x) => x.href === href)) out.push({ href, text: u });
+  }
+  return out;
+}
+
 function itemRow(it, depth, extra) {
   const d = it.data || {};
+  const kind = kindOf(d);
   const sub = [subtitle(d), extra].filter(Boolean).join(" · ");
-  const rowBtn = (ic, label, fn) => el("button", { type: "button", class: "iconbtn sm", title: label, "aria-label": label,
-    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(); }, ondblclick: (ev) => ev.stopPropagation() }, icon(ic));
+  const rowBtn = (ic, label, fn, k) => el("button", { type: "button", class: "iconbtn sm" + (k ? " kindbtn" : ""), title: label, "aria-label": label, dataset: k ? { kind: k } : {},
+    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(ev.currentTarget); }, ondblclick: (ev) => ev.stopPropagation() }, icon(ic));
   const acts = el("span", { class: "vacts" });
   if (it.data && !it.deleted_at) {
     const l = d.login || {};
-    if (d.connect && d.connect.tool) acts.append(rowBtn("terminal", t("Connect with %s", TOOL_NAMES[d.connect.tool] || d.connect.tool), () => connectItem(it)));
-    else if (kindOf(d) === "web") acts.append(rowBtn("external", t("Open"), () => openItem(it)));
+    if (d.connect && d.connect.tool) acts.append(rowBtn(KIND_ICONS[d.connect.tool] || "terminal", t("Connect with %s", TOOL_NAMES[d.connect.tool] || d.connect.tool), () => connectItem(it), d.connect.tool));
+    // its websites, also of a device: one opens at once, several are listed
+    const sites = sitesOf(d);
+    if (sites.length === 1) acts.append(rowBtn("globe", t("Open the website"), () => window.open(sites[0].href, "_blank", "noopener,noreferrer"), "web"));
+    else if (sites.length) {
+      const b = rowBtn("globe", t("Open one of %d websites", sites.length), (btn) => siteMenu(btn, sites), "web");
+      b.append(el("small", { text: String(sites.length) }));
+      b.setAttribute("aria-haspopup", "menu");
+      b.setAttribute("aria-expanded", "false");
+      acts.append(b);
+    }
     if (l.username) acts.append(rowBtn("user", t("Copy the user name"), () => copy(l.username, false)));
     if (l.password) acts.append(rowBtn("key", t("Copy the password"), () => { reportUse(it, "copy"); copy(l.password, true); }));
     if (canEditItem(it)) acts.append(rowBtn("edit", t("Edit"), () => { S.selected = it.id; startEdit(it); }));
@@ -993,18 +1046,21 @@ function itemRow(it, depth, extra) {
   const a = el("a", { href: "#", class: it.id === S.selected ? "on" : "", title: t("Double-click to open"),
     onclick: (ev) => {
       ev.preventDefault();
+      if (clickItem(ev, it.id)) return;
       // select without rebuilding the list, so a double click stays on this row
       S.selected = it.id; S.cwd = d.folder || "";
       for (const x of document.querySelectorAll("#vlist-items a.on")) x.classList.remove("on");
       ev.currentTarget.classList.add("on");
     },
-    ondblclick: (ev) => { ev.preventDefault(); openItem(it); },
-    onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); openItem(it); } } },
+    ondblclick: (ev) => { ev.preventDefault(); if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) openItem(it); },
+    onkeydown: (ev) => { if (ev.key === "Enter" && ev.target === ev.currentTarget) { ev.preventDefault(); openItem(it); } } },
     avatar(it, ""),
-    el("span", { class: "vname" }, el("b", { text: itemName(it) }), el("small", { text: sub })),
+    el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it), title: itemName(it) }), it.data ? kindTag(kind) : null), el("small", { text: sub })),
     d.favorite ? el("span", { class: "vfav", title: t("Favorite") }, icon("star")) : null, acts);
   if (depth) a.style.setProperty("--depth", String(depth));
-  return el("li", null, a);
+  dragItem(a, it, KIND_ICONS[kind] || "key");
+  const inside = folderOf(it);
+  return el("li", { dataset: { item: it.id, in: inside ? inside.id : "" } }, a);
 }
 
 function listRows() {
@@ -1046,17 +1102,22 @@ function listRows() {
       if (seen.has(f.id)) continue;
       seen.add(f.id);
       const closed = S.closed.has(f.id);
-      const btn = el("button", { type: "button", class: "vfolder" + (S.cwd === f.id ? " on" : ""), "aria-expanded": String(!closed), onclick: () => {
+      const open = () => {
         if (S.cwd === f.id || closed) { if (closed) S.closed.delete(f.id); else S.closed.add(f.id); }
         S.cwd = f.id;
         render();
-      } }, icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderKind(f).icon)), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
+      };
+      // not a <button>: Firefox does not drag those
+      const btn = el("div", { role: "button", tabindex: "0", class: "vfolder" + (S.cwd === f.id ? " on" : ""), "aria-expanded": String(!closed), onclick: open,
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderKind(f).icon)), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
       if (depth) btn.style.setProperty("--depth", String(depth));
+      dragFolder(btn, f, folderKind(f).icon);
       const acts = editable ? el("span", { class: "vfacts" },
         button("", { class: "ghost sm", icon: "folderplus", aria: t("New folder in %s", f.data.name), title: t("New folder in %s", f.data.name), onclick: () => newVaultFolder(S.vault, f.id) }),
+        button("", { class: "ghost sm", icon: "move", aria: t("Move the folder"), title: t("Move the folder"), onclick: () => moveDialog({ items: [], folder: f.id }) }),
         button("", { class: "ghost sm", icon: "edit", aria: t("Edit the folder"), title: t("Edit the folder"), onclick: () => editVaultFolder(f) }),
         button("", { class: "ghost sm", icon: "trash", aria: t("Delete the folder"), title: t("Delete the folder"), onclick: () => deleteVaultFolder(f) })) : null;
-      out.push(el("li", { class: "vgroup" }, btn, acts));
+      out.push(el("li", { class: "vgroup", dataset: { folder: f.id, in: f.id } }, btn, acts));
       if (!closed) walk(f.id, depth + 1, seen);
     }
     for (const it of inside.get(parent) || []) out.push(itemRow(it, depth, ""));
@@ -1189,6 +1250,7 @@ function itemActions(it) {
   }
   return el("div", { class: "row vactions" },
     it.data ? button(t("Edit"), { class: "primary", icon: "edit", onclick: () => startEdit(it) }) : null,
+    it.data ? button(t("Move to…"), { class: "ghost", icon: "move", onclick: () => moveDialog({ items: [it.id] }) }) : null,
     send,
     button(t("Move to the trash"), { class: "ghost", icon: "trash", onclick: () => act(it, "trash", t("Moved to the trash.")) }));
 }
@@ -1299,8 +1361,8 @@ const KINDS = [
   { key: "sshkey", label: "SSH key", hint: "A key pair for SSH sign-in", icon: "key", type: "sshkey", tool: "ssh" },
   { key: "winbox", label: "WinBox (MikroTik)", hint: "MikroTik routers and switches", icon: "router", type: "login", tool: "winbox" },
   { key: "winscp", label: "WinSCP (SFTP)", hint: "Files on servers over SFTP", icon: "folderopen", type: "login", tool: "winscp" },
-  { key: "vnc", label: "VNC", hint: "Screens of computers with a VNC server", icon: "screen", type: "login", tool: "vnc" },
-  { key: "telnet", label: "Telnet", hint: "Older switches and devices", icon: "terminal", type: "login", tool: "telnet" },
+  { key: "vnc", label: "VNC", hint: "Screens of computers with a VNC server", icon: "screens", type: "login", tool: "vnc" },
+  { key: "telnet", label: "Telnet", hint: "Older switches and devices", icon: "plug", type: "login", tool: "telnet" },
   { key: "note", label: "Secure note", hint: "Encrypted text", icon: "note", type: "note" },
   { key: "card", label: "Card", hint: "Payment card", icon: "card", type: "card" },
   { key: "identity", label: "Identity", hint: "Name, address and contact details", icon: "user", type: "identity" },
@@ -1328,7 +1390,7 @@ function renderChooser() {
   return el("div", { class: "stack" },
     el("h2", { text: t("New item") }),
     el("p", { class: "muted", text: t("What do you want to save?") }),
-    el("div", { class: "kinds" }, ...KINDS.map((k) => el("button", { type: "button", class: "kind", onclick: () => startEdit(null, k) },
+    el("div", { class: "kinds" }, ...KINDS.map((k) => el("button", { type: "button", class: "kind", dataset: { kind: k.key }, onclick: () => startEdit(null, k) },
       icon(k.icon), el("span", null, el("b", { text: t(k.label) }), el("small", { text: t(k.hint) }))))),
     el("div", { class: "row vactions" }, button(t("Cancel"), { class: "ghost", onclick: () => { S.editing = null; render(); } })));
 }
@@ -1388,6 +1450,7 @@ function renderEditor() {
   const idFields = {};
   const idInput = (k, label) => { idFields[k] = inp(k, p[k]); return el("label", null, label, idFields[k]); };
   const identityPart = el("div", { class: "stack" },
+    el("div", { class: "grid2" }, idInput("title", t("Title")), idInput("middle", t("Middle name"))),
     el("div", { class: "grid2" }, idInput("first", t("First name")), idInput("last", t("Last name"))),
     el("div", { class: "grid2" }, idInput("email", t("E-mail address")), idInput("phone", t("Phone"))),
     el("div", { class: "grid2" }, idInput("company", t("Company")), idInput("username", t("User name"))),
@@ -1449,10 +1512,20 @@ function renderEditor() {
   const fields = el("div", { class: "rows" });
   const addField = (f) => {
     const n = el("input", { value: f.name, placeholder: t("Name"), maxlength: 100, "aria-label": t("Name") });
-    const v = el("input", { value: f.value, placeholder: t("Value"), type: f.hidden ? "password" : "text", "aria-label": t("Value"), autocomplete: "off" });
-    const h = el("input", { type: "checkbox", checked: f.hidden, onchange: () => { v.type = h.checked ? "password" : "text"; } });
-    fields.append(el("div", { class: "rowline field3" }, n, v, el("label", { class: "check", title: t("Hidden") }, h, " " + t("Hidden")),
-      el("button", { type: "button", class: "iconbtn", "aria-label": t("Remove"), onclick: (ev) => ev.currentTarget.parentElement.remove() }, icon("x"))));
+    // a value of several lines (a key, a list of codes) keeps them: an
+    // <input> would join them
+    const lines = /[\r\n]/.test(f.value || "");
+    const v = lines ? el("textarea", { rows: 4, placeholder: t("Value"), "aria-label": t("Value"), autocomplete: "off", spellcheck: "false", class: "mono" }, f.value)
+      : el("input", { value: f.value, placeholder: t("Value"), type: f.hidden ? "password" : "text", "aria-label": t("Value"), autocomplete: "off" });
+    const mask = () => { if (lines) v.classList.toggle("masked", h.checked); else v.type = h.checked ? "password" : "text"; };
+    const h = el("input", { type: "checkbox", checked: f.hidden, onchange: mask });
+    mask();
+    const was = v.value;
+    const row = el("div", { class: "rowline field3" }, n, v, el("label", { class: "check", title: t("Hidden") }, h, " " + t("Hidden")),
+      el("button", { type: "button", class: "iconbtn", "aria-label": t("Remove"), onclick: (ev) => ev.currentTarget.parentElement.remove() }, icon("x")));
+    // what nobody changed goes back exactly as it was
+    row.pzField = () => ({ name: n.value.trim(), value: v.value === was ? f.value || "" : v.value, hidden: h.checked });
+    fields.append(row);
   };
   for (const f of d.fields || []) addField(f);
   const fav = el("input", { type: "checkbox", checked: d.favorite });
@@ -1480,7 +1553,7 @@ function renderEditor() {
     let pwChanged = false;
     const out = Object.assign({}, old || {}, {
       type: type.value, name: name.value.trim(), folder: folder.value, favorite: fav.checked, notes: notes.value,
-      fields: [...fields.children].map((r) => { const i = r.querySelectorAll("input"); return { name: i[0].value.trim(), value: i[1].value, hidden: i[2].checked }; }).filter((f) => f.name || f.value),
+      fields: [...fields.children].map((r) => r.pzField()).filter((f) => f.name || f.value),
       history: old && old.history ? old.history.slice() : [],
       passwordChanged: old && old.passwordChanged || "",
     });

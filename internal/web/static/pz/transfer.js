@@ -95,7 +95,7 @@ const HEADERS = {
 const NOISE = new Set(["httprealm", "formactionorigin", "guid", "timecreated", "timelastused", "timepasswordchanged", "createtime", "modifytime",
   "created", "modified", "last modified", "created at", "updated at", "icon", "reprompt", "archived"]);
 // (RfFields: RoboForm's own list of form fields, passwords included)
-const SECRETISH = /pass|pwd|secret|token|\bpin\b|code|cvv|cvc|key|otp|kennwort|wachtwoord|contrase|senha|has[łl]o|lozink|парол|^rffields/i;
+const SECRETISH = /pass|pwd|secret|token|\bpin\b|code|cvv|cvc|key|otp|kennwort|wachtwoord|contrase|senha|has[łl]o|lozink|парол|heslo|[şs]ifre|parola|\bclave\b|密码|密碼|パスワード|^rffields/i;
 
 // columns finds the columns of each value, the preferred one first.
 function columns(header) {
@@ -186,7 +186,8 @@ export function fromCSV(text) {
     it.login.username = get(r, "username");
     it.login.password = get(r, "password");
     it.login.totp = get(r, "totp");
-    it.login.urls = lastpassNote ? [] : splitURLs(url);
+    // our own export has one address per line; a comma belongs to it
+    it.login.urls = lastpassNote ? [] : own ? url.split(/[\r\n]+/) : splitURLs(url);
     const exact = jsonCol >= 0 ? ownFields(unescape(r[jsonCol] || "")) : null;
     if (exact) it.fields = exact;
     else {
@@ -350,5 +351,6 @@ export function dedupeKey(d) {
   const l = d.login || {};
   return [d.type, (d.name || "").toLowerCase(), (l.username || "").toLowerCase(), hostName((l.urls || [])[0] || ""), l.password || "", d.type === "note" ? d.notes : "",
     // cards, identities and keys are told apart by what they hold
-    ...[d.card, d.identity, d.ssh].map((x) => (x ? Object.keys(x).sort().map((k) => x[k] || "").join("\u0001") : ""))].join("\u0000");
+    // (without the empty parts, so a part that came with a later version changes nothing)
+    ...[d.card, d.identity, d.ssh].map((x) => (x ? Object.keys(x).sort().filter((k) => x[k]).map((k) => k + "=" + x[k]).join("\u0001") : ""))].join("\u0000");
 }

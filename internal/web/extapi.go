@@ -72,7 +72,7 @@ func (s *Server) apiExtLogin(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
-		s.guard.fail(r.Context(), ip, q.Email, "master password (extension)")
+		s.guard.fail(r.Context(), ip, countedName(q.Email), "master password (extension)")
 		s.auditAs(r, q.Email, "login.failed", "user:"+q.Email, "wrong e-mail address or master password (extension)")
 		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "Wrong e-mail address or master password."))
 		return

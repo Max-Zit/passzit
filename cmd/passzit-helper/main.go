@@ -121,9 +121,12 @@ func run(a *connect.Action) error {
 	}
 	// A password the user saved in Windows for this computer stays: ours
 	// would replace it and be removed after a while, and Windows does not
-	// give a saved one back. The extension puts ours on the clipboard then.
+	// give a saved one back. The extension puts ours on the clipboard then,
+	// and Remote Desktop has to ask: by itself it would sign in as the
+	// saved user, who may be another one than the item's.
 	if a.Cred != nil && savedCred(a.Cred.Target) {
 		a.Cred, a.Response.Copy = nil, "password"
+		args = append(args, "/prompt")
 	}
 	if a.Cred != nil {
 		if err := writeCred(a.Cred); err != nil {

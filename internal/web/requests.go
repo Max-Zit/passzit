@@ -48,6 +48,7 @@ func (s *Server) apiCreateRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := s.store.CreateAccessRequest(r.Context(), u.ID, q)
 	if err != nil {
+		s.requestMails.back(u.ID)
 		s.requestErr(w, r, err)
 		return
 	}

@@ -381,7 +381,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 			s.serverError(w, r, err)
 			return
 		}
-		s.guard.fail(r.Context(), ip, q.Email, "master password")
+		s.guard.fail(r.Context(), ip, countedName(q.Email), "master password")
 		s.auditAs(r, q.Email, "login.failed", "user:"+q.Email, "wrong e-mail address or master password")
 		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "Wrong e-mail address or master password."))
 		return
@@ -813,7 +813,7 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func() {
-		s.guard.fail(r.Context(), clientIP(r), q.Email, "recovery key")
+		s.guard.fail(r.Context(), clientIP(r), countedName(q.Email), "recovery key")
 		s.auditAs(r, q.Email, "recover.failed", "user:"+q.Email, "wrong recovery key or code")
 		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The e-mail address, the recovery key or the code is wrong."))
 	}
@@ -1040,6 +1040,16 @@ func (g *loginGuard) blocked(ctx context.Context, ip string) time.Time {
 		return g.now().Add(time.Minute)
 	}
 	return until
+}
+
+// countedName is the sign-in name failed attempts count for: only an e-mail
+// address, since secret links are counted beside the users ("send:<id>") and
+// nobody shall close one through the sign-in.
+func countedName(email string) string {
+	if !strings.Contains(email, "@") {
+		return ""
+	}
+	return email
 }
 
 func (g *loginGuard) userThrottled(username string) bool {

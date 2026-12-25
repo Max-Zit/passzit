@@ -139,7 +139,7 @@ onSubmit("f-login", async (f) => {
   // second factor (the wrapped keys are only given to a full session).
   // Only the wrap key waits for it, not the master password.
   forgetWrap();
-  acct = { wrap };
+  acct = { wrap, email, kdf: pre.kdf };
   wrapTimer = setTimeout(forgetWrap, 15 * 60 * 1000);
   f.password.value = "";
   await afterPassword(res.next);
@@ -171,7 +171,7 @@ async function unlockAfterLogin() {
   if (!acct) throw new Error(t("Sign in again."));
   const a = await api("GET", "/api/account");
   const keys = await pz.unlockAccount(acct.wrap, a);
-  kdfKeep(a.email, a.kdf);
+  kdfKeep(acct.email, acct.kdf); // the one asked about and used
   forgetWrap();
   pending = keys;
   await finish();
@@ -266,10 +266,16 @@ onSubmit("f-recover", async (f) => {
   } catch (e) {
     throw new Error(t("The recovery key does not open this account."));
   }
-  const keys = await deriving(null, () => pz.rewrap(pw, accountKey, pz.kdfAtLeast(start.kdf)));
-  pz.wipe(accountKey);
-  step("recover");
   recovering = { email, key: f.recovery.value, start };
+  const kdf = pz.kdfAtLeast(start.kdf);
+  let keys;
+  try {
+    await kdfAsk(email, kdf);
+    keys = await deriving(null, () => pz.rewrap(pw, accountKey, kdf));
+  } finally {
+    pz.wipe(accountKey);
+  }
+  step("recover");
   try {
     await api("POST", "/api/recover/finish", Object.assign({ ticket: start.ticket }, keys));
   } catch (e) {

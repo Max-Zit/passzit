@@ -148,6 +148,9 @@ const ICONS = {
   screen: ["M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z", "M8 20h8M12 16v4", "m9 10 2 2 4-4"],
   chevr: ["m9 18 6-6-6-6"],
   chevd: ["m6 9 6 6 6-6"],
+  chevl: ["m15 18-6-6 6-6"],
+  screens: ["M9 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-1", "M4 7h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z", "M6 21h7"],
+  plug: ["M9 3v5M15 3v5", "M6 8h12v3a6 6 0 0 1-12 0V8Z", "M12 17v4"],
   qr: ["M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z", "M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2h-2"],
   clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 7v5l3 2"],
   shield: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z", "m9 12 2 2 4-4"],
@@ -340,12 +343,12 @@ export function hasKeys() { try { return !!sessionStorage.getItem(KEYS); } catch
 // the vault, while the computer sleeps and after the browser was closed.
 
 const ACTIVE = "pz.active";
-let touched = 0;
+let touched = 0, kept = true;
 
 export function touch(now) {
   if (!now && Date.now() - touched < 5000) return;
   touched = Date.now();
-  try { localStorage.setItem(ACTIVE, String(touched)); } catch (e) { /* no storage: the timer of the page alone */ }
+  try { localStorage.setItem(ACTIVE, String(touched)); kept = true; } catch (e) { kept = false; /* no storage: this page alone */ }
 }
 
 // idleLeft is how many milliseconds are left until the lock (0: it is
@@ -355,6 +358,7 @@ export function idleLeft() {
   if (mins <= 0) return null;
   let at;
   try { at = +localStorage.getItem(ACTIVE) || 0; } catch (e) { return null; }
+  if (!kept) at = Math.max(at, touched);
   const age = Date.now() - at;
   // a time in the future: the clock was changed, so nothing is known
   return age < -60000 ? 0 : Math.max(0, mins * 60000 - age);
@@ -365,6 +369,7 @@ export async function saveKeys(keys) {
   const { key } = await api("GET", "/api/session/key");
   const blob = await pz.sealJSON(pz.unb64u(key), { a: pz.b64u(keys.accountKey), p: pz.b64u(keys.privateKey), u: pz.b64u(keys.publicKey) }, pz.AAD.session());
   sessionStorage.setItem(KEYS, blob);
+  window.dispatchEvent(new Event("pz-unlocked"));
 }
 
 export async function loadKeys() {
@@ -443,10 +448,14 @@ export function kdfKeep(email, kdf) {
   try { localStorage.setItem(kdfName(email), JSON.stringify(k)); } catch (e) { /* no storage */ }
 }
 
+// ownEmail is the address this page was opened for: the memory is looked up
+// under it, not under one that comes with the settings it is to check.
+const ownEmail = (acct) => document.body.dataset.email || acct.email;
+
 // myAccount loads the own account for a step that uses the master password.
 export async function myAccount() {
   const acct = await api("GET", "/api/account");
-  await kdfAsk(acct.email, acct.kdf);
+  await kdfAsk(ownEmail(acct), acct.kdf);
   return acct;
 }
 
@@ -457,7 +466,7 @@ export async function unlockWithPassword(acct, password) {
   const { auth, wrap } = await pz.keysFromPassword(password, salt, acct.kdf);
   try {
     const keys = await pz.unlockAccount(wrap, acct);
-    kdfKeep(acct.email, acct.kdf);
+    kdfKeep(ownEmail(acct), acct.kdf);
     return { keys, auth: pz.b64u(auth) };
   } finally {
     pz.wipe(wrap);

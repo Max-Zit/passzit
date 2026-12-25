@@ -247,46 +247,64 @@ func ssoSubjectKey(s string) string {
 }
 
 // pendingGroups keeps the groups a confirmation of the identity provider
-// came with, by the value of its cookie (they may be too many for one).
+// came with (they may be too many for its cookie): one per user, so an
+// older confirmation never brings an older list back.
 type pendingGroups struct {
 	mu sync.Mutex
-	m  map[string]groupsOf
+	m  map[int64]groupsOf
 }
 
 type groupsOf struct {
-	groups []string
-	until  time.Time
+	confirmed string // the cookie of the confirmation they came with
+	groups    []string
+	until     time.Time
 }
 
-func (p *pendingGroups) put(confirmed string, groups []string, now time.Time) {
+func (p *pendingGroups) put(user int64, confirmed string, groups []string, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m == nil {
-		p.m = map[string]groupsOf{}
+		p.m = map[int64]groupsOf{}
 	}
 	for k, v := range p.m {
 		if now.After(v.until) {
 			delete(p.m, k)
 		}
 	}
-	p.m[confirmed] = groupsOf{groups, now.Add(10 * time.Minute)}
+	p.m[user] = groupsOf{confirmed, groups, now.Add(10 * time.Minute)}
 }
 
-func (p *pendingGroups) drop(confirmed string) {
+func (p *pendingGroups) drop(user int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.m, confirmed)
+	delete(p.m, user)
 }
 
-func (p *pendingGroups) of(r *http.Request) ([]string, bool) {
+// used forgets the list of a confirmation once it was set.
+func (p *pendingGroups) used(r *http.Request, user int64) {
+	ck, err := r.Cookie(ssoCookie)
+	if err != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m[user].confirmed == ck.Value { // not one that came meanwhile
+		delete(p.m, user)
+	}
+}
+
+func (p *pendingGroups) of(r *http.Request, user int64) ([]string, bool) {
 	ck, err := r.Cookie(ssoCookie)
 	if err != nil {
 		return nil, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	v, ok := p.m[ck.Value]
-	return v.groups, ok
+	v, ok := p.m[user]
+	if !ok || v.confirmed != ck.Value {
+		return nil, false
+	}
+	return v.groups, true
 }
 
 // ---- providers (cached per configuration)
@@ -670,11 +688,11 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 	if c.SyncGroups && partial {
 		// taking an incomplete list would take vaults away
 		s.log.Warn("the identity provider sent no complete group list; the groups stay as they are", "user", u.Email)
-		s.ssoGroups.drop(confirmed)
+		s.ssoGroups.drop(u.ID)
 	} else if c.SyncGroups {
 		// set after the master password (directoryCheck): the provider
 		// alone changes nothing in PassZit
-		s.ssoGroups.put(confirmed, groups, s.now())
+		s.ssoGroups.put(u.ID, confirmed, groups, s.now())
 	}
 	setStateCookie(w, r, "", -1)
 	setConfirmedCookie(w, r, confirmed, 600)
@@ -903,8 +921,12 @@ func (s *Server) directoryCheck(r *http.Request, u *store.User, web bool) string
 		return translate(s.lang(r, nil), "Sign in with %s first.", c.label())
 	}
 	if c := s.SSO(ctx); web && c.Protocol != "" && c.SyncGroups && ssoConfirmed(r, u) {
-		if groups, ok := s.ssoGroups.of(r); ok && !s.syncGroups(r, u, groups) && u.Role != store.RoleAdmin {
-			return translate(s.lang(r, nil), string(errGroupSync))
+		if groups, ok := s.ssoGroups.of(r, u.ID); ok {
+			if s.syncGroups(r, u, groups) {
+				s.ssoGroups.used(r, u.ID)
+			} else if u.Role != store.RoleAdmin {
+				return translate(s.lang(r, nil), string(errGroupSync))
+			}
 		}
 	}
 	c := s.LDAP(ctx)

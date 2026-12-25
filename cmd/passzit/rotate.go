@@ -632,6 +632,11 @@ func hostKeyCheck(hostname string, _ net.Addr, key ssh.PublicKey) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockFile(p + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// Without the list every key would count as new, also a changed one.
 	known := map[string]string{}
 	b, err := os.ReadFile(p) // #nosec G304 -- the user's own config file
@@ -656,9 +661,35 @@ func hostKeyCheck(hostname string, _ net.Addr, key ssh.PublicKey) error {
 	return replaceFile(p, b)
 }
 
+// lockFile keeps another passzit command from changing the same file
+// meanwhile (it would drop what this one adds). A lock older than half a
+// minute was left by a command that was stopped.
+func lockFile(p string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, err
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- beside the user's own config file
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(p) }, nil
+		}
+		if st, serr := os.Stat(p); serr == nil && time.Since(st.ModTime()) > 30*time.Second {
+			_ = os.Remove(p)
+			continue
+		}
+		if time.Now().After(end) {
+			return nil, fmt.Errorf("another passzit command is using the list of known SSH keys: %w", err)
+		}
+	}
+}
+
 // replaceFile writes a file next to its place and then moves it there: a
 // crash leaves the old or the new content, never half of one.
 func replaceFile(path string, b []byte) error {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real // a link to another folder stays one
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*") // (made with mode 0600)
 	if err != nil {
 		return err

@@ -2,7 +2,7 @@
 // key. Both need the current master password; the keys are re-wrapped
 // here in the browser.
 import * as pz from "./crypto.js";
-import { api, t, loadTexts, showError, nextFrame, confirmBox, unlockWithPassword, authFor, myAccount, kdfKeep, saveKeys, loadKeys, wireStrength, wireReveal, wireLogout, copy, onTabs } from "./common.js";
+import { api, t, loadTexts, showError, nextFrame, confirmBox, unlockWithPassword, authFor, myAccount, kdfKeep, saveKeys, loadKeys, wireStrength, wireReveal, wireLogout, copy, onTabs, clearKeys } from "./common.js";
 
 await loadTexts();
 const errBox = document.getElementById("pz-error");
@@ -100,9 +100,15 @@ wireStrength();
 wireReveal();
 wireLogout();
 // a lock in a vault tab: this page forgets the keys it read too
-onTabs((type) => { if (type === "lock") location.reload(); });
+onTabs((type) => { if (type === "lock") { clearKeys(); leave(); } });
 // and one after inactivity on this page (idle.js)
-window.addEventListener("pz-locked", () => location.reload());
+window.addEventListener("pz-locked", leave);
+// A new recovery key is shown once and the former one no longer works: it
+// stays on the screen until the user leaves the page.
+function leave() {
+  const k = document.getElementById("rkey-show");
+  if (!k || k.hidden) location.reload();
+}
 
 // The fingerprint of the own public key, computed here from the unlocked
 // keys (not taken from the server, which could show a different one).

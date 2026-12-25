@@ -69,6 +69,13 @@ func TestSecretLinkPasswordThrottle(t *testing.T) {
 		e.srv.guard.fail(t.Context(), fmt.Sprintf("192.0.2.%d", i), "send:"+id, "secret link password")
 	}
 	anon := e.client()
+	// the sign-in does not count for a link
+	for range DefaultSecurity.MaxAttempts - 1 {
+		anon.do("POST", "/api/login", loginReq{Email: "send:" + other, Auth: pw}, nil)
+	}
+	if n := len(e.srv.guard.users["send:"+other]); n != 0 {
+		t.Fatalf("%d failed sign-ins count for a link", n)
+	}
 	if code, _ := anon.do("POST", "/api/send/"+id+"/open", openSendReq{Auth: pw}, nil); code != http.StatusTooManyRequests {
 		t.Fatalf("a link many addresses guessed at: %d", code)
 	}
@@ -156,15 +163,27 @@ func TestRequestMailLimit(t *testing.T) {
 	if code := act(bob, "request"); code != http.StatusTooManyRequests {
 		t.Fatalf("one request more: %d", code)
 	}
+	// refused requests send no mail and do not count; requests for access
+	// have a limit of their own
 	adminID, _ := bob.directoryKey(admin.email)
 	q := store.NewAccessRequest{AskedID: adminID, Rights: "view", Hours: 1, Reason: "why\n\nBcc: all"}
-	if code, _ := bob.do("POST", "/api/requests", q, nil); code != http.StatusTooManyRequests {
+	bad := q
+	bad.Reason = ""
+	for range maxRequestMails + 1 {
+		if code, _ := bob.do("POST", "/api/requests", bad, nil); code == http.StatusTooManyRequests || code < 400 {
+			t.Fatalf("a request without a reason: %d", code)
+		}
+	}
+	bob.must("POST", "/api/requests", q, nil)
+	bobUser, _ := e.st.UserByEmail(t.Context(), bob.email)
+	for e.srv.requestMails.allow(bobUser.ID, e.srv.now(), maxRequestMails) {
+	}
+	if code, _ := bob.do("POST", "/api/requests", bad, nil); code != http.StatusTooManyRequests {
 		t.Fatalf("a request for access beyond the limit: %d", code)
 	}
 	e.clock = e.clock.Add(time.Hour + time.Minute)
 	bob.login()
 	admin.login()
-	bob.must("POST", "/api/requests", q, nil)
 	var reqs []store.AccessRequest
 	admin.must("GET", "/api/requests", nil, &reqs)
 	if len(reqs) != 1 || reqs[0].Reason != "why Bcc: all" {
@@ -206,6 +225,20 @@ func TestSSOGroupsAfterPassword(t *testing.T) {
 	}
 	if msg := e.srv.directoryCheck(confirmedRequest(w), bob, true); msg != "" || members() != 1 {
 		t.Fatalf("after the master password: %q, %d members", msg, members())
+	}
+	// an older confirmation does not bring its groups back
+	confirm := func(groups []string) *http.Request {
+		w := httptest.NewRecorder()
+		e.srv.ssoDone(w, httptest.NewRequest("GET", "/x", nil), c, bob.Email, "", groups, false)
+		e.clock = e.clock.Add(time.Second)
+		return confirmedRequest(w)
+	}
+	older, newer := confirm([]string{"Ops"}), confirm(nil)
+	if e.srv.directoryCheck(newer, bob, true) != "" || members() != 0 {
+		t.Fatalf("the newer confirmation: %d members", members())
+	}
+	if e.srv.directoryCheck(older, bob, true) != "" || members() != 0 {
+		t.Fatalf("the older confirmation: %d members", members())
 	}
 }
 

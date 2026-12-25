@@ -259,7 +259,8 @@ func (s *Server) apiEmergencyAction(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("action") {
 	case "request":
 		// each one sends an e-mail (approve and reject only answer one)
-		if !s.requestMails.allow(u.ID, s.now(), maxRequestMails) {
+		// (counted apart from requests for access: those must not hold it up)
+		if !s.emergencyMails.allow(u.ID, s.now(), maxRequestMails) {
 			s.tooManyRequests(w, r)
 			return
 		}
@@ -421,6 +422,16 @@ func (c *rateCounter) allow(user int64, now time.Time, max int) bool {
 	w.n++
 	c.m[user] = w
 	return true
+}
+
+// back takes one count back: what was asked for was refused.
+func (c *rateCounter) back(user int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if w := c.m[user]; w.n > 0 {
+		w.n--
+		c.m[user] = w
+	}
 }
 
 // browserOf names a browser and system from a User-Agent ("Edge · Windows").

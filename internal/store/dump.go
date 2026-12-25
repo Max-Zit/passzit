@@ -364,6 +364,10 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 				UPDATE public.approvals SET status = 'expired', decided_at = now() WHERE status = 'pending'; END IF; END $$`); err != nil {
 				return fmt.Errorf("ending open approvals: %w", err)
 			}
+			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.access_requests') IS NOT NULL THEN
+				UPDATE public.access_requests SET status = 'expired', decided_at = now() WHERE status = 'pending'; END IF; END $$`); err != nil {
+				return fmt.Errorf("ending open requests for access: %w", err)
+			}
 			return tx.Commit(ctx)
 		default:
 			return fmt.Errorf("database dump: unexpected frame %q", typ)

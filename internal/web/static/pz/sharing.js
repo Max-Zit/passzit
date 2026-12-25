@@ -185,7 +185,8 @@ export async function openShareService(id) {
     try {
       const s = (await api("GET", "/api/services")).find((x) => String(x.id) === String(id));
       const mine = [...C.S.vaults].filter(([, v]) => v.kind === "shared" && v.rights === "manage" && v.key).map(([vid]) => ({ id: vid }));
-      const make = () => button(t("Make a vault for FullZit"), { class: "primary sm", icon: "plus", onclick: async (ev) => {
+      // as in the side menu: the policy may leave this to administrators
+      const make = () => C.S.acct.shared_admins_only && C.S.acct.role !== "admin" ? null : button(t("Make a vault for FullZit"), { class: "primary sm", icon: "plus", onclick: async (ev) => {
         const b = ev.currentTarget;
         b.disabled = true;
         try { await createVault("FullZit"); await refresh(); } catch (e) { toast(e.message, true); } finally { b.disabled = false; }

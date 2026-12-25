@@ -2,7 +2,7 @@
 // keys stay with a tab when it leaves the vault for another page of PassZit;
 // this forgets them when nobody used the browser's PassZit pages for the
 // time set (the vault page has its own timer, for the same time).
-import { hasKeys, idleLeft, touch, lockNow, tellTabs } from "./common.js";
+import { hasKeys, idleLeft, touch, lockNow, clearKeys, tellTabs, onTabs } from "./common.js";
 
 let timer = 0, told = 0;
 
@@ -10,8 +10,11 @@ async function lock() {
   clearTimeout(timer);
   timer = 0;
   if (!hasKeys()) return;
-  await lockNow();
+  // first what is here: the server may take long to answer, or never
+  clearKeys();
+  for (const d of document.querySelectorAll("dialog")) d.remove();
   tellTabs("lock");
+  await Promise.race([lockNow(), new Promise((r) => setTimeout(r, 3000))]);
   window.dispatchEvent(new Event("pz-locked"));
 }
 
@@ -31,4 +34,11 @@ function active() {
 }
 
 check();
+// keys that come later (a new master password on My account)
+window.addEventListener("pz-unlocked", check);
+// a lock in another tab, also when the server did not hear of it
+onTabs((type) => { if (type === "lock") clearKeys(); });
+const wakeUp = () => { if (timer && idleLeft() === 0) lock(); };
+document.addEventListener("visibilitychange", wakeUp);
+window.addEventListener("focus", wakeUp);
 for (const ev of ["mousedown", "keydown", "touchstart", "wheel"]) document.addEventListener(ev, active, { passive: true });
