@@ -290,7 +290,7 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   const oq = await answerAsk("consoleOpen", true, true);
   step("console: PassZit asks before it opens the device", oq && oq.info && oq.info.host === "10.20.30.40" && oq.info.name === "Probe server" && oq.info.origin === new URL(consoleSite).origin, JSON.stringify(oq));
   let remembered = false;
-  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40 " + probeDev.id); if (!remembered) await sleep(100); }
+  for (let i = 0; i < 20 && !remembered; i++) { remembered = (await settings()).openAllowed.includes(new URL(consoleSite).origin + " ssh 10.20.30.40 " + probeDev.id + " 22 root"); if (!remembered) await sleep(100); }
   step("console: the yes is remembered for this device", remembered, JSON.stringify((await settings()).openAllowed));
   await api.tabs.remove(cp.id).catch(() => {});
   await saveSettings({ openAllowed: [] });
