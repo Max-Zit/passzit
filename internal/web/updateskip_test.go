@@ -38,6 +38,11 @@ func TestAutoInstallSkipsFailedVersion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// a download that did not work changed nothing: tried again
+	result(helper.Result{Action: helper.ActionUpdate, Status: "not-started", Version: "0.9.9"})
+	if v := s.failedUpdate(ctx); v != "" {
+		t.Fatalf("a download that failed counts as a failed version: %q", v)
+	}
 	result(helper.Result{Action: helper.ActionUpdate, Status: "rolled-back", Version: "0.9.9"})
 	s.autoInstall(ctx)
 	if helper.Pending(s.DataDir) {

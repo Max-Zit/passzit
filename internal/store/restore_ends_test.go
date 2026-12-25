@@ -24,6 +24,8 @@ func TestRestoreEnds(t *testing.T) {
 		INSERT INTO admin_tokens(name, token_hash, prefix, scopes, allowed_ips, created_by, created_at, expires_at) VALUES ('FullZit', 'h', 'pza_', '{read}', '{127.0.0.1}', 1, now(), now() + interval '1 year');
 		INSERT INTO connections(origin, host, token_id, approved_by, created_at, updated_at) VALUES ('https://f', 'f', 1, 'a@x', now(), now());
 		INSERT INTO service_users(connection_id, name, public_key, token_hash, created_at) VALUES (1, 'FullZit f', 'k3', $$`+hashServiceToken("pzs_test")+`$$, now());
+		INSERT INTO invites(token_hash, email, role, created_by, created_at, expires_at) VALUES ('i', 'c@x', 'admin', 'a@x', now(), now() + interval '3 days');
+		INSERT INTO approvals(action, summary, path, form, requested_by, requested_at) VALUES ('users.invite', 's', '/users/invite', '{}', 'a@x', now());
 		INSERT INTO connect_codes(code_hash, approver, redirect_uri, origin, host, challenge, days, created_at, expires_at) VALUES ('c', 1, 'r', 'https://f', 'f', 'x', 1, now(), now() + interval '2 minutes')`); err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +47,10 @@ func TestRestoreEnds(t *testing.T) {
 	}
 	if open != 0 || sends != 0 || codes != 0 || conns != 1 {
 		t.Fatalf("after the restore: %d open requests, %d links, %d codes, %d connections", open, sends, codes, conns)
+	}
+	var invites, waiting int
+	if err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM invites WHERE used_at IS NULL AND expires_at > now()), (SELECT count(*) FROM approvals WHERE status='pending')`).Scan(&invites, &waiting); err != nil || invites != 0 || waiting != 0 {
+		t.Fatalf("after the restore: %d open invitations, %d waiting approvals, %v", invites, waiting, err)
 	}
 	if v, err := s.ServiceByToken(ctx, "pzs_test"); err != nil || v.Token.RevokedAt == nil {
 		t.Fatalf("the service token came back: %v", err)

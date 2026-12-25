@@ -2,7 +2,7 @@
 // key. Both need the current master password; the keys are re-wrapped
 // here in the browser.
 import * as pz from "./crypto.js";
-import { api, t, loadTexts, showError, nextFrame, confirmBox, unlockWithPassword, authFor, saveKeys, loadKeys, wireStrength, wireReveal, wireLogout, copy, onTabs } from "./common.js";
+import { api, t, loadTexts, showError, nextFrame, confirmBox, unlockWithPassword, authFor, myAccount, kdfKeep, saveKeys, loadKeys, wireStrength, wireReveal, wireLogout, copy, onTabs } from "./common.js";
 
 await loadTexts();
 const errBox = document.getElementById("pz-error");
@@ -34,7 +34,7 @@ function wire(id, handler) {
 }
 
 wire("f-password", async (f) => {
-  const acct = await api("GET", "/api/account");
+  const acct = await myAccount();
   const pw = f.password.value;
   if (pw.length < acct.min_length) throw new Error(t("The master password must have at least %d characters.", acct.min_length));
   if (pw !== f.password2.value) throw new Error(t("The master passwords do not match."));
@@ -52,13 +52,14 @@ wire("f-password", async (f) => {
   }
   const keys = await pz.rewrap(pw, opened.keys.accountKey, kdf);
   await api("POST", "/api/account/password", Object.assign({ current_auth: opened.auth }, keys));
+  kdfKeep(acct.email, kdf);
   await saveKeys(opened.keys);
   f.reset();
   ok(t("Master password changed. Your other sessions were signed out."));
 });
 
 wire("f-recovery", async (f, op) => {
-  const acct = await api("GET", "/api/account");
+  const acct = await myAccount();
   if (op === "remove") {
     const auth = await authFor(acct, f.current.value);
     await api("POST", "/api/account/recovery", { current_auth: auth, recovery_auth: "", recovery_wrapped_key: "" });
@@ -100,6 +101,8 @@ wireReveal();
 wireLogout();
 // a lock in a vault tab: this page forgets the keys it read too
 onTabs((type) => { if (type === "lock") location.reload(); });
+// and one after inactivity on this page (idle.js)
+window.addEventListener("pz-locked", () => location.reload());
 
 // The fingerprint of the own public key, computed here from the unlocked
 // keys (not taken from the server, which could show a different one).
@@ -122,7 +125,7 @@ import("./keys.js").then(({ keysSupported, registerKey }) => {
   }
   wire("f-key", async () => {
     // a new second factor needs the master password again
-    const acct = await api("GET", "/api/account");
+    const acct = await myAccount();
     const auth = await authFor(acct, f.password.value);
     f.password.value = "";
     try {
@@ -152,7 +155,7 @@ import("./hello.js").then(async ({ helloSupported, setupHello }) => {
   if (!keys) { f.password.hidden = false; f.password.required = true; }
   wire("f-unlock", async () => {
     if (!keys) {
-      const acct = await api("GET", "/api/account");
+      const acct = await myAccount();
       try { keys = (await unlockWithPassword(acct, f.password.value)).keys; } catch (e) { throw new Error(t("Wrong master password.")); }
       f.password.value = "";
     }

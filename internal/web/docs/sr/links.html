@@ -3,14 +3,16 @@
 
 <h2 id="links">Tajni linkovi</h2>
 <p><b>Alati → Tajni linkovi</b> (ili <i>Pošalji kopiju</i> u stavci) pravi link za tekst ili fajl do 8 MB. Izaberite koliko dugo radi (od 1 sata do 30 dana) i koliko puta može da se otvori (1–100 puta; podrazumevano jednom). Sadržaj se šifruje u vašem pregledaču; ključ je deo linka posle <code>#</code>, koji pregledači nikada ne šalju serveru. Primalac otvara link u bilo kom pregledaču, bez naloga; posle poslednjeg dozvoljenog otvaranja server briše šifrovane podatke. Fajl se nudi za preuzimanje (samo slike i PDF fajlovi zadržavaju svoj tip), a link za preuzimanje radi jednom po otvaranju.</p>
-<p>Opciona <b>lozinka</b> štiti link još jednom: sadržaj ne može da se dešifruje bez nje, a pogrešni pokušaji se broje i blokiraju kao neuspele prijave. Lozinku javite drugim putem, ne zajedno sa linkom (telefonom, drugom aplikacijom).</p>
+<p>Opciona <b>lozinka</b> štiti link još jednom: sadržaj ne može da se dešifruje bez nje, a pogrešni pokušaji se broje, po adresi i po linku, i blokiraju kao neuspele prijave. Lozinku javite drugim putem, ne zajedno sa linkom (telefonom, drugom aplikacijom).</p>
 <p>Lista <i>Vaši linkovi</i> pokazuje koliko je puta svaki link otvoren i kada ističe; <i>Obriši</i> ga odmah gasi. Pravila mogu da isključe tajne linkove (<i>Podešavanja → Pravila trezora → Deljenje i izvoz</i>). Primaoci van vaših mreža moraju da dođu do servera: proverite <i>Podešavanja → Mreža i pristup</i>.</p>
+
+<p>Link koji je usput odsečen ili izmenjen ne otvara se i ne troši otvaranje: pošaljite ponovo ceo link. (Linkovi napravljeni pre verzije 0.9.17 to ne mogu da prepoznaju; kod njih se otvaranje računa.) Linkovi isključenog korisnika ne rade. Isključivanje tajnih linkova u pravilima zaustavlja nove; već napravljeni rade dok ne isteknu.</p>
 
 <p>Tajni linkovi se računaju u vaš prostor kao i priloženi fajlovi.</p>
 
 <h2 id="emergency">Pristup u hitnim slučajevima</h2>
 <p>U delu <b>Moj nalog → Pristup u hitnim slučajevima</b> navodite do pet osoba koje smeju da otvore vaš <b>lični trezor</b> ako vam se nešto desi, svaku sa vremenom čekanja (0–90 dana, podrazumevano 7). Vaš pregledač pečati ključ vašeg ličnog trezora — samo taj ključ — njihovim javnim ključem; server ga čuva zapečaćenog.</p>
-<p>Osoba dobija tačno taj jedan ključ: kada se pristup otvori, čita stavke vašeg ličnog trezora, onakve kakve su tada i kasnije. Ne dobija ključ vašeg naloga, vaš privatni ključ ni glavnu lozinku, pa vaši deljeni trezori, podešavanja naloga i prijava ostaju zatvoreni za nju.</p>
+<p>Osoba dobija tačno taj jedan ključ: kada se pristup otvori, čita stavke vašeg ličnog trezora, onakve kakve su tada i kasnije. Ne dobija ključ vašeg naloga, vaš privatni ključ ni glavnu lozinku, pa vaši deljeni trezori, podešavanja naloga i prijava ostaju zatvoreni za nju. Osoba vidi sve što stavke sadrže: sve vrste stavki sa poljima, jednokratne kodove, beleške, priložene fajlove i dokumentaciju, samo za čitanje. Svako otvaranje trezora i fajla beleži se u dnevniku revizije.</p>
 <p>Kontakti dodati pre verzije 0.9.11 imali su kopiju celog ključa vašeg naloga. Takav kontakt je označen na stranici <i>Moj nalog → Pristup u hitnim slučajevima</i>: kliknite na <i>Promeni u ključ trezora</i>, uporedite otisak i potvrdite. Ako ključ osobe nije onaj koji ste potvrdili, uklonite je i dodajte ponovo. Kopiju koju je osoba već otvorila ranije i dalje ima: ako vas to brine, zamenite ključeve svojih deljenih trezora.</p>
 <ol>
   <li>Osoba traži pristup na svojoj stranici <i>Moj nalog</i>.</li>

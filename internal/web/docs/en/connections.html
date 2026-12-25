@@ -17,7 +17,7 @@
 <h2 id="connect">Connecting</h2>
 <p>Logins with a connection get a <b>terminal button</b> in the extension (in <i>This site</i> and <i>Search</i>). Click it and confirm. The helper then opens:</p>
 <ul>
-  <li><b>RDP</b> — on Windows the Remote Desktop client (<code>mstsc</code>) with the login stored for a few seconds in the Windows credential manager; on Linux <code>xfreerdp</code>, which gets the password on its input.</li>
+  <li><b>RDP</b> — on Windows the Remote Desktop client (<code>mstsc</code>) with the login stored for a few seconds in the Windows credential manager (when you saved a password for that computer in Windows yourself, it stays, and PassZit puts its password on the clipboard instead); on Linux <code>xfreerdp</code>, which gets the password on its input.</li>
   <li><b>SSH</b> with a password — PuTTY when it is installed (password in a temporary file only the helper can read, deleted right after); otherwise the system's <code>ssh</code>, and the password is on the clipboard for the prompt.</li>
   <li><b>SSH</b> with a key — the system's <code>ssh</code> with the key in a temporary file that is deleted after the connection starts; a passphrase is put on the clipboard.</li>
   <li><b>WinBox</b> (Windows) — WinBox accepts the password only on its command line, where other programs of your Windows user can read it while WinBox runs. PassZit warns you before.</li>

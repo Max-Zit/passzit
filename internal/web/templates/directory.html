@@ -9,6 +9,7 @@
 
 <section class="panel">
   <h2>{{template "icon" "key"}}{{.T "Single sign-on"}}</h2>
+  {{with .Data.OtherAddress}}<p class="flash info">{{template "icon" "alert"}}<span>{{$.T "The addresses below belong to the address this page is open at. People sign in at %s: open this page there before you register PassZit at the identity provider." .}}</span></p>{{end}}
   <form method="post" action="/settings/directory/sso" class="stack">
     <label>{{.T "Protocol"}}<select name="protocol">
       <option value="" {{if eq $s.Protocol ""}}selected{{end}}>{{.T "Off"}}</option>

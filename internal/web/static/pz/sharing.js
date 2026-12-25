@@ -185,7 +185,12 @@ export async function openShareService(id) {
     try {
       const s = (await api("GET", "/api/services")).find((x) => String(x.id) === String(id));
       const mine = [...C.S.vaults].filter(([, v]) => v.kind === "shared" && v.rights === "manage" && v.key).map(([vid]) => ({ id: vid }));
-      if (!mine.length) { body.replaceChildren(el("p", { text: t("You manage no shared vault. Make one for FullZit, or ask the manager of a vault to open this page.") })); return; }
+      const make = () => button(t("Make a vault for FullZit"), { class: "primary sm", icon: "plus", onclick: async (ev) => {
+        const b = ev.currentTarget;
+        b.disabled = true;
+        try { await createVault("FullZit"); await refresh(); } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
+      } });
+      if (!mine.length && s) { body.replaceChildren(el("p", { text: t("You manage no shared vault. Make one for FullZit, or ask the manager of a vault to open this page.") }), el("div", null, make())); return; }
       if (!s) { body.replaceChildren(el("p", { text: t("This FullZit connection has ended. Connect again in FullZit.") })); return; }
       const has = new Map(await Promise.all(mine.map(async (v) => [v.id, (await api("GET", "/api/vaults/" + v.id + "/members")).services.some((x) => x.id === s.id)])));
       const list = el("div", { class: "stack" });
@@ -209,12 +214,14 @@ export async function openShareService(id) {
             }
           } catch (e) { toast(e.message, true); await refresh(); } finally { c.disabled = false; }
         });
-        list.append(el("label", { class: "check" }, c, vaultLabel(v.id)));
+        const n = [...C.S.items.values()].filter((it) => it.vault_id === v.id && !it.deleted_at && !(it.data && it.data.type === "folder")).length;
+        list.append(el("label", { class: "check" }, c, el("span", null, vaultLabel(v.id), el("small", { class: "muted", text: " · " + t("%d items", n) }))));
       }
       body.replaceChildren(
+        el("div", { class: "flash warn" }, icon("alert"), el("span", null, el("b", { text: t("Best: a vault made only for FullZit.") }), " ", SERVICE_NOTE())),
+        el("div", null, make()),
         el("p", null, t("Choose the vaults %s may read:", s.name)), list,
-        el("p", { class: "small muted" }, t("Fingerprint of the public key") + ": ", el("code", { class: "fp", text: await pz.fingerprint(pz.unb64u(s.public_key)) })),
-        el("p", { class: "small muted", text: SERVICE_NOTE() }));
+        el("p", { class: "small muted" }, t("Fingerprint of the public key") + ": ", el("code", { class: "fp", text: await pz.fingerprint(pz.unb64u(s.public_key)) })));
     } catch (e) { body.replaceChildren(el("div", { class: "flash err" }, icon("alert"), el("span", { text: e.message }))); }
   };
   await refresh();
@@ -262,8 +269,8 @@ async function serviceRows(vaultID, manage, services, all, guard, refresh) {
 
 // ---- creating a vault
 
-export async function createVault() {
-  const name = await C.prompt1(t("New shared vault"), t("Name"), "");
+export async function createVault(suggested) {
+  const name = await C.prompt1(t("New shared vault"), t("Name"), typeof suggested === "string" ? suggested : "");
   if (!name) return;
   try {
     const id = pz.uuid();

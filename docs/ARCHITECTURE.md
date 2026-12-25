@@ -171,7 +171,9 @@ logo variant C.
   the i18n catalogs are shared with the JavaScript.
 - **Lock:** no automatic lock by default (policy lock time 0): the vault stays
   open until the user locks it or closes the browser. The policy or the user
-  can set a lock time. Keys live only in memory. The web vault and the
+  can set a lock time; the last activity in any PassZit tab of the browser
+  counts, on every page. Keys live only in memory (between two pages sealed
+  with a key of the server session). The web vault and the
   extension share one unlock: unlocking or locking one does the same to the
   other (the keys are checked against the account).
 - Clipboard is cleared after 30 s by default (policy setting; when the browser
@@ -219,7 +221,8 @@ key, wrapped private key, recovery-wrapped account key, TOTP), `sessions`
 (user, vault, wrapped key, rights), `groups`, `group_members`, `vault_groups`,
 `items` (id, vault, encrypted blob, revision), `folders` (encrypted name),
 `attachments`, `tombstones`, `webauthn_credentials`, `unlock_keys`, `sends`
-(secret links), `emergency_contacts`, `item_access`, `approvals` (four-eyes),
+(secret links; `link_hash` proves that the link is whole before an opening
+counts), `emergency_contacts`, `item_access`, `approvals` (four-eyes),
 `access_requests`, `audit_log`, `settings`, `invites`, `login_blocks`,
 `admin_tokens`, `connections`, `connect_codes`, `service_users`,
 `service_members` (service user, vault, wrapped key), `held_members`.

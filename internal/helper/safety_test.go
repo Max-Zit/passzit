@@ -70,7 +70,7 @@ func TestUpdateVersionChecked(t *testing.T) {
 	defer src.Close()
 	_ = os.WriteFile(filepath.Join(h.Root, "etc/passzit/server.env"), []byte("PASSZIT_UPDATE_SOURCE="+src.URL+"\n"), 0o600)
 	for _, v := range []string{"9.9.9/../../evil", "9.9.9?x=1", "10.0", ""} {
-		if r := h.submit(t, Request{Action: ActionUpdate, Version: v}); r.Status != "failed" || !strings.Contains(r.Message, "not a version") {
+		if r := h.submit(t, Request{Action: ActionUpdate, Version: v}); r.Status != "not-started" || !strings.Contains(r.Message, "not a version") {
 			t.Fatalf("%q: %+v", v, r)
 		}
 	}
@@ -116,7 +116,7 @@ func TestUpdateFromMirrorTesting(t *testing.T) {
 		t.Fatalf("candidate from the mirror: %+v", r)
 	}
 	// the stable channel does not look there
-	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.5.0"}); r.Status != "failed" {
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.5.0"}); r.Status != "not-started" {
 		t.Fatalf("stable channel installed a candidate: %+v", r)
 	}
 }

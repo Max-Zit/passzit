@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,6 +47,56 @@ func TestVaultInBrowser(t *testing.T) {
 	shared := newUUID()
 	put(vid, shared, "Shared login", "old-secret", 0)
 	bobID := admin.share(vid, key, "bob@example.com", "view")
+	// bob gave admin emergency access to a vault with one item of every kind
+	bpv := bob.personal()
+	bput := func(id string, data map[string]any) {
+		var sealed string
+		if data != nil {
+			sealed = bob.sealItem(bpv, id, data)
+		} else {
+			// sealed with another key: damaged for everybody
+			sealed, _ = vaultcrypto.Seal(vaultcrypto.Random(32), []byte("{}"), vaultcrypto.AADItem(bpv, id))
+		}
+		bob.must("PUT", "/api/items/"+id, putItemReq{VaultID: bpv, Data: sealed}, nil)
+	}
+	router, folder, file, page := newUUID(), newUUID(), newUUID(), newUUID()
+	fkey := vaultcrypto.Random(32)
+	bput(folder, map[string]any{"type": "folder", "name": "Lab"})
+	bput(router, map[string]any{"type": "login", "name": "Router", "parent": folder, "login": map[string]any{"username": "admin@router", "password": "router-secret", "urls": []string{"https://router"}, "totp": "JBSWY3DPEHPK3PXP"},
+		"fields": []any{map[string]any{"name": "Inventory", "value": "42"}}, "connect": map[string]any{"tool": "ssh", "host": "10.0.0.1", "port": 22, "user": "root"},
+		"attachments": []any{map[string]any{"id": file, "name": "manual.txt", "size": 10, "type": "text/plain", "key": b64(fkey)}},
+		"doc":         map[string]any{"preview": "Restart", "file": map[string]any{"id": page, "key": b64(fkey), "size": 10}}})
+	for id, text := range map[string]string{file: "the manual", page: "<p>Restart it with the red button.</p>"} {
+		s, _ := vaultcrypto.Seal(fkey, []byte(text), vaultcrypto.AADFile(id))
+		sealed, err := b64Decode(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, out := bob.raw("PUT", "/api/items/"+router+"/files/"+id, sealed); code != http.StatusOK {
+			t.Fatalf("file: %d %s", code, out)
+		}
+	}
+	bput(newUUID(), map[string]any{"type": "card", "name": "Bank card", "card": map[string]any{"holder": "Ana Holder", "number": "4111111111111111", "expMonth": "12", "expYear": "2030"}})
+	bput(newUUID(), map[string]any{"type": "identity", "name": "Me", "identity": map[string]any{"title": "Dr", "first": "Bob", "last": "B"}})
+	bput(newUUID(), map[string]any{"type": "sshkey", "name": "Key of the server", "ssh": map[string]any{"publicKey": "ssh-ed25519 AAAA", "privateKey": "PRIVATE KEY"}})
+	bput(newUUID(), nil)
+	adminID, adminPub := bob.directoryKey(admin.email)
+	var bl struct {
+		Contacts []store.Emergency `json:"contacts"`
+		Vault    struct {
+			WrappedKey string `json:"wrapped_key"`
+		} `json:"vault"`
+	}
+	bob.must("GET", "/api/emergency", nil, &bl)
+	bvk, err := vaultcrypto.Open(bob.keys.account, bl.Vault.WrappedKey, vaultcrypto.AADVaultKey(bpv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedVK, _ := vaultcrypto.SealTo(adminPub, bvk, "passzit/emergency/v2|bob@example.com|"+admin.email+"|"+bpv)
+	bob.must("POST", "/api/emergency", addEmergencyReq{GranteeID: adminID, SealedKey: sealedVK, WaitDays: 2, KeyKind: store.EmergencyKeyVault}, nil)
+	bob.must("GET", "/api/emergency", nil, &bl)
+	admin.must("POST", fmt.Sprintf("/api/emergency/%d/request", bl.Contacts[0].ID), nil, nil)
+	bob.must("POST", fmt.Sprintf("/api/emergency/%d/approve", bl.Contacts[0].ID), nil, nil)
 	// a recovery key
 	raw := vaultcrypto.Random(20)
 	cur, _ := admin.authKey(admin.email, admin.pw)

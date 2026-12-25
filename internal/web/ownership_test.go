@@ -60,6 +60,10 @@ func TestOwnership(t *testing.T) {
 	if code, out := owner.raw("PUT", "/api/items/"+it+"/files/"+file, blob); code != http.StatusOK {
 		t.Fatalf("file: %d %s", code, out)
 	}
+	pfile, pitem := newUUID(), item(owner.personal())
+	if code, out := owner.raw("PUT", "/api/items/"+pitem+"/files/"+pfile, blob); code != http.StatusOK {
+		t.Fatalf("personal file: %d %s", code, out)
+	}
 	folder := newUUID()
 	fdata, _ := vaultcrypto.Seal(owner.keys.account, []byte("f"), vaultcrypto.AADFolder(folder))
 	var fr revResp
@@ -158,6 +162,7 @@ func TestOwnership(t *testing.T) {
 		{route: "POST /api/emergency/{id}/{action}", run: call("POST", fmt.Sprintf("/api/emergency/%d/request", emNew), nil), by: contact},
 		{route: "POST /api/emergency/{id}/{action}", run: call("POST", fmt.Sprintf("/api/emergency/%d/approve", emNew), nil)},
 		{route: "GET /api/emergency/{id}/vault", run: call("GET", fmt.Sprintf("/api/emergency/%d/vault", emNew), nil), by: contact},
+		{route: "GET /api/emergency/{id}/files/{file}", run: call("GET", fmt.Sprintf("/api/emergency/%d/files/%s", emNew, pfile), nil), by: contact},
 		{route: "POST /api/emergency/{id}/{action}", run: call("POST", fmt.Sprintf("/api/emergency/%d/reject", emNew), nil)},
 		{route: "DELETE /api/emergency/{id}", run: call("DELETE", fmt.Sprintf("/api/emergency/%d", emNew), nil)},
 		{route: "POST /api/requests/{id}/decide", run: call("POST", fmt.Sprintf("/api/requests/%d/decide", reqDecide), decideReq{Approve: true})},

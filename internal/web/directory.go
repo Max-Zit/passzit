@@ -246,6 +246,49 @@ func ssoSubjectKey(s string) string {
 	return "sha256 " + hex.EncodeToString(h[:])
 }
 
+// pendingGroups keeps the groups a confirmation of the identity provider
+// came with, by the value of its cookie (they may be too many for one).
+type pendingGroups struct {
+	mu sync.Mutex
+	m  map[string]groupsOf
+}
+
+type groupsOf struct {
+	groups []string
+	until  time.Time
+}
+
+func (p *pendingGroups) put(confirmed string, groups []string, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.m == nil {
+		p.m = map[string]groupsOf{}
+	}
+	for k, v := range p.m {
+		if now.After(v.until) {
+			delete(p.m, k)
+		}
+	}
+	p.m[confirmed] = groupsOf{groups, now.Add(10 * time.Minute)}
+}
+
+func (p *pendingGroups) drop(confirmed string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.m, confirmed)
+}
+
+func (p *pendingGroups) of(r *http.Request) ([]string, bool) {
+	ck, err := r.Cookie(ssoCookie)
+	if err != nil {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v, ok := p.m[ck.Value]
+	return v.groups, ok
+}
+
 // ---- providers (cached per configuration)
 
 type ssoCache struct {
@@ -623,15 +666,18 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 		s.ssoFailed(w, r, errSSONoSubject)
 		return
 	}
+	confirmed := signState(10*time.Minute, strconv.FormatInt(u.ID, 10), u.Email, subject)
 	if c.SyncGroups && partial {
 		// taking an incomplete list would take vaults away
 		s.log.Warn("the identity provider sent no complete group list; the groups stay as they are", "user", u.Email)
-	} else if c.SyncGroups && !s.syncGroups(r, u, groups) {
-		s.ssoFailed(w, r, errGroupSync)
-		return
+		s.ssoGroups.drop(confirmed)
+	} else if c.SyncGroups {
+		// set after the master password (directoryCheck): the provider
+		// alone changes nothing in PassZit
+		s.ssoGroups.put(confirmed, groups, s.now())
 	}
 	setStateCookie(w, r, "", -1)
-	setConfirmedCookie(w, r, signState(10*time.Minute, strconv.FormatInt(u.ID, 10), u.Email, subject), 600)
+	setConfirmedCookie(w, r, confirmed, 600)
 	s.auditAs(r, u.Email, "login.sso", "user:"+u.Email, "identity confirmed by %s", c.label())
 	http.Redirect(w, r, "/login?sso="+url.QueryEscape(u.Email), http.StatusSeeOther)
 }
@@ -856,6 +902,11 @@ func (s *Server) directoryCheck(r *http.Request, u *store.User, web bool) string
 	if c := s.SSO(ctx); web && c.Protocol != "" && c.Required && u.Role != store.RoleAdmin && !ssoConfirmed(r, u) {
 		return translate(s.lang(r, nil), "Sign in with %s first.", c.label())
 	}
+	if c := s.SSO(ctx); web && c.Protocol != "" && c.SyncGroups && ssoConfirmed(r, u) {
+		if groups, ok := s.ssoGroups.of(r); ok && !s.syncGroups(r, u, groups) && u.Role != store.RoleAdmin {
+			return translate(s.lang(r, nil), string(errGroupSync))
+		}
+	}
 	c := s.LDAP(ctx)
 	if !c.Enabled {
 		return ""
@@ -921,18 +972,24 @@ func (s *Server) ldapGroupsKnown(ctx context.Context, c LDAPSettings, sent bool)
 // ---- Settings → Company sign-in
 
 type directoryData struct {
-	SSO        SSOSettings
-	LDAP       LDAPSettings
-	HasSecret  bool
-	HasBindPW  bool
-	Base       string
-	TestResult string
-	TestOK     bool
+	SSO       SSOSettings
+	LDAP      LDAPSettings
+	HasSecret bool
+	HasBindPW bool
+	Base      string
+	// OtherAddress is the public address when the page is open at another
+	// one: the addresses below are then not those most people sign in at.
+	OtherAddress string
+	TestResult   string
+	TestOK       bool
 }
 
 func (s *Server) showDirectory(w http.ResponseWriter, r *http.Request, test string, ok bool) {
 	c, l := s.SSO(r.Context()), s.LDAP(r.Context())
 	d := &directoryData{SSO: c, LDAP: l, HasSecret: c.ClientSecret != "", HasBindPW: l.BindPassword != "", Base: baseURL(r), TestResult: test, TestOK: ok}
+	if p := s.publicBase(r); p != d.Base {
+		d.OtherAddress = p
+	}
 	d.SSO.ClientSecret, d.SSO.SPKey, d.LDAP.BindPassword = "", "", ""
 	s.render(w, r, http.StatusOK, "directory", &Page{Title: "Company sign-in", Nav: "settings", Data: d})
 }

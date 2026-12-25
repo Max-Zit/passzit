@@ -79,6 +79,11 @@ type Server struct {
 	backups backupRunner
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
+	// requestMails limits the requests of a user that send e-mails.
+	requestMails rateCounter
+	// ssoGroups are the groups of people the identity provider confirmed,
+	// until their master password was right too.
+	ssoGroups pendingGroups
 	// apiLimits are the rate limits of the admin API (/api/v1/).
 	apiLimits windowLimits
 }
@@ -525,6 +530,7 @@ func (s *Server) Handler() http.Handler {
 	api("PUT /api/emergency/{id}/key", s.apiResealEmergency)
 	api("DELETE /api/emergency/{id}", s.apiDeleteEmergency)
 	api("GET /api/emergency/{id}/vault", s.apiEmergencyVault)
+	api("GET /api/emergency/{id}/files/{file}", s.apiEmergencyFile)
 	api("POST /api/items/{id}/access", s.apiItemAccess)
 	api("GET /api/items/{id}/access", s.apiItemAccessLog)
 	api("GET /api/groups", s.apiGroups)

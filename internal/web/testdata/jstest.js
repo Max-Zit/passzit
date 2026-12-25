@@ -117,6 +117,16 @@ try {
   expect("csv apostrophes", r.items.length === tricky.length && r.items.every((it, i) => it.login.password === tricky[i] && it.login.username === tricky[i]), r.items.map((i) => i.login));
   expect("csv fields", r.items[0].fields.length === 2 && r.items[0].fields[0].name === "a:b" && r.items[0].fields[0].value === "line1\nline2" && r.items[0].fields[0].hidden && !r.items[0].fields[1].hidden && r.items[0].fields[1].value === "'-x9", r.items[0].fields);
   expect("csv formula guard", own.includes(",'-x9,") && own.includes(",'''=x,") && own.includes(",'=1+1,"), own);
+  // formulas behind ";", a tab or a line break inside a cell: Excel with ";"
+  // as list separator runs them there; they come back exactly, lists in notes stay readable
+  const inner = ["x;=1+1;y", "a, b;\"=2+2;c", "l\n=3+3", "l\r\n@SUM(1)", "t\t=7+7", "x;'=4", "x;''=4", "=1;=2\n=3", "\t=1", "x;-1+cmd|' /c calc'!A1", "x;'plain", "x;", "- one\n- two\n+381 11"];
+  const guarded = tr.exportCSV(inner.map((p, i) => ({ type: "login", name: "I" + i, notes: p, login: { username: "u", password: p, urls: [], totp: "" }, fields: [{ name: "f", value: p, hidden: false }] })));
+  r = tr.detect(guarded);
+  expect("csv inner round trip", r.items.length === inner.length && r.items.every((it, i) => it.login.password === inner[i] && it.notes === inner[i] && it.fields.length === 1 && it.fields[0].value === inner[i]), r.items.map((i) => [i.login.password, i.fields]));
+  expect("csv inner guard", !/[;\t\r\n]"*[=@]/.test(guarded) && guarded.includes(";'-1+cmd|") && guarded.includes("'- one\n- two\n+381 11"), guarded);
+  // an export of 0.9.16 and older has no marker: apostrophes inside cells are part of the value
+  r = tr.detect("folder,favorite,type,name,url,username,password,totp,notes,fields,passzit_fields\n,,login,O,,u,x;'=1,,,,\n");
+  expect("export without marker", r.items[0].login.password === "x;'=1", r.items);
   // other programs' CSV: an apostrophe is part of the value
   r = tr.detect("name,url,username,password\nA,https://a.com,u,'-x9\n");
   expect("foreign apostrophe", r.items[0].login.password === "'-x9", r.items);
@@ -143,6 +153,16 @@ try {
   // a column nobody knows, with something secret in it
   r = tr.detect("title,username,password,Card PIN\nX,u,pw,1234\n");
   expect("unknown column", r.items[0].fields.length === 1 && r.items[0].fields[0].hidden && r.items[0].fields[0].value === "1234", r.items);
+  // RoboForm: "Pwd" is the password, its form fields and columns without a name stay hidden
+  r = tr.detect("Name,Url,MatchUrl,Login,Pwd,Note,Folder,RfFieldsV2,\nR,https://r.example,https://r.example,u,s3cret,n,/Work,\"Password$,s3cret2\",more\n");
+  expect("roboform csv", r.items[0].login.password === "s3cret" && r.items[0].login.username === "u" && r.items[0].fields.length === 2 && r.items[0].fields.every((f) => f.hidden), r.items);
+  // an organization of Bitwarden: collections are the folders; identities keep everything
+  r = tr.detect(JSON.stringify({ encrypted: false, collections: [{ id: "c1", name: "Servers/Lab" }, { id: "c2", name: "Shared" }], items: [
+    { type: 1, name: "one", collectionIds: ["c1"], login: { username: "u", password: "p" } },
+    { type: 1, name: "two", collectionIds: ["c2", "c1", "gone"], login: { username: "u", password: "p" } },
+    { type: 4, name: "id", collectionIds: null, identity: { title: "Dr", firstName: "A", middleName: "M", lastName: "B", ssn: "1", passportNumber: "2", licenseNumber: "3" } }] }));
+  expect("bitwarden organization", r.items[0].folder === "Servers/Lab" && r.items[0].fields.length === 0 && r.items[1].folder === "Shared" && r.items[1].fields[0].value === "Shared, Servers/Lab", r.items);
+  expect("bitwarden identity", r.items[2].identity.first === "A" && r.items[2].identity.title === "Dr" && r.items[2].identity.middle === "M" && r.items[2].fields.map((f) => f.name + (f.hidden ? "*" : "")).join() === "Social security number*,Passport number*,License number*", r.items[2]);
   // Bitwarden files with lists that are not lists
   r = tr.detect(JSON.stringify({ encrypted: false, folders: { a: 1 }, items: [{ type: 1, name: 5, folderId: "__proto__", login: { username: "u", uris: "https://x.com" }, fields: { name: "x" } }, null] }));
   expect("bitwarden shapes", r.items.length === 1 && r.items[0].name === "5" && r.items[0].login.urls.length === 0 && r.items[0].fields.length === 0 && r.items[0].folder === "", r.items);
@@ -250,16 +270,48 @@ try {
   const s2 = await sl.sealSend({ text: "pw" }, "secret pass");
   let wrongPw = false;
   try { await sl.openSend(s2.id, s2.fragment, "other", s2.data); } catch (e) { wrongPw = true; }
-  out.send2 = wrongPw && (await sl.openSend(s2.id, s2.fragment, "secret pass", s2.data)).text === "pw" && s2.auth === await sl.authFor(s2.id, s2.fragment, "secret pass") && s2.auth.length === 43;
+  out.send2 = wrongPw && (await sl.openSend(s2.id, s2.fragment, "secret pass", s2.data)).text === "pw" && s2.auth === (await sl.proofFor(s2.id, s2.fragment, "secret pass")).auth && s2.auth.length === 43 && s1.link.length === 43 && s1.link === (await sl.proofFor(s1.id, s1.fragment, "")).link && s1.link !== (await sl.proofFor(s1.id, s1.fragment.slice(0, -1), "")).link;
   // QR codes (authenticator keys) are read by qr.wasm
   out.qr = (await qr.readQR(await (await fetch("/qr.png")).blob())).join("|");
+  // the lock after inactivity: the last activity of any tab counts
+  const cm = await import("/static/pz/common.js");
+  const idle = [];
+  localStorage.setItem("pz.active", String(Date.now() - 61000));
+  if (cm.idleLeft() !== null) idle.push("locks although it is off");
+  document.body.dataset.lock = "1";
+  if (cm.idleLeft() !== 0) idle.push("over, but not locked");
+  cm.touch(true);
+  if (!(cm.idleLeft() > 55000)) idle.push("activity does not count");
+  localStorage.setItem("pz.active", String(Date.now() + 3600000));
+  if (cm.idleLeft() !== 0) idle.push("a time in the future");
+  localStorage.removeItem("pz.active");
+  if (cm.idleLeft() !== 0) idle.push("no time at all");
+  delete document.body.dataset.lock;
+  // weaker key derivation than before: a question, and only a yes lowers it
+  const strong = { alg: "argon2id", m: 65536, t: 3, p: 1 }, weak = { alg: "argon2id", m: 19456, t: 2, p: 1 };
+  const answer = async (text) => { for (let i = 0; i < 50; i++) { const b = [...document.querySelectorAll("dialog[open] button")].find((x) => x.textContent.trim() === text); if (b) { b.click(); return; } await new Promise((r) => setTimeout(r, 20)); } idle.push("no question"); };
+  await cm.kdfAsk("K@x.com", weak); // nothing known yet
+  cm.kdfKeep("K@x.com", strong);
+  await cm.kdfAsk("k@x.com ", strong);
+  let refused = false;
+  const q1 = cm.kdfAsk("k@x.com", weak).catch(() => { refused = true; });
+  await answer("Cancel");
+  await q1;
+  if (!refused) idle.push("the weaker way without a yes");
+  const q2 = cm.kdfAsk("k@x.com", weak);
+  await answer("Use the weaker settings");
+  await q2;
+  cm.kdfKeep("k@x.com", weak);
+  await cm.kdfAsk("k@x.com", weak);
+  if (document.querySelector("dialog[open]")) idle.push("asked again after the yes");
+  expect("idle and key derivation", idle.length === 0, idle);
   // documentation pages keep plain formatting only (docs.js)
   const docs = await import("/static/pz/docs.js");
   const pic = "11111111-2222-4333-8444-555555555555";
   out.docClean = docs.cleanHTML('<h1 onclick="x">T</h1><p style="color:red">Hi <strong>there</strong><script>alert(1)</script><img src="x" onerror="alert(1)" data-att="' + pic + '"><img data-att="99999999-2222-4333-8444-555555555555"><a href="javascript:alert(1)">bad</a> <a href="https://e.example/x" onclick="1">ok</a><iframe src="https://e.example"></iframe><svg><circle/></svg></p><style>*{}</style><table><tr><td colspan="2" class="z">c</td></tr></table>', new Map([[pic, {}]]));
   // every page script and extension module must at least parse
   out.syntax = [];
-  for (const m of ["/static/pz/vault.js", "/static/pz/auth.js", "/static/pz/account.js", "/static/pz/genpage.js", "/static/pz/genui.js", "/static/pz/common.js", "/static/pz/sharing.js", "/static/pz/keys.js", "/static/pz/sends.js", "/static/pz/sendlink.js", "/static/pz/emergency.js", "/static/pz/qr.js", "/static/pz/requests.js", "/static/pz/docs.js",
+  for (const m of ["/static/pz/vault.js", "/static/pz/idle.js", "/static/pz/auth.js", "/static/pz/account.js", "/static/pz/genpage.js", "/static/pz/genui.js", "/static/pz/common.js", "/static/pz/sharing.js", "/static/pz/keys.js", "/static/pz/sends.js", "/static/pz/sendlink.js", "/static/pz/emergency.js", "/static/pz/qr.js", "/static/pz/requests.js", "/static/pz/docs.js",
     "/ext/test/harness.js", "/ext/popup.js", "/ext/background.js", "/ext/client.js", "/ext/ext.js", "/ext/domain.js"]) {
     try { await import(m); } catch (e) { if (e instanceof SyntaxError) out.syntax.push(m + ": " + e.message); }
   }

@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +27,22 @@ type createSendReq struct {
 	ID       string `json:"id"`
 	Data     string `json:"data"` // base64url of the sealed bytes
 	Auth     string `json:"auth,omitempty"`
+	Link     string `json:"link,omitempty"` // a value derived from the key in the link
 	MaxViews int    `json:"max_views"`
 	Hours    int    `json:"hours"`
+}
+
+// linkHash is what the server keeps of the value derived from a link's key
+// (32 random-looking bytes, so a plain hash is enough); "" stays "".
+func linkHash(v string) (string, bool) {
+	if v == "" {
+		return "", true
+	}
+	if store.B64Len(v) != 32 {
+		return "", false
+	}
+	h := sha256.Sum256([]byte(v))
+	return hex.EncodeToString(h[:]), true
 }
 
 func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +70,11 @@ func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, "A link may work for at most 30 days."))
 		return
 	}
+	link, ok := linkHash(q.Link)
+	if !ok {
+		apiError(w, http.StatusBadRequest, "invalid", "Invalid link data.")
+		return
+	}
 	hash := ""
 	if q.Auth != "" {
 		if store.B64Len(q.Auth) != 32 {
@@ -72,7 +93,7 @@ func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := userFrom(r)
-	if err := s.store.CreateSend(r.Context(), u.ID, q.ID, data, hash, q.MaxViews, s.now().Add(time.Duration(q.Hours)*time.Hour), int64(p.StorageMB)<<20); err != nil {
+	if err := s.store.CreateSend(r.Context(), u.ID, q.ID, data, hash, link, q.MaxViews, s.now().Add(time.Duration(q.Hours)*time.Hour), int64(p.StorageMB)<<20); err != nil {
 		if errors.Is(err, store.ErrQuota) {
 			apiError(w, http.StatusRequestEntityTooLarge, "quota", s.msg(r, "Your storage is full (%d MB). Delete files or secret links you no longer need.", p.StorageMB))
 			return
@@ -113,16 +134,17 @@ func (s *Server) handleSendPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSendState(w http.ResponseWriter, r *http.Request) {
-	protected, err := s.store.SendState(r.Context(), r.PathValue("id"))
+	protected, checked, err := s.store.SendState(r.Context(), r.PathValue("id"))
 	if err != nil {
 		apiError(w, http.StatusGone, "gone", s.msg(r, "This link does not work any more: it was opened already, ran out or was deleted."))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"protected": protected})
+	writeJSON(w, http.StatusOK, map[string]bool{"protected": protected, "checked": checked})
 }
 
 type openSendReq struct {
 	Auth string `json:"auth,omitempty"`
+	Link string `json:"link,omitempty"`
 }
 
 func (s *Server) apiOpenSend(w http.ResponseWriter, r *http.Request) {
@@ -135,16 +157,25 @@ func (s *Server) apiOpenSend(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<10, &q) {
 		return
 	}
+	id := r.PathValue("id")
+	// wrong passwords count per link too, from wherever they come
+	if s.guard.userThrottled("send:" + id) {
+		apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
+		return
+	}
 	release, ok := s.hashGate(w, r)
 	if !ok {
 		return
 	}
 	defer release()
-	id := r.PathValue("id")
-	data, left, err := s.store.OpenSend(r.Context(), id, func(hash string) (bool, error) {
+	link, _ := linkHash(q.Link)
+	data, left, err := s.store.OpenSend(r.Context(), id, link, func(hash string) (bool, error) {
 		return auth.VerifyPassword(r.Context(), hash, q.Auth)
 	})
 	switch {
+	case errors.Is(err, store.ErrLinkCut):
+		apiError(w, http.StatusBadRequest, "cut", s.msg(r, "The link is not complete: copy all of it, also the part after #. It was not used up."))
+		return
 	case errors.Is(err, store.ErrForbidden):
 		s.guard.fail(r.Context(), ip, "send:"+id, "secret link password")
 		apiError(w, http.StatusForbidden, "wrong", s.msg(r, "The password is wrong."))
@@ -227,6 +258,11 @@ func (s *Server) apiEmergencyAction(w http.ResponseWriter, r *http.Request) {
 	var what string
 	switch r.PathValue("action") {
 	case "request":
+		// each one sends an e-mail (approve and reject only answer one)
+		if !s.requestMails.allow(u.ID, s.now(), maxRequestMails) {
+			s.tooManyRequests(w, r)
+			return
+		}
 		err, what = s.store.RequestEmergency(r.Context(), u.ID, id), "emergency access requested; the waiting time runs"
 	case "approve":
 		err, what = s.store.ApproveEmergency(r.Context(), u.ID, id), "emergency access approved early"
@@ -290,6 +326,22 @@ func (s *Server) apiEmergencyVault(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
+// apiEmergencyFile gives the contact a sealed file of the opened vault.
+func (s *Server) apiEmergencyFile(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	data, grantor, err := s.store.EmergencyFile(r.Context(), userFrom(r).ID, id, r.PathValue("file"))
+	if errors.Is(err, store.ErrForbidden) {
+		apiError(w, http.StatusForbidden, "waiting", s.msg(r, "The access is not open yet."))
+		return
+	}
+	if err != nil {
+		s.vaultErr(w, r, err)
+		return
+	}
+	s.audit(r, "emergency.file", fmt.Sprintf("emergency:%d", id), "emergency access used: file %s of %s opened", r.PathValue("file"), grantor)
+	sendSealed(w, data)
+}
+
 // ---- who used an item of a shared vault
 
 type accessReq struct {
@@ -318,7 +370,7 @@ func (s *Server) apiItemAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	// Items of personal vaults are not logged; the answer does not tell.
 	// Beyond the limit per user and hour, reports are dropped silently.
-	if s.accessReports.allow(u.ID, s.now()) {
+	if s.accessReports.allow(u.ID, s.now(), maxAccessReports) {
 		_ = s.store.LogItemAccess(r.Context(), u.ID, u.Email, r.PathValue("id"), q.Action, clientIP(r), device, via)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -326,6 +378,14 @@ func (s *Server) apiItemAccess(w http.ResponseWriter, r *http.Request) {
 
 // maxAccessReports is how many uses of items one user may report per hour.
 const maxAccessReports = 600
+
+// maxRequestMails is how many requests that send e-mails (for access, for
+// emergency access) one user may make per hour.
+const maxRequestMails = 20
+
+func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request) {
+	apiError(w, http.StatusTooManyRequests, "busy", s.msg(r, "You made many requests in the last hour. Try again later."))
+}
 
 // rateCounter counts events per user in fixed windows of an hour.
 type rateCounter struct {
@@ -338,7 +398,7 @@ type rateWindow struct {
 	n     int
 }
 
-func (c *rateCounter) allow(user int64, now time.Time) bool {
+func (c *rateCounter) allow(user int64, now time.Time, max int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
@@ -355,7 +415,7 @@ func (c *rateCounter) allow(user int64, now time.Time) bool {
 		}
 		w = rateWindow{start: now}
 	}
-	if w.n >= maxAccessReports {
+	if w.n >= max {
 		return false
 	}
 	w.n++

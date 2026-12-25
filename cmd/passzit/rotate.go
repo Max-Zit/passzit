@@ -632,9 +632,16 @@ func hostKeyCheck(hostname string, _ net.Addr, key ssh.PublicKey) error {
 	if err != nil {
 		return err
 	}
+	// Without the list every key would count as new, also a changed one.
 	known := map[string]string{}
-	if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- the user's own config file
-		_ = json.Unmarshal(b, &known)
+	b, err := os.ReadFile(p) // #nosec G304 -- the user's own config file
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the list of known SSH keys cannot be read: %w", err)
+	}
+	if err == nil {
+		if err := json.Unmarshal(b, &known); err != nil || known == nil {
+			return fmt.Errorf("the list of known SSH keys (%s) is damaged; repair it, or remove it when you can check the keys of your devices again", p)
+		}
 	}
 	k := base64.StdEncoding.EncodeToString(key.Marshal())
 	if prev, ok := known[hostname]; ok {
@@ -644,9 +651,32 @@ func hostKeyCheck(hostname string, _ net.Addr, key ssh.PublicKey) error {
 		return nil
 	}
 	known[hostname] = k
-	b, _ := json.MarshalIndent(known, "", "  ")
+	b, _ = json.MarshalIndent(known, "", "  ")
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	return os.WriteFile(p, b, 0o600)
+	return replaceFile(p, b)
+}
+
+// replaceFile writes a file next to its place and then moves it there: a
+// crash leaves the old or the new content, never half of one.
+func replaceFile(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*") // (made with mode 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 func sshConfig(user, password string) *ssh.ClientConfig {

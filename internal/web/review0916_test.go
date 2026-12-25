@@ -166,12 +166,15 @@ func TestGroupSyncFailureStopsSignIn(t *testing.T) {
 	if _, err := e.st.Pool().Exec(ctx, `ALTER TABLE group_members ADD CONSTRAINT broken CHECK (group_id < 0)`); err != nil {
 		t.Fatal(err)
 	}
+	c := SSOSettings{Protocol: "oidc", SyncGroups: true}
+	if err := e.st.SetSetting(ctx, settingSSO, c); err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := e.st.UserByEmail(ctx, "bob@example.com")
 	w := httptest.NewRecorder()
-	e.srv.ssoDone(w, httptest.NewRequest("GET", "/x", nil), SSOSettings{Protocol: "oidc", SyncGroups: true}, "bob@example.com", "", []string{"Ops"}, false)
-	for _, ck := range w.Result().Cookies() {
-		if ck.Name == ssoCookie && ck.MaxAge > 0 {
-			t.Fatal("confirmed although the groups were not set")
-		}
+	e.srv.ssoDone(w, httptest.NewRequest("GET", "/x", nil), c, "bob@example.com", "", []string{"Ops"}, false)
+	if e.srv.directoryCheck(confirmedRequest(w), bob, true) == "" {
+		t.Fatal("signed in although the groups were not set")
 	}
 	list, err := e.st.AuditEntries(ctx, store.AuditFilter{Query: "groups.sync.failed", Limit: 5})
 	if err != nil || len(list) != 1 {

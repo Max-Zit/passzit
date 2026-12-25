@@ -119,6 +119,12 @@ func run(a *connect.Action) error {
 			}
 		}
 	}
+	// A password the user saved in Windows for this computer stays: ours
+	// would replace it and be removed after a while, and Windows does not
+	// give a saved one back. The extension puts ours on the clipboard then.
+	if a.Cred != nil && savedCred(a.Cred.Target) {
+		a.Cred, a.Response.Copy = nil, "password"
+	}
 	if a.Cred != nil {
 		if err := writeCred(a.Cred); err != nil {
 			removeAll(files)

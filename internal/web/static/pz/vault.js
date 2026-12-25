@@ -4,7 +4,7 @@
 import * as pz from "./crypto.js";
 import {
   api, ApiError, t, el, icon, button, loadTexts, toast, confirmBox, copy, nextFrame,
-  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, kdfWeaker, wireLogout, tellTabs, onTabs, safeFileType,
+  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, myAccount, touch, idleLeft, kdfWeaker, wireLogout, tellTabs, onTabs, safeFileType,
 } from "./common.js";
 import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
@@ -139,7 +139,7 @@ function showUnlock(msg, locked) {
     submit.classList.add("loading");
     await nextFrame();
     try {
-      const acct = await api("GET", "/api/account");
+      const acct = await myAccount();
       let opened;
       try {
         opened = await unlockWithPassword(acct, pw.value);
@@ -272,6 +272,9 @@ onTabs((type) => {
 
 let lockTimer = 0, pollTimer = 0, toldTabs = 0;
 const activity = (fromTab) => {
+  // the computer slept past the time: locked, not kept open by this click
+  if (S.keys && idleLeft() === 0) { lock(); return; }
+  if (fromTab !== true) touch();
   clearTimeout(lockTimer);
   // 0: no automatic lock (until the browser closes or the user locks)
   const mins = +document.body.dataset.lock || 0;
@@ -1862,7 +1865,7 @@ function openExport() {
     try {
       // the salt and key derivation of now: they change with the master
       // password and with a stronger policy, also in another tab
-      const acct = await api("GET", "/api/account");
+      const acct = await myAccount();
       try {
         await api("POST", "/api/account/verify", { current_auth: await authFor(acct, master.value) });
       } catch (e) {

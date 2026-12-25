@@ -42,6 +42,10 @@ func (s *Server) apiCreateRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	if !s.requestMails.allow(u.ID, s.now(), maxRequestMails) {
+		s.tooManyRequests(w, r)
+		return
+	}
 	id, err := s.store.CreateAccessRequest(r.Context(), u.ID, q)
 	if err != nil {
 		s.requestErr(w, r, err)

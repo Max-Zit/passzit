@@ -3,14 +3,16 @@
 
 <h2 id="links">Secret links</h2>
 <p><b>Tools → Secret links</b> (or <i>Send a copy</i> in an item) makes a link for a text or a file up to 8 MB. Choose how long it works (1 hour to 30 days) and how often it can be opened (1–100 times; once is the default). The content is encrypted in your browser; the key is the part of the link after <code>#</code>, which browsers never send to a server. The recipient opens the link in any browser, no account needed; after the last allowed opening the server deletes the encrypted data. A file is offered as a download (only pictures and PDF files keep their type), and the download link works once per opening.</p>
-<p>An optional <b>password</b> protects the link a second time: the content cannot be decrypted without it, and wrong guesses are counted and blocked like failed sign-ins. Tell the password on another way than the link (phone, another messenger).</p>
+<p>An optional <b>password</b> protects the link a second time: the content cannot be decrypted without it, and wrong guesses are counted, per address and per link, and blocked like failed sign-ins. Tell the password on another way than the link (phone, another messenger).</p>
 <p>The list under <i>Your links</i> shows how often each link was opened and when it ends; <i>Delete</i> stops it at once. The policy can switch secret links off (<i>Settings → Vault policy → Sharing and export</i>). Recipients outside your networks need to reach the server: check <i>Settings → Network and access</i>.</p>
+
+<p>A link that was cut or changed on its way does not open and does not use up an opening: send the whole link again. (Links made before version 0.9.17 cannot tell; there an opening counts.) The links of a disabled user do not work. Switching secret links off in the policy stops new ones; those already made work until they end.</p>
 
 <p>Secret links count toward your storage like attached files.</p>
 
 <h2 id="emergency">Emergency access</h2>
 <p>Under <b>My account → Emergency access</b> you name up to five people who may open your <b>personal vault</b> if something happens to you, each with a waiting time (0–90 days, 7 by default). Your browser seals the key of your personal vault — only that key — to their public key; the server keeps it sealed.</p>
-<p>What the person gets is exactly that one key: once the access is open, it reads the items of your personal vault, as they are at that moment and later. It does not get your account key, your private key or your master password, so your shared vaults, your account settings and your sign-in stay closed to them.</p>
+<p>What the person gets is exactly that one key: once the access is open, it reads the items of your personal vault, as they are at that moment and later. It does not get your account key, your private key or your master password, so your shared vaults, your account settings and your sign-in stay closed to them. The person sees everything the items hold: all kinds of items with their fields, one-time codes, notes, attached files and documentation, read only. Every opening of the vault and of a file is in the audit log.</p>
 <p>Contacts added before version 0.9.11 held a copy of your whole account key. Such a contact is marked under <i>My account → Emergency access</i>: click <i>Change to the vault key</i>, compare the fingerprint and confirm. If the person's key is not the one you confirmed, remove and add them again. A copy the person already opened before stays in their hands: if that worries you, rotate your shared vaults' keys.</p>
 <ol>
   <li>The person asks for access on their <i>My account</i> page.</li>

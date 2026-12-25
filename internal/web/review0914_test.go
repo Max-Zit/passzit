@@ -175,7 +175,7 @@ func TestSendPasswordChecked(t *testing.T) {
 	if code, _ := c.do("POST", "/api/send/"+id+"/open", openSendReq{Auth: b64(vaultcrypto.Random(32))}, nil); code != http.StatusForbidden {
 		t.Fatalf("wrong password: %d", code)
 	}
-	if _, _, err := e.st.OpenSend(t.Context(), id, func(string) (bool, error) { return false, auth.ErrBusy }); err != auth.ErrBusy {
+	if _, _, err := e.st.OpenSend(t.Context(), id, "", func(string) (bool, error) { return false, auth.ErrBusy }); err != auth.ErrBusy {
 		t.Fatalf("busy: %v", err)
 	}
 	c.must("POST", "/api/send/"+id+"/open", openSendReq{Auth: key}, nil)

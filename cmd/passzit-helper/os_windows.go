@@ -56,6 +56,8 @@ var (
 	advapi32       = windows.NewLazySystemDLL("advapi32.dll")
 	procCredWrite  = advapi32.NewProc("CredWriteW")
 	procCredDelete = advapi32.NewProc("CredDeleteW")
+	procCredRead   = advapi32.NewProc("CredReadW")
+	procCredFree   = advapi32.NewProc("CredFree")
 )
 
 const (
@@ -115,7 +117,28 @@ func writeCred(c *connect.WinCred) error {
 	return nil
 }
 
+// savedCred tells whether the user saved a password for the target: one
+// that lasts longer than this logon session, unlike those of writeCred.
+func savedCred(targetName string) bool {
+	t, err := windows.UTF16PtrFromString(targetName)
+	if err != nil {
+		return false
+	}
+	var c *credential
+	r, _, _ := procCredRead.Call(uintptr(unsafe.Pointer(t)), credTypeDomainPassword, 0, uintptr(unsafe.Pointer(&c))) // #nosec G103 -- the Windows API wants pointers
+	if r == 0 || c == nil {
+		return false
+	}
+	defer procCredFree.Call(uintptr(unsafe.Pointer(c))) // #nosec G103 -- the Windows API wants a pointer
+	return c.Persist != credPersistSession
+}
+
+// deleteCred removes a password of writeCred; one the user saved meanwhile
+// ("Remember me" in Remote Desktop) stays.
 func deleteCred(targetName string) {
+	if savedCred(targetName) {
+		return
+	}
 	t, err := windows.UTF16PtrFromString(targetName)
 	if err != nil {
 		return

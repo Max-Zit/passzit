@@ -95,15 +95,15 @@ async function putFile(item, bytes) {
   return { id, key: pz.b64u(key), size: bytes.length };
 }
 
-async function getFile(f) {
-  return await pz.openBytes(pz.unb64u(f.key), await fetchFile(f.id), pz.AAD.file(f.id));
+export async function getFile(f, from) {
+  return await pz.openBytes(pz.unb64u(f.key), await fetchFile(f.id, from), pz.AAD.file(f.id));
 }
 
 const picCache = new Map(); // file id → data: URL (decrypted pictures of this tab)
 
-async function picURL(f) {
+async function picURL(f, from) {
   if (picCache.has(f.id)) return picCache.get(f.id);
-  const bytes = await getFile(f);
+  const bytes = await getFile(f, from);
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   const type = /^image\/(png|jpeg|gif|webp)$/.test(f.type) ? f.type : "image/png";
@@ -119,24 +119,30 @@ function docFiles(d) {
   return new Map((d.attachments || []).filter((a) => a.doc && isFileID(a.id)).map((a) => [a.id, a]));
 }
 
-async function loadHTML(d) {
+async function loadHTML(d, from) {
   if (!d.doc || !d.doc.file) return "";
-  return pz.fromUtf8(await getFile(d.doc.file));
+  return pz.fromUtf8(await getFile(d.doc.file, from));
+}
+
+// docPage is the documentation of an item to read, its files from another
+// address than the own vault's (emergency access).
+export async function docPage(d, from) {
+  return rendered(await loadHTML(d, from), docFiles(d), from);
 }
 
 // showPictures puts the decrypted pictures into a cleaned page.
-function showPictures(root, files) {
+function showPictures(root, files, from) {
   for (const img of root.querySelectorAll("img[data-att]")) {
     const f = files.get(img.getAttribute("data-att"));
-    if (f) picURL(f).then((u) => { img.src = u; }, () => { img.alt = t("The picture could not be loaded."); });
+    if (f) picURL(f, from).then((u) => { img.src = u; }, () => { img.alt = t("The picture could not be loaded."); });
   }
 }
 
-function rendered(html, files) {
+function rendered(html, files, from) {
   const box = el("div", { class: "docpage" });
   box.append(clean(parse(html), document, files));
   for (const a of box.querySelectorAll("a")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
-  showPictures(box, files);
+  showPictures(box, files, from);
   return box;
 }
 

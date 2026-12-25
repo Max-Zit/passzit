@@ -81,6 +81,36 @@ try {
   step("export", true);
   step("no script errors in the vault", errors.length === 0, errors.join(" | "));
 
+  // emergency access: everything the vault of bob holds, files too
+  w.location.href = "/account";
+  await until("My account", () => w.location.pathname === "/account" && doc().getElementById("pz-emergency"));
+  watch();
+  await press("Open the vault");
+  const em = await until("bob's vault", () => { const d = top(); return d.tagName === "DIALOG" && d.innerText.includes("Vault of bob@example.com") && d; });
+  const txt = em.innerText;
+  const missing = ["Router", "Lab", "admin@router", "One-time code", "Bank card", "Ana Holder", "12/2030", "Dr Bob B", "Key of the server", "ssh-ed25519 AAAA", "Inventory", "42", "SSH · root@10.0.0.1:22", "manual.txt", "Open the documentation", "damaged): 1"].filter((x) => !txt.includes(x));
+  step("emergency access shows every kind", missing.length === 0, "missing: " + missing.join(", "));
+  step("secrets stay hidden until shown", !txt.includes("router-secret") && !txt.includes("4111111111111111") && !txt.includes("PRIVATE KEY"));
+  await until("the one-time code", () => /\b\d{6} \(\d+ s\)/.test(em.innerText));
+  await press("Open the documentation");
+  await until("bob's documentation", () => top() !== em && top().innerText.includes("Restart it with the red button."));
+  step("the documentation of the vault opens", true);
+  top().querySelector("button[aria-label=Close]").click();
+  let saved = "";
+  const blobURL = w.URL.createObjectURL;
+  w.URL.createObjectURL = (b) => { b.text().then((x) => { saved += x; }); return blobURL.call(w.URL, b); };
+  await label("Download");
+  await until("the file", () => saved === "the manual");
+  step("a file of the vault opens", true);
+
+  // inactivity counts on this page too: the keys go, the page loads again
+  if (!w.sessionStorage.getItem("pz.keys")) throw new Error("no keys on My account");
+  w.localStorage.setItem("pz.active", String(Date.now() - 16 * 60000));
+  doc().body.dispatchEvent(new w.MouseEvent("mousedown", { bubbles: true }));
+  await until("locked on My account", () => !w.sessionStorage.getItem("pz.keys") && !doc().querySelector("dialog[open]"));
+  step("the inactivity lock works outside the vault", true);
+  step("no script errors on My account", errors.length === 0, errors.join(" | "));
+
   // recovery: the last step fails once, the form is back and works
   w.location.href = "/logout-not-needed";
   await sleep(300);

@@ -23,6 +23,8 @@ func startDetached(c *exec.Cmd, _ bool) (*exec.Cmd, error) {
 
 func writeCred(*connect.WinCred) error { return errors.New("only on Windows") }
 
+func savedCred(string) bool { return false }
+
 func deleteCred(string) {}
 
 // hostDirs are the per-user directories browsers read host manifests from.

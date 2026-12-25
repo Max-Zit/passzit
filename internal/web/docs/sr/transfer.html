@@ -13,12 +13,12 @@
   <tr><td>Chrome, Edge, Brave, Opera, Vivaldi</td><td>Menadžer lozinki → Podešavanja → Izvoz lozinki (CSV)</td></tr>
   <tr><td>Firefox</td><td>about:logins → … → Izvoz lozinki (CSV)</td></tr>
   <tr><td>Safari</td><td>File → Export → Passwords (CSV)</td></tr>
-  <tr><td>Bitwarden</td><td>Tools → Export vault → <i>.json</i> ili <i>.csv</i>, <b>ne</b> šifrovana varijanta</td></tr>
+  <tr><td>Bitwarden</td><td>Web aplikacija: Settings → Export; ekstenzija pregledača: Settings → Vault options → Export vault. Pod <i>Export from</i> izaberite svoj ili deljeni trezor, zatim <i>.json</i>, <b>ne</b> šifrovanu varijantu (<i>.csv</i> izostavlja kartice, identitete i SSH ključeve). U izvozu organizacije kolekcije postaju fascikle</td></tr>
   <tr><td>KeePass 2</td><td>File → Export → KeePass XML (2.x)</td></tr>
   <tr><td>KeePassXC</td><td>Database → Export → CSV file (ili XML)</td></tr>
   <tr><td>1Password</td><td>File → Export → CSV</td></tr>
   <tr><td>LastPass</td><td>Advanced options → Export (CSV)</td></tr>
-  <tr><td>Drugi programi</td><td>CSV fajl sa nazivima kolona kao što su <i>name, url, username, password, notes</i> obično radi. Kolone koje PassZit ne poznaje čuvaju se kao dodatna polja stavke.</td></tr>
+  <tr><td>Drugi programi</td><td>CSV fajl sa nazivima kolona kao što su <i>name, url, username, password, notes</i> obično radi. Kolone koje PassZit ne poznaje čuvaju se kao dodatna polja stavke, skrivena kada naziv liči na lozinku ili kolona nema naziv.</td></tr>
 </table>
 <p>Preuzimaju se prijave, bezbedne beleške, sajtovi, sopstvena polja, fascikle (i ugnežđene fascikle KeePass-a), omiljene stavke i TOTP tajne; iz Bitwardena i kartice, identiteti i SSH ključevi. Priloženi fajlovi nisu deo ovih izvoza: priložite ih ponovo u PassZit-u.</p>
 
@@ -30,5 +30,5 @@
   <li><b>Šifrovana PassZit datoteka (preporučeno)</b> — zaštićena lozinkom koju sami birate (Argon2id i AES-256-GCM, kao trezor). Koristite je kao sopstvenu rezervnu kopiju; može se ponovo uvesti u PassZit. Bez njene lozinke fajl se ne može otvoriti.</li>
   <li><b>CSV, nešifrovano</b> — za prelazak na drugi program. Svako ko dobije ovaj fajl može da pročita sve lozinke: obrišite ga odmah posle prelaska.</li>
 </ul>
-<p>Stavke timskih trezora u kojima smete samo da se povezujete i popunjavate ne izvoze se. CSV čuva prijave i bezbedne beleške; od kartica, identiteta i SSH ključeva samo naziv, beleške i polja; izostavlja istoriju lozinki, fajlove i dokumentaciju. Ćelije koje počinju kao formula tabele dobijaju apostrof ispred, pa ih program za tabele ne izvršava; uvoz PassZit CSV fajla ga skida i vraća vrednost tačno kakva je bila (u CSV fajlovima drugih programa apostrof ostaje deo vrednosti). Kolona <i>passzit_fields</i> čuva sopstvena polja tačno, sa skrivenim poljima, prelomima redova i dvotačkama u nazivima.</p>
+<p>Stavke timskih trezora u kojima smete samo da se povezujete i popunjavate ne izvoze se. CSV čuva prijave i bezbedne beleške; od kartica, identiteta i SSH ključeva samo naziv, beleške i polja; izostavlja istoriju lozinki, fajlove i dokumentaciju. Kada ćelija, ili njen deo posle tačke-zareza, tabulatora ili preloma reda, počinje kao formula tabele, ispred dolazi apostrof: program za tabele je prikazuje kao tekst (mnogi dele fajl na tački-zarezu, zavisno od regionalnih podešavanja). Uvoz PassZit CSV fajla skida te apostrofe i vraća vrednost tačno kakva je bila; drugi program ih zadržava, pa posle prelaska proverite takve lozinke. U CSV fajlovima drugih programa apostrof ostaje deo vrednosti. Kolona <i>passzit_fields</i> čuva sopstvena polja tačno, sa skrivenim poljima, prelomima redova i dvotačkama u nazivima.</p>
 <p>Uvozi i izvozi se beleže u dnevniku revizije (broj stavki, nikada njihov sadržaj); nešifrovani izvoz je posebno označen.</p>

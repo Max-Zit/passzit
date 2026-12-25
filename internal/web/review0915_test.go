@@ -27,9 +27,15 @@ func TestSSOGroupsNeverSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := SSOSettings{Protocol: "oidc", Issuer: "https://idp", SyncGroups: true}
+	if err := e.st.SetSetting(ctx, settingSSO, c); err != nil {
+		t.Fatal(err)
+	}
 	signIn := func(groups []string, sent bool) int {
-		r := httptest.NewRequest("GET", "/x", nil)
-		e.srv.ssoDone(httptest.NewRecorder(), r, c, "bob@example.com", "", groups, !e.srv.groupsKnown(ctx, c, sent))
+		w := httptest.NewRecorder()
+		e.srv.ssoDone(w, httptest.NewRequest("GET", "/x", nil), c, "bob@example.com", "", groups, !e.srv.groupsKnown(ctx, c, sent))
+		if msg := e.srv.directoryCheck(confirmedRequest(w), bob, true); msg != "" {
+			t.Fatal(msg)
+		}
 		g, _ := e.st.Group(ctx, gid)
 		return len(g.Members)
 	}

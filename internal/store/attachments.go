@@ -99,20 +99,18 @@ func (s *Store) Attachment(ctx context.Context, userID int64, id string) ([]byte
 // DeleteAttachment removes a file of an item the user may change. item is
 // the item the user removes it from: a file of another one stays ("" from
 // a page of before 0.9.16: not checked).
-func (s *Store) DeleteAttachment(ctx context.Context, userID int64, id, item string) error {
+//
+// It tells the item and vault the file was in; shared is false for a
+// personal vault.
+func (s *Store) DeleteAttachment(ctx context.Context, userID int64, id, item string) (itemID, vaultID string, shared bool, err error) {
 	if !ValidID(id) {
-		return ErrNotFound
+		return "", "", false, ErrNotFound
 	}
-	tag, err := s.db.Exec(ctx, `DELETE FROM attachments a USING items i, vault_members m
-		WHERE a.id=$1 AND ($4='' OR a.item_id::text=$4) AND i.id=a.item_id AND m.vault_id=i.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $3)
-		AND (CASE WHEN m.rights_until <= $3 THEN COALESCE(m.base_rights, m.rights) ELSE m.rights END) IN ('edit','manage')`, id, userID, s.now(), item)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	err = s.db.QueryRow(ctx, `DELETE FROM attachments a USING items i, vault_members m, vaults v
+		WHERE v.id=i.vault_id AND a.id=$1 AND ($4='' OR a.item_id::text=$4) AND i.id=a.item_id AND m.vault_id=i.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $3)
+		AND (CASE WHEN m.rights_until <= $3 THEN COALESCE(m.base_rights, m.rights) ELSE m.rights END) IN ('edit','manage')
+		RETURNING i.id::text, v.id::text, v.kind='shared'`, id, userID, s.now(), item).Scan(&itemID, &vaultID, &shared)
+	return itemID, vaultID, shared, notFound(err)
 }
 
 // StorageUsed is the size of all files and secret links of a user.

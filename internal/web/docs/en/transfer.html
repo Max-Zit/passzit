@@ -13,12 +13,12 @@
   <tr><td>Chrome, Edge, Brave, Opera, Vivaldi</td><td>Password manager → Settings → Export passwords (CSV)</td></tr>
   <tr><td>Firefox</td><td>about:logins → … → Export passwords (CSV)</td></tr>
   <tr><td>Safari</td><td>File → Export → Passwords (CSV)</td></tr>
-  <tr><td>Bitwarden</td><td>Tools → Export vault → <i>.json</i> or <i>.csv</i>, <b>not</b> the encrypted variant</td></tr>
+  <tr><td>Bitwarden</td><td>Web app: Settings → Export; browser extension: Settings → Vault options → Export vault. Under <i>Export from</i> choose your own vault or a shared one, then <i>.json</i>, <b>not</b> the encrypted variant (<i>.csv</i> leaves out cards, identities and SSH keys). In the export of an organization the collections become folders</td></tr>
   <tr><td>KeePass 2</td><td>File → Export → KeePass XML (2.x)</td></tr>
   <tr><td>KeePassXC</td><td>Database → Export → CSV file (or XML)</td></tr>
   <tr><td>1Password</td><td>File → Export → CSV</td></tr>
   <tr><td>LastPass</td><td>Advanced options → Export (CSV)</td></tr>
-  <tr><td>Other programs</td><td>A CSV file with column names such as <i>name, url, username, password, notes</i> usually works. Columns PassZit does not know are kept as extra fields of the item.</td></tr>
+  <tr><td>Other programs</td><td>A CSV file with column names such as <i>name, url, username, password, notes</i> usually works. Columns PassZit does not know are kept as extra fields of the item, hidden when their name looks like a password or the column has no name.</td></tr>
 </table>
 <p>Logins, secure notes, websites, own fields, folders (also nested folders of KeePass), favourites and TOTP secrets are taken over; from Bitwarden also cards, identities and SSH keys. Attached files are not part of these export files: attach them again in PassZit.</p>
 
@@ -30,5 +30,5 @@
   <li><b>Encrypted PassZit file (recommended)</b> — protected with a password you choose (Argon2id and AES-256-GCM, like the vault). Use it as a backup copy of your own; it can be imported into PassZit again. Without its password the file cannot be opened.</li>
   <li><b>CSV, unencrypted</b> — for moving to another program. Anyone who gets this file can read every password: delete it right after the move.</li>
 </ul>
-<p>Items of team vaults where you may only connect and fill are not exported. CSV keeps logins and secure notes; of cards, identities and SSH keys only the name, notes and fields; it leaves out password history, files and documentation. Cells that start like a spreadsheet formula get an apostrophe in front, so a spreadsheet does not run them; importing a PassZit CSV file takes it away again and gives back the value exactly (in CSV files of other programs an apostrophe stays part of the value). The column <i>passzit_fields</i> keeps own fields exactly, with hidden fields, line breaks and colons in names.</p>
+<p>Items of team vaults where you may only connect and fill are not exported. CSV keeps logins and secure notes; of cards, identities and SSH keys only the name, notes and fields; it leaves out password history, files and documentation. Where a cell, or a part of it after a semicolon, a tab or a line break, starts like a spreadsheet formula, an apostrophe goes in front: a spreadsheet shows it as text (many split the file at semicolons, depending on the country settings). Importing a PassZit CSV file takes the apostrophes away again and gives back the value exactly; another program keeps them, so check such passwords after a move. In CSV files of other programs an apostrophe stays part of the value. The column <i>passzit_fields</i> keeps own fields exactly, with hidden fields, line breaks and colons in names.</p>
 <p>Imports and exports are recorded in the audit log (the number of items, never their contents); an unencrypted export is marked as such.</p>

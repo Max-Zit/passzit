@@ -68,7 +68,8 @@ func rightsRank(r string) int {
 
 // CreateAccessRequest stores a request and returns its id.
 func (s *Store) CreateAccessRequest(ctx context.Context, userID int64, n NewAccessRequest) (int64, error) {
-	n.Reason = strings.TrimSpace(n.Reason)
+	// one line: it goes into e-mails, where more lines could pass for ours
+	n.Reason = strings.Join(strings.Fields(n.Reason), " ")
 	switch {
 	case !ValidRights(n.Rights):
 		return 0, errors.New("unknown rights")

@@ -42,7 +42,7 @@ export function openSends(prefill) {
         payload.file = { name: f.name.slice(0, 200), type: (f.type || "").slice(0, 100), data: pz.b64u(new Uint8Array(await f.arrayBuffer())) };
       }
       const s = await sealSend(payload, pw.value);
-      await api("POST", "/api/sends", { id: s.id, data: s.data, auth: s.auth || undefined, max_views: +views.value || 1, hours: +hours.value });
+      await api("POST", "/api/sends", { id: s.id, data: s.data, auth: s.auth || undefined, link: s.link, max_views: +views.value || 1, hours: +hours.value });
       const link = location.origin + "/send/" + s.id + "#" + s.fragment;
       const box = el("input", { value: link, readonly: true, class: "mono" });
       out.replaceChildren(el("div", { class: "flash ok" }, icon("check"), el("span", { text: t("The link is ready. Send it to the person; with a password, tell it on another way (phone, message).") })),

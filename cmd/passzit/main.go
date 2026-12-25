@@ -39,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -515,6 +516,7 @@ type item struct {
 	DeletedAt *time.Time
 	Data      itemData
 	Rights    string // the user's rights in the item's vault
+	Personal  bool   // in the own personal vault
 }
 
 type itemData struct {
@@ -554,8 +556,10 @@ func loadItems(c *config, k *keys) ([]item, error) {
 	}
 	vk := map[string][]byte{}
 	rights := map[string]string{}
+	personal := map[string]bool{}
 	for _, v := range d.Vaults {
 		rights[v.ID] = v.Rights
+		personal[v.ID] = v.Kind == "personal"
 		var key []byte
 		var err error
 		if v.Kind == "personal" {
@@ -581,7 +585,7 @@ func loadItems(c *config, k *keys) ([]item, error) {
 		if json.Unmarshal(plain, &data) != nil || data.Type == "folder" {
 			continue
 		}
-		out = append(out, item{ID: it.ID, VaultID: it.VaultID, Data: data, Rights: rights[it.VaultID]})
+		out = append(out, item{ID: it.ID, VaultID: it.VaultID, Data: data, Rights: rights[it.VaultID], Personal: personal[it.VaultID]})
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Data.Name) < strings.ToLower(out[j].Data.Name) })
 	return out, nil
@@ -669,7 +673,9 @@ func find(items []item, q string) (item, error) {
 		}
 		return item{}, fmt.Errorf("%d items have ids starting with %q; use more of the id:\n  %s", len(prefix), q, strings.Join(ids, "\n  "))
 	}
-	if len(exact) == 1 {
+	// Members of a shared vault choose the names in it: one that is exactly
+	// what somebody types does not win over an item of another vault.
+	if len(exact) == 1 && (exact[0].Personal || !slices.ContainsFunc(part, func(it item) bool { return it.VaultID != exact[0].VaultID })) {
 		return exact[0], nil
 	}
 	if len(exact) == 0 && len(part) == 1 {

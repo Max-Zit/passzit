@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/static/app.css?v={{.Asset}}">
 <script src="/static/app.js?v={{.Asset}}" defer></script>
 {{block "scripts" .}}{{end}}
+{{if and .User (ne .Nav "vault")}}<script type="module" src="/static/pz/idle.js?v={{.Asset}}"></script>{{end}}
 </head>{{end}}
 
 {{define "app"}}{{template "head" .}}

@@ -1,9 +1,14 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // An id prefix shared by several items picks none of them, and short ids
@@ -29,6 +34,66 @@ func TestFindAmbiguousPrefix(t *testing.T) {
 	}
 	if shortID("x") != "x" || shortID("abcdef01-1111") != "abcdef01" {
 		t.Fatal("shortID")
+	}
+}
+
+// A name somebody gave an item of a shared vault does not win over an item
+// of another vault; in the own personal vault the exact name does.
+func TestFindSharedName(t *testing.T) {
+	mk := func(id, vault, name string, personal bool) item {
+		it := item{ID: id, VaultID: vault, Personal: personal}
+		it.Data.Name = name
+		return it
+	}
+	mine, theirs := mk("a", "v1", "Router Belgrade", true), mk("b", "v2", "router", false)
+	if it, err := find([]item{mine, theirs}, "router"); err == nil || !strings.Contains(err.Error(), "use the id") {
+		t.Fatalf("picked %q of a shared vault: %v", it.Data.Name, err)
+	}
+	if it, err := find([]item{theirs, mk("c", "v2", "router 2", false)}, "router"); err != nil || it.ID != "b" {
+		t.Fatalf("the same vault: %+v %v", it, err)
+	}
+	if it, err := find([]item{mk("d", "v1", "router", true), mk("e", "v2", "router 2", false)}, "router"); err != nil || it.ID != "d" {
+		t.Fatalf("the own exact name: %+v %v", it, err)
+	}
+}
+
+// A damaged list of known SSH keys stops the change instead of trusting
+// every key again.
+func TestKnownHostsDamaged(t *testing.T) {
+	dir := t.TempDir()
+	for _, v := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"} {
+		t.Setenv(v, dir)
+	}
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := knownHostsPath()
+	if err != nil || !strings.HasPrefix(p, dir) {
+		t.Fatalf("not in the test folder: %s %v", p, err)
+	}
+	for range 2 { // new, then known
+		if err := hostKeyCheck("sw1:22", nil, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, _ := filepath.Glob(p + ".*"); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+	for _, bad := range []string{`{"sw1:22": "AAA`, "null", ""} {
+		if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := hostKeyCheck("sw1:22", nil, key); err == nil || !strings.Contains(err.Error(), "damaged") {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != bad {
+			t.Fatalf("%q was replaced", bad)
+		}
 	}
 }
 

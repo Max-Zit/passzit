@@ -169,14 +169,14 @@ func TestUpdateRollsBack(t *testing.T) {
 
 func TestUpdateRefused(t *testing.T) {
 	h, fs := newHelper(t)
-	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.2.0"}); r.Status != "failed" || !strings.Contains(r.Message, "not newer") {
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.2.0"}); r.Status != "not-started" || !strings.Contains(r.Message, "not newer") {
 		t.Fatalf("downgrade: %+v", r)
 	}
 	src, done := releaseServer(t, "0.4.0", []byte("pkg"))
 	defer done()
 	update.TrustedKeys = []string{base64.StdEncoding.EncodeToString(make([]byte, 32))} // another key
 	_ = os.WriteFile(filepath.Join(h.Root, "etc/passzit/server.env"), []byte("PASSZIT_UPDATE_SOURCE="+src+"\n"), 0o600)
-	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "failed" || !strings.Contains(r.Message, "not signed") {
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "not-started" || !strings.Contains(r.Message, "not signed") {
 		t.Fatalf("unsigned: %+v", r)
 	}
 	if fs.ran("apt-get") {
@@ -326,7 +326,7 @@ func TestUpdatePackageType(t *testing.T) {
 	h2, fs2 := newHelper(t)
 	fs2.pkg = ""
 	_ = os.WriteFile(filepath.Join(h2.Root, "etc/passzit/server.env"), []byte("PASSZIT_DB=postgres://cz:pw@localhost/cz\nPASSZIT_UPDATE_SOURCE="+src+"\n"), 0o600)
-	if r := h2.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "failed" || !strings.Contains(r.Message, "not installed from a deb or rpm package") {
+	if r := h2.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "not-started" || !strings.Contains(r.Message, "not installed from a deb or rpm package") {
 		t.Fatalf("no package: %+v", r)
 	}
 	if v := packageVersion("1:0.9.12-1"); v != "0.9.12" {

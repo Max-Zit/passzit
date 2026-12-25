@@ -56,6 +56,10 @@ func (s *Server) apiGetAttachment(w http.ResponseWriter, r *http.Request) {
 		s.vaultErr(w, r, err)
 		return
 	}
+	sendSealed(w, data)
+}
+
+func sendSealed(w http.ResponseWriter, data []byte) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -64,9 +68,13 @@ func (s *Server) apiGetAttachment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiDeleteAttachment(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.DeleteAttachment(r.Context(), userFrom(r).ID, r.PathValue("id"), r.URL.Query().Get("item")); err != nil {
+	item, vault, shared, err := s.store.DeleteAttachment(r.Context(), userFrom(r).ID, r.PathValue("id"), r.URL.Query().Get("item"))
+	if err != nil {
 		s.vaultErr(w, r, err)
 		return
+	}
+	if shared { // personal vaults are nobody else's business
+		s.audit(r, "file.delete", "vault:"+vault, "file %s of item %s deleted", r.PathValue("id"), item)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -20,6 +21,10 @@ func ValidSendID(id string) bool { return sendIDRE.MatchString(id) }
 // ErrGone is returned for a link that ran out or was deleted.
 var ErrGone = errors.New("the link does not work any more")
 
+// ErrLinkCut is returned when the key part of a link is not the one it was
+// made with (cut or changed on its way); the opening does not count.
+var ErrLinkCut = errors.New("the link is incomplete")
+
 // Send is a secret link as its owner sees it.
 type Send struct {
 	ID         string     `json:"id"`
@@ -33,8 +38,9 @@ type Send struct {
 }
 
 // CreateSend stores a sealed secret. Its data counts toward the owner's
-// storage (quota, shared with the files of items).
-func (s *Store) CreateSend(ctx context.Context, owner int64, id string, data []byte, authHash string, maxViews int, expires time.Time, quota int64) error {
+// storage (quota, shared with the files of items). linkHash is the hash of
+// the value derived from the link's key ("" from clients before 0.9.17).
+func (s *Store) CreateSend(ctx context.Context, owner int64, id string, data []byte, authHash, linkHash string, maxViews int, expires time.Time, quota int64) error {
 	if !ValidSendID(id) || len(data) < 1+12+16 || data[0] != 1 {
 		return errors.New("invalid link")
 	}
@@ -60,8 +66,8 @@ func (s *Store) CreateSend(ctx context.Context, owner int64, id string, data []b
 	if n >= 200 {
 		return errors.New("too many links; delete old ones")
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO sends(id, owner_id, data, auth_hash, max_views, expires_at, created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-		id, owner, data, authHash, maxViews, expires, s.now())
+	_, err = tx.Exec(ctx, `INSERT INTO sends(id, owner_id, data, auth_hash, max_views, expires_at, created_at, link_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+		id, owner, data, authHash, maxViews, expires, s.now(), linkHash)
 	if isUnique(err) {
 		return ErrConflict
 	}
@@ -93,29 +99,44 @@ func (s *Store) DeleteSend(ctx context.Context, owner int64, id string) error {
 	return err
 }
 
-// SendState tells whether a link still works and needs a password (it
-// does not count an opening).
-func (s *Store) SendState(ctx context.Context, id string) (protected bool, err error) {
+// SendState tells whether a link still works, needs a password and checks
+// its key part (it does not count an opening). The links of a disabled
+// user do not work.
+func (s *Store) SendState(ctx context.Context, id string) (protected, checked bool, err error) {
 	if !ValidSendID(id) {
-		return false, ErrGone
+		return false, false, ErrGone
 	}
 	var views, max int
 	var exp time.Time
-	err = s.db.QueryRow(ctx, `SELECT auth_hash<>'', views, max_views, expires_at FROM sends WHERE id=$1`, id).Scan(&protected, &views, &max, &exp)
+	err = s.db.QueryRow(ctx, `SELECT s.auth_hash<>'', s.link_hash<>'', s.views, s.max_views, s.expires_at FROM sends s JOIN users u ON u.id=s.owner_id AND NOT u.disabled WHERE s.id=$1`, id).
+		Scan(&protected, &checked, &views, &max, &exp)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (views >= max || !exp.After(s.now()))) {
-		return false, ErrGone
+		return false, false, ErrGone
 	}
-	return protected, err
+	return protected, checked, err
 }
 
 // OpenSend counts an opening and returns the sealed data. check decides
 // about the password (given the stored hash) before the row is locked; a
-// wrong one does not count. The data is removed with the last allowed
-// opening.
-func (s *Store) OpenSend(ctx context.Context, id string, check func(hash string) (bool, error)) ([]byte, int, error) {
-	protected, err := s.SendState(ctx, id)
+// wrong one does not count. linkHash is compared with the one the link was
+// made with (not for links from before 0.9.17). The data is removed with
+// the last allowed opening.
+func (s *Store) OpenSend(ctx context.Context, id, linkHash string, check func(hash string) (bool, error)) ([]byte, int, error) {
+	protected, hasLink, err := s.SendState(ctx, id)
 	if err != nil {
 		return nil, 0, err
+	}
+	if hasLink {
+		var want string
+		if err := s.db.QueryRow(ctx, `SELECT link_hash FROM sends WHERE id=$1`, id).Scan(&want); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, 0, ErrGone
+			}
+			return nil, 0, err
+		}
+		if subtle.ConstantTimeCompare([]byte(want), []byte(linkHash)) != 1 {
+			return nil, 0, ErrLinkCut
+		}
 	}
 	checked := ""
 	if protected {
@@ -312,12 +333,12 @@ func (s *Store) RequestEmergency(ctx context.Context, grantee, id int64) error {
 
 // ApproveEmergency opens a requested access at once (by the grantor).
 func (s *Store) ApproveEmergency(ctx context.Context, grantor, id int64) error {
-	return s.emergencyAct(ctx, `UPDATE emergency_contacts SET approved_at=$3 WHERE id=$1 AND grantor_id=$2 AND requested_at IS NOT NULL`, id, grantor)
+	return s.emergencyAct(ctx, `UPDATE emergency_contacts SET approved_at=$3 WHERE id=$1 AND grantor_id=$2 AND requested_at IS NOT NULL AND approved_at IS NULL`, id, grantor)
 }
 
 // RejectEmergency ends a request (by the grantor); the contact stays.
 func (s *Store) RejectEmergency(ctx context.Context, grantor, id int64) error {
-	return s.emergencyAct(ctx, `UPDATE emergency_contacts SET requested_at=NULL, approved_at=NULL WHERE id=$1 AND grantor_id=$2 AND $3::timestamptz IS NOT NULL`, id, grantor)
+	return s.emergencyAct(ctx, `UPDATE emergency_contacts SET requested_at=NULL, approved_at=NULL WHERE id=$1 AND grantor_id=$2 AND requested_at IS NOT NULL AND $3::timestamptz IS NOT NULL`, id, grantor)
 }
 
 // DeleteEmergency removes a link (by either side).
@@ -338,23 +359,44 @@ type EmergencyVault struct {
 	Items      []Item `json:"items"`
 }
 
-// EmergencyOpen returns the grantor's vault for an open access.
-func (s *Store) EmergencyOpen(ctx context.Context, grantee, id int64) (*EmergencyVault, error) {
+// openGrant is the emergency access id of the contact grantee when it is open.
+func (s *Store) openGrant(ctx context.Context, grantee, id int64) (*Emergency, error) {
 	list, err := s.EmergencyGrants(ctx, grantee)
 	if err != nil {
 		return nil, err
 	}
-	var e *Emergency
 	for i := range list {
-		if list[i].ID == id {
-			e = &list[i]
+		if list[i].ID != id {
+			continue
 		}
+		if !list[i].Open {
+			return nil, ErrForbidden
+		}
+		return &list[i], nil
 	}
-	if e == nil {
-		return nil, ErrNotFound
+	return nil, ErrNotFound
+}
+
+// EmergencyFile returns a sealed file of the vault an open access shows
+// (not of items in the trash, which it does not show either).
+func (s *Store) EmergencyFile(ctx context.Context, grantee, id int64, file string) (data []byte, grantor string, err error) {
+	if !ValidID(file) {
+		return nil, "", ErrNotFound
 	}
-	if !e.Open {
-		return nil, ErrForbidden
+	e, err := s.openGrant(ctx, grantee, id)
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.db.QueryRow(ctx, `SELECT a.data FROM attachments a JOIN items i ON i.id=a.item_id AND i.deleted_at IS NULL
+		JOIN vaults v ON v.id=i.vault_id AND v.kind='personal' AND v.owner_id=$2 WHERE a.id=$1`, file, e.GrantorID).Scan(&data)
+	return data, e.Grantor, notFound(err)
+}
+
+// EmergencyOpen returns the grantor's vault for an open access.
+func (s *Store) EmergencyOpen(ctx context.Context, grantee, id int64) (*EmergencyVault, error) {
+	e, err := s.openGrant(ctx, grantee, id)
+	if err != nil {
+		return nil, err
 	}
 	out := &EmergencyVault{Grantor: e.Grantor, KeyKind: e.KeyKind, Items: []Item{}}
 	if err := s.db.QueryRow(ctx, `SELECT e.sealed_key, v.id::text, m.wrapped_key FROM emergency_contacts e

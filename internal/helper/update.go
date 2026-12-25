@@ -25,8 +25,11 @@ import (
 // the console comes back. If it does not, the old program and the
 // database backup are put back.
 func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
+	// Until the console is stopped nothing has changed: a download that did
+	// not work is no failed version, automatic updates try it again.
+	failed := "not-started"
 	fail := func(format string, args ...any) Result {
-		res.Status, res.Message = "failed", fmt.Sprintf(format, args...)
+		res.Status, res.Message = failed, fmt.Sprintf(format, args...)
 		return res
 	}
 	// The version goes into a download address: only a plain version.
@@ -81,6 +84,7 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	// The console stops first: what it saved after the backup would be lost
 	// without a word when the update is rolled back.
 	stopped := true
+	failed = "failed"
 	_, _ = h.Run(ctx, "systemctl", "stop", "passzit-server")
 	defer func() {
 		if stopped {

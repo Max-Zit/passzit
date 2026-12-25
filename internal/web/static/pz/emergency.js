@@ -6,7 +6,10 @@
 // Grants made before 0.9.11 held the whole account key (v1); the grantor
 // changes them to the vault key on this page, after a look at the person.
 import * as pz from "./crypto.js";
-import { t, api, el, icon, button, toast, confirmBox, copy, loadKeys } from "./common.js";
+import { t, api, el, icon, button, toast, confirmBox, copy, loadKeys, isFileID, safeFileType } from "./common.js";
+import { tidyItem } from "./item.js";
+import { docPage, getFile } from "./docs.js";
+import { parse as totpParse, code as totpCode } from "./totp.js";
 import { loadKnown, keyCheck, remember } from "./sharing.js";
 
 const aad = (grantor, grantee) => "passzit/emergency/v1|" + grantor.toLowerCase() + "|" + grantee.toLowerCase();
@@ -161,28 +164,117 @@ async function openGranted(e, keys, myEmail) {
     const accountKey = await pz.openSealed(keys.privateKey, keys.publicKey, v.sealed_key, aad(v.grantor, myEmail));
     try { vaultKey = await pz.open(accountKey, v.wrapped_key, pz.AAD.vaultKey(v.vault_id)); } finally { pz.wipe(accountKey); }
   }
-  const rows = [];
+  const items = [];
+  let damaged = 0;
   for (const it of v.items) {
     let d = null;
-    try { d = await pz.openJSON(vaultKey, it.data, pz.AAD.item(v.vault_id, it.id)); } catch (x) { /* damaged */ }
-    if (!d) continue;
-    const fields = [];
-    const add = (label, value, secret) => {
-      if (!value) return;
-      const shown = el("code", { class: "mono", text: secret ? "••••••••" : value });
-      fields.push(el("div", { class: "row" }, el("small", { class: "muted", text: label + ":" }), shown,
-        secret ? button("", { class: "ghost sm", icon: "eye", aria: t("Show"), onclick: () => { shown.textContent = shown.textContent === "••••••••" ? value : "••••••••"; } }) : null,
-        button("", { class: "ghost sm", icon: "copy", aria: t("Copy"), onclick: () => copy(value, secret) })));
-    };
-    if (d.login) {
-      add(t("User name"), d.login.username, false);
-      add(t("Password"), d.login.password, true);
-      for (const u of d.login.urls || []) add(t("Website"), u, false);
-    }
-    if (d.notes) add(t("Notes"), d.notes, true);
-    rows.push(el("li", null, el("b", { text: d.name || "?" }), ...fields));
+    try { d = tidyItem(await pz.openJSON(vaultKey, it.data, pz.AAD.item(v.vault_id, it.id))); } catch (x) { /* damaged */ }
+    if (d) items.push({ id: it.id, d }); else damaged++;
   }
+  pz.wipe(vaultKey);
+  const folders = new Map(items.filter((x) => x.d.type === "folder").map((x) => [x.id, x.d]));
+  const path = (d) => {
+    const names = [];
+    for (let id = d.parent, n = 0; id && folders.has(id) && n < 20; n++) { names.unshift(folders.get(id).name || "?"); id = folders.get(id).parent; }
+    return names.join(" / ");
+  };
+  const from = "/api/emergency/" + e.id + "/files/";
+  const rows = items.filter((x) => x.d.type !== "folder").sort((a, b) => (a.d.name || "").localeCompare(b.d.name || "", undefined, { sensitivity: "base" })).map(({ d }) => {
+    const where = path(d);
+    return el("li", null, el("b", { text: d.name || "?" }), where ? el("small", { class: "muted", text: " · " + where }) : null, ...grantedRows(d, from));
+  });
   dialog(t("Vault of %s", v.grantor),
     el("p", { class: "small muted", text: t("Read only. Copy what you need; the access is in the audit log.") }),
+    damaged ? el("div", { class: "flash warn" }, icon("alert"), el("span", { text: t("Items that could not be opened (damaged): %d", damaged) })) : null,
     rows.length ? el("ul", { class: "elist" }, ...rows) : el("p", { class: "muted", text: t("The vault is empty.") }));
+}
+
+// grantedRows shows everything an item of the opened vault holds.
+function grantedRows(d, from) {
+  const HIDDEN = "••••••••";
+  const out = [];
+  const add = (label, value, secret) => {
+    if (!value) return;
+    const shown = el("code", { class: "mono", text: secret ? HIDDEN : value });
+    let open = !secret;
+    out.push(el("div", { class: "row" }, el("small", { class: "muted", text: label + ":" }), shown,
+      secret ? button("", { class: "ghost sm", icon: "eye", aria: t("Show"), title: t("Show"), onclick: () => { open = !open; shown.textContent = open ? value : HIDDEN; } }) : null,
+      button("", { class: "ghost sm", icon: "copy", aria: t("Copy"), title: t("Copy"), onclick: () => copy(value, !!secret) })));
+  };
+  const act = (fn) => async (ev) => {
+    const b = ev.currentTarget;
+    b.disabled = true;
+    try { await fn(); } catch (x) { toast(x.message || t("This file is damaged."), true); } finally { b.disabled = false; }
+  };
+  if (d.type === "login" && d.login) {
+    const l = d.login;
+    add(t("User name"), l.username);
+    add(t("Password"), l.password, true);
+    for (const u of l.urls || []) add(t("Website"), u);
+    if (l.totp) out.push(codeRow(l.totp));
+  }
+  if (d.type === "card" && d.card) {
+    const c = d.card;
+    add(t("Cardholder"), c.holder);
+    add(t("Card number"), c.number, true);
+    if (c.expMonth || c.expYear) add(t("Valid until"), (c.expMonth || "??") + "/" + (c.expYear || "????"));
+    add(t("Security code"), c.code, true);
+  }
+  if (d.type === "identity" && d.identity) {
+    const p = d.identity;
+    add(t("Name"), [p.title, p.first, p.middle, p.last].filter(Boolean).join(" "));
+    add(t("Company"), p.company);
+    add(t("E-mail address"), p.email);
+    add(t("Phone"), p.phone);
+    add(t("User name"), p.username);
+    add(t("Address"), [p.address1, p.address2, [p.postal, p.city].filter(Boolean).join(" "), p.state, p.country].filter(Boolean).join(", "));
+  }
+  if (d.type === "sshkey" && d.ssh) {
+    const k = d.ssh;
+    add(t("Public key"), k.publicKey);
+    add(t("Fingerprint"), k.fingerprint);
+    add(t("Private key"), k.privateKey, true);
+    add(t("Passphrase of the key"), k.passphrase, true);
+  }
+  for (const f of d.fields || []) add(f.name || t("Field"), f.value, f.hidden);
+  if (d.passkey) add(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · "));
+  if (d.connect && d.connect.tool) {
+    const c = d.connect;
+    add(t("Remote connection"), c.tool.toUpperCase() + " · " + (c.user ? c.user + "@" : "") + (c.host || "") + (c.port ? ":" + c.port : ""));
+  }
+  add(t("Notes"), d.notes, true);
+  if (d.doc) {
+    out.push(el("div", { class: "row" }, el("small", { class: "muted", text: t("Documentation") + ":" }),
+      button(t("Open the documentation"), { class: "ghost sm", icon: "note", onclick: act(async () => { dialog(t("Documentation: %s", d.name || ""), await docPage(d, from)); }) })));
+  }
+  for (const f of (d.attachments || []).filter((x) => !x.doc)) {
+    out.push(el("div", { class: "row" }, icon("paperclip"), el("span", { class: "fname", text: f.name }), isFileID(f.id)
+      ? button("", { class: "ghost sm", icon: "download", aria: t("Download"), title: t("Download"), onclick: act(async () => {
+        const url = URL.createObjectURL(new Blob([await getFile(f, from)], { type: safeFileType(f.type) }));
+        const a = el("a", { href: url, download: f.name });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      }) }) : el("small", { class: "muted", text: t("This file is damaged.") })));
+  }
+  return out;
+}
+
+// codeRow shows the one-time code of now, as long as the dialog is open.
+function codeRow(secret) {
+  let cfg = null;
+  try { cfg = totpParse(secret); } catch (x) { /* shown as invalid */ }
+  const v = el("code", { class: "mono", text: cfg ? "······" : t("Invalid authenticator key") });
+  const row = el("div", { class: "row" }, el("small", { class: "muted", text: t("One-time code") + ":" }), v,
+    cfg ? button("", { class: "ghost sm", icon: "copy", aria: t("Copy"), title: t("Copy"), onclick: async () => copy((await totpCode(cfg)).value, false) }) : null);
+  if (cfg) {
+    const show = async () => { const c = await totpCode(cfg); v.textContent = c.value + " (" + c.remaining + " s)"; };
+    show();
+    let was = false;
+    const timer = setInterval(() => {
+      if (row.isConnected) { was = true; show(); } else if (was) clearInterval(timer);
+    }, 1000);
+  }
+  return row;
 }

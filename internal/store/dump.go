@@ -355,6 +355,15 @@ func RestoreDump(ctx context.Context, url string, r io.Reader) error {
 				UPDATE public.emergency_contacts SET requested_at = NULL, approved_at = NULL; DELETE FROM public.sends; END IF; END $$`); err != nil {
 				return fmt.Errorf("ending emergency requests and secret links: %w", err)
 			}
+			// nor invitations withdrawn, or changes a second administrator
+			// decided about, since the backup: both are asked for again
+			if _, err := tx.Exec(ctx, `UPDATE public.invites SET expires_at = now() WHERE used_at IS NULL AND expires_at > now()`); err != nil {
+				return fmt.Errorf("ending open invitations: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('public.approvals') IS NOT NULL THEN
+				UPDATE public.approvals SET status = 'expired', decided_at = now() WHERE status = 'pending'; END IF; END $$`); err != nil {
+				return fmt.Errorf("ending open approvals: %w", err)
+			}
 			return tx.Commit(ctx)
 		default:
 			return fmt.Errorf("database dump: unexpected frame %q", typ)

@@ -38,10 +38,18 @@ export function parseCSV(text) {
 // add them) takes exactly one away and gets the value back as it was.
 const FORMULA = /^[=+\-@\t\r]/;
 const ESCAPED = /^'+[=+\-@\t\r]/;
+// Spreadsheets with ";" as their list separator (Serbian, German, ... settings)
+// split a cell again at ";", at tabs and at line breaks, also inside quotes,
+// and then run what starts like a formula there. Such a place gets an
+// apostrophe too; + and - only when what follows could do something (a call,
+// a reference to another file or program), so lists in notes stay as they are.
+const INNER = /([;\t\r\n])(?='*"*(?:[=@]|[+\-][^;\t\r\n]*[(|!\[]))/g;
+const INNER_ESCAPED = /([;\t\r\n])'(?='*"*(?:[=@]|[+\-][^;\t\r\n]*[(|!\[]))/g;
 
 function csvField(v) {
   let s = v === undefined || v === null ? "" : String(v);
-  if (FORMULA.test(s) || ESCAPED.test(s)) s = "'" + s;
+  const start = FORMULA.test(s) || ESCAPED.test(s) ? "'" : "";
+  s = start + s.replace(INNER, "$1'");
   return /[",\r\n]/.test(s) || /^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
@@ -73,7 +81,7 @@ const HEADERS = {
   name: ["name", "title", "item name", "account"],
   url: ["url", "login_uri", "login uri", "website", "web site", "uri", "urls", "login url", "hostname", "web address"],
   username: ["username", "login_username", "user name", "login name", "user", "login", "email", "e-mail"],
-  password: ["password", "login_password", "pass", "passwort"],
+  password: ["password", "login_password", "pass", "pwd", "passwort"],
   notes: ["note", "notes", "extra", "comments", "comment"],
   totp: ["totp", "login_totp", "otpauth", "otpurl", "otp url", "otp", "otpsecret", "otp secret", "one-time password"],
   folder: ["folder", "grouping", "group", "category", "collections", "vault"],
@@ -86,7 +94,8 @@ const HEADERS = {
 // the program that made the file.
 const NOISE = new Set(["httprealm", "formactionorigin", "guid", "timecreated", "timelastused", "timepasswordchanged", "createtime", "modifytime",
   "created", "modified", "last modified", "created at", "updated at", "icon", "reprompt", "archived"]);
-const SECRETISH = /pass|secret|token|\bpin\b|code|cvv|cvc|key|otp/i;
+// (RfFields: RoboForm's own list of form fields, passwords included)
+const SECRETISH = /pass|pwd|secret|token|\bpin\b|code|cvv|cvc|key|otp|kennwort|wachtwoord|contrase|senha|has[łl]o|lozink|парол|^rffields/i;
 
 // columns finds the columns of each value, the preferred one first.
 function columns(header) {
@@ -111,12 +120,16 @@ function splitURLs(v) {
 // leading apostrophes (ESCAPED); older ones have only these ten.
 const OWN_HEADER = ["folder", "favorite", "type", "name", "url", "username", "password", "totp", "notes", "fields"];
 const OWN_FIELDS = "passzit_fields";
+// An empty last column that says: apostrophes also stand inside cells (INNER).
+const OWN_INNER = "passzit_escaped";
 
-// ownCSV tells PassZit's own export apart: 0 not ours, 1 an older export, 2 a current one.
+// ownCSV tells PassZit's own export apart: 0 not ours, 1 the
+// oldest exports, 2 with the fields as JSON, 3 with apostrophes inside cells too.
 function ownCSV(header) {
   const h = header.map((x) => x.trim().toLowerCase());
   if (!OWN_HEADER.every((x, i) => h[i] === x)) return 0;
-  return h[OWN_HEADER.length] === OWN_FIELDS ? 2 : 1;
+  if (h[OWN_HEADER.length] !== OWN_FIELDS) return 1;
+  return h[OWN_HEADER.length + 1] === OWN_INNER ? 3 : 2;
 }
 
 // ownFields reads the JSON column of a current export (null: none or damaged).
@@ -140,7 +153,8 @@ export function fromCSV(text) {
   // formula character only (as those versions did).
   const own = ownCSV(rows[0]);
   const unescape = (v) => {
-    if (own === 2) return ESCAPED.test(v) ? v.slice(1) : v;
+    if (own === 3) v = v.replace(INNER_ESCAPED, "$1");
+    if (own >= 2) return ESCAPED.test(v) ? v.slice(1) : v;
     if (own === 1) return v[0] === "'" && FORMULA.test(v.slice(1)) ? v.slice(1) : v;
     return v;
   };
@@ -154,10 +168,10 @@ export function fromCSV(text) {
     rows[0].forEach((name, i) => {
       const n = name.trim();
       if (used.has(i) || !r[i] || have.has(r[i]) || NOISE.has(n.toLowerCase())) return;
-      it.fields.push({ name: n || "Column " + (i + 1), value: r[i], hidden: SECRETISH.test(n) });
+      it.fields.push({ name: n || "Column " + (i + 1), value: r[i], hidden: !n || SECRETISH.test(n) });
     });
   };
-  const jsonCol = own === 2 ? OWN_HEADER.length : -1;
+  const jsonCol = own >= 2 ? OWN_HEADER.length : -1;
   const items = [];
   for (const r of rows.slice(1)) {
     if (r.every((x) => !x)) continue;
@@ -197,6 +211,9 @@ export function fromBitwarden(data) {
   const s = (v) => (v == null || typeof v === "object" ? "" : String(v));
   const folders = new Map();
   for (const f of list(data.folders)) folders.set(f.id, s(f.name));
+  // the export of an organization has collections instead of folders
+  const collections = new Map();
+  for (const c of list(data.collections)) collections.set(c.id, s(c.name));
   const items = [];
   for (const b of list(data.items)) {
     // 1 login, 2 secure note, 3 card, 4 identity, 5 SSH key
@@ -206,7 +223,8 @@ export function fromBitwarden(data) {
     it.name = s(b.name);
     it.notes = s(b.notes);
     it.favorite = !!b.favorite;
-    it.folder = folders.get(b.folderId) || "";
+    const coll = (Array.isArray(b.collectionIds) ? b.collectionIds : []).map((id) => collections.get(id)).filter(Boolean);
+    it.folder = folders.get(b.folderId) || coll[0] || "";
     if (b.login && typeof b.login === "object") {
       it.login.username = s(b.login.username);
       it.login.password = s(b.login.password);
@@ -219,14 +237,19 @@ export function fromBitwarden(data) {
     }
     if (type === "identity" && b.identity) {
       const p = b.identity;
-      it.identity = { first: s(p.firstName), last: s(p.lastName), email: s(p.email), phone: s(p.phone), company: s(p.company), username: s(p.username),
+      it.identity = { title: s(p.title), first: s(p.firstName), middle: s(p.middleName), last: s(p.lastName), email: s(p.email), phone: s(p.phone), company: s(p.company), username: s(p.username),
         address1: s(p.address1), address2: [p.address2, p.address3].filter(Boolean).join(", "), postal: s(p.postalCode), city: s(p.city), state: s(p.state), country: s(p.country) };
+      // what our identities have no place for stays with the item
+      for (const [name, v] of [["Social security number", p.ssn], ["Passport number", p.passportNumber], ["License number", p.licenseNumber]]) {
+        if (s(v)) it.fields.push({ name, value: s(v), hidden: true });
+      }
     }
     if (type === "sshkey" && b.sshKey) {
       const k = b.sshKey;
       it.ssh = { privateKey: s(k.privateKey), publicKey: s(k.publicKey), passphrase: "", fingerprint: s(k.keyFingerprint) };
     }
     for (const f of list(b.fields)) it.fields.push({ name: s(f.name), value: s(f.value), hidden: f.type === 1 });
+    if (coll.length > 1) it.fields.push({ name: "Collections", value: coll.join(", "), hidden: false });
     items.push(finish(it));
   }
   return { format: "Bitwarden", items };
@@ -296,13 +319,13 @@ export async function importEncrypted(file, password) {
 // readable by people and other programs; "passzit_fields" keeps them
 // exactly (hidden flag, line breaks, ":" in names) for PassZit's import.
 export function exportCSV(items) {
-  const rows = [[...OWN_HEADER, OWN_FIELDS]];
+  const rows = [[...OWN_HEADER, OWN_FIELDS, OWN_INNER]];
   for (const d of items) {
     const l = d.login || {};
     const fields = d.fields || [];
     rows.push([d.folderName || "", d.favorite ? "1" : "", d.type || "login", d.name || "", (l.urls || []).join("\n"), l.username || "", l.password || "",
       l.totp || "", d.notes || "", fields.map((f) => f.name + ": " + f.value).join("\n"),
-      fields.length ? JSON.stringify(fields.map((f) => ({ name: f.name || "", value: f.value || "", hidden: !!f.hidden }))) : ""]);
+      fields.length ? JSON.stringify(fields.map((f) => ({ name: f.name || "", value: f.value || "", hidden: !!f.hidden }))) : "", ""]);
   }
   return toCSV(rows);
 }

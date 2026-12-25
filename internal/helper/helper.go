@@ -48,7 +48,7 @@ type Request struct {
 // Result is what the helper did.
 type Result struct {
 	Action   string    `json:"action"`
-	Status   string    `json:"status"` // running, done, failed, rolled-back
+	Status   string    `json:"status"` // running, done, failed, rolled-back, not-started (an update that changed nothing)
 	Message  string    `json:"message"`
 	Version  string    `json:"version,omitempty"`
 	Started  time.Time `json:"started"`

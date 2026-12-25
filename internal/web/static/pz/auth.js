@@ -1,7 +1,7 @@
 // Sign-in, first-run setup, invitations and recovery. The master password
 // never leaves this page: only the auth key derived from it is sent.
 import * as pz from "./crypto.js";
-import { api, t, el, loadTexts, showError, nextFrame, saveKeys, wireStrength, wireReveal, copy } from "./common.js";
+import { api, t, el, loadTexts, showError, nextFrame, saveKeys, kdfAsk, kdfKeep, wireStrength, wireReveal, copy } from "./common.js";
 
 const root = document.getElementById("pz-auth");
 const errBox = document.getElementById("pz-error");
@@ -124,6 +124,7 @@ function onSubmit(id, handler) {
 onSubmit("f-login", async (f) => {
   const email = f.email.value.trim();
   const pre = await api("POST", "/api/prelogin", { email });
+  await kdfAsk(email, pre.kdf);
   const salt = pz.unb64u(pre.salt);
   const { auth, wrap } = await deriving(null, () => pz.keysFromPassword(f.password.value, salt, pre.kdf));
   step("login");
@@ -170,6 +171,7 @@ async function unlockAfterLogin() {
   if (!acct) throw new Error(t("Sign in again."));
   const a = await api("GET", "/api/account");
   const keys = await pz.unlockAccount(acct.wrap, a);
+  kdfKeep(a.email, a.kdf);
   forgetWrap();
   pending = keys;
   await finish();
@@ -275,6 +277,7 @@ onSubmit("f-recover", async (f) => {
     throw e;
   }
   recovering = null;
+  kdfKeep(email, keys.kdf);
   f.password.value = f.password2.value = "";
   step("recovered");
 });

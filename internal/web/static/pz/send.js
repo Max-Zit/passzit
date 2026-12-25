@@ -1,7 +1,7 @@
 // The page a recipient of a secret link opens. The key comes from the
 // link's #fragment and stays in this page.
 import { api, t, loadTexts, showError, copy, safeFileType } from "./common.js";
-import { authFor, openSend } from "./sendlink.js";
+import { proofFor, openSend } from "./sendlink.js";
 
 await loadTexts();
 const root = document.getElementById("pz-send");
@@ -33,8 +33,9 @@ f.addEventListener("submit", async (ev) => {
   b.disabled = true;
   try {
     const pw = protectedLink ? f.password.value : "";
-    const body = protectedLink ? { auth: await authFor(id, fragment, pw) } : {};
-    const res = await api("POST", "/api/send/" + id + "/open", body);
+    let proof;
+    try { proof = await proofFor(id, fragment, pw); } catch (e) { throw new Error(t("The link is not complete: copy all of it, also the part after #. It was not used up.")); }
+    const res = await api("POST", "/api/send/" + id + "/open", proof);
     const payload = await openSend(id, fragment, pw, res.data);
     const text = document.getElementById("send-text");
     text.textContent = payload.text || "";

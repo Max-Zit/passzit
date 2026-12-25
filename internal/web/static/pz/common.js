@@ -61,10 +61,11 @@ export async function api(method, path, body) {
 const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function isFileID(id) { return typeof id === "string" && FILE_ID.test(id); }
 
-// fetchFile returns the sealed bytes of a file.
-export async function fetchFile(id) {
+// fetchFile returns the sealed bytes of a file (from: another address that
+// gives files, such as an opened emergency access).
+export async function fetchFile(id, from) {
   if (!isFileID(id)) throw new Error(t("This file is damaged."));
-  const r = await fetch("/api/files/" + id, { credentials: "same-origin", cache: "no-store" });
+  const r = await fetch((from || "/api/files/") + id, { credentials: "same-origin", cache: "no-store" });
   if (!r.ok) throw new Error(t("Something went wrong (%s).", r.status));
   return new Uint8Array(await r.arrayBuffer());
 }
@@ -332,7 +333,35 @@ export function wireReveal(root) {
 
 const KEYS = "pz.keys";
 
+export function hasKeys() { try { return !!sessionStorage.getItem(KEYS); } catch (e) { return false; } }
+
+// ---- the lock after inactivity: the time of the last activity in any tab
+// of this browser stands beside the keys, so it also counts on pages without
+// the vault, while the computer sleeps and after the browser was closed.
+
+const ACTIVE = "pz.active";
+let touched = 0;
+
+export function touch(now) {
+  if (!now && Date.now() - touched < 5000) return;
+  touched = Date.now();
+  try { localStorage.setItem(ACTIVE, String(touched)); } catch (e) { /* no storage: the timer of the page alone */ }
+}
+
+// idleLeft is how many milliseconds are left until the lock (0: it is
+// time); null: no automatic lock, or no way to know.
+export function idleLeft() {
+  const mins = +document.body.dataset.lock || 0;
+  if (mins <= 0) return null;
+  let at;
+  try { at = +localStorage.getItem(ACTIVE) || 0; } catch (e) { return null; }
+  const age = Date.now() - at;
+  // a time in the future: the clock was changed, so nothing is known
+  return age < -60000 ? 0 : Math.max(0, mins * 60000 - age);
+}
+
 export async function saveKeys(keys) {
+  touch(true);
   const { key } = await api("GET", "/api/session/key");
   const blob = await pz.sealJSON(pz.unb64u(key), { a: pz.b64u(keys.accountKey), p: pz.b64u(keys.privateKey), u: pz.b64u(keys.publicKey) }, pz.AAD.session());
   sessionStorage.setItem(KEYS, blob);
@@ -341,6 +370,7 @@ export async function saveKeys(keys) {
 export async function loadKeys() {
   const blob = sessionStorage.getItem(KEYS);
   if (!blob) return null;
+  if (idleLeft() === 0) { await lockNow(); return null; }
   try {
     const { key } = await api("GET", "/api/session/key");
     const k = await pz.openJSON(pz.unb64u(key), blob, pz.AAD.session());
@@ -381,6 +411,45 @@ export function wireLogout() {
   if (f) f.addEventListener("submit", () => clearKeys());
 }
 
+// ---- weaker key derivation than before
+
+// The server says how the master password becomes keys (it must, before the
+// sign-in). Somebody who controls its answers could ask for a weak way, to
+// guess the password from what the browser sends. This browser remembers the
+// strongest one an account used and asks before it uses less.
+const KDFS = "pz-kdf:";
+const kdfName = (email) => KDFS + String(email || "").trim().toLowerCase();
+
+function kdfSeen(email) {
+  try { const k = JSON.parse(localStorage.getItem(kdfName(email))); return k && pz.validKDF(k) ? k : null; } catch (e) { return null; }
+}
+
+// kdfAsk goes on only with the same or a stronger way, or a yes.
+export async function kdfAsk(email, kdf) {
+  const seen = kdfSeen(email);
+  if (!seen || !pz.kdfBelow(kdf, seen)) return;
+  if (!(await confirmBox(t("The server asks for weaker protection of your master password than this browser used for this account before. If your administrator did not lower it on purpose, somebody may have changed the server: stop and ask. Go on anyway?"), t("Use the weaker settings"), true))) {
+    throw new Error(t("Stopped: the master password was not used. Ask your administrator whether the key derivation was lowered."));
+  }
+}
+
+// kdfKeep remembers what the account uses, once the password was right. A
+// weaker way gets here only after the yes above.
+export function kdfKeep(email, kdf) {
+  if (!email || !pz.validKDF(kdf)) return;
+  const seen = kdfSeen(email);
+  let k = { alg: kdf.alg, m: kdf.m, t: kdf.t, p: kdf.p };
+  if (seen && !pz.kdfBelow(kdf, seen) && seen.alg === kdf.alg) k = Object.assign(k, { m: kdf.m === undefined ? undefined : Math.max(seen.m || 0, kdf.m), t: Math.max(seen.t, kdf.t) });
+  try { localStorage.setItem(kdfName(email), JSON.stringify(k)); } catch (e) { /* no storage */ }
+}
+
+// myAccount loads the own account for a step that uses the master password.
+export async function myAccount() {
+  const acct = await api("GET", "/api/account");
+  await kdfAsk(acct.email, acct.kdf);
+  return acct;
+}
+
 // unlockWithPassword derives the keys and opens the account key; it also
 // returns the auth key (for checks that need the master password again).
 export async function unlockWithPassword(acct, password) {
@@ -388,6 +457,7 @@ export async function unlockWithPassword(acct, password) {
   const { auth, wrap } = await pz.keysFromPassword(password, salt, acct.kdf);
   try {
     const keys = await pz.unlockAccount(wrap, acct);
+    kdfKeep(acct.email, acct.kdf);
     return { keys, auth: pz.b64u(auth) };
   } finally {
     pz.wipe(wrap);
