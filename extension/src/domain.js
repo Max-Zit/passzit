@@ -95,7 +95,7 @@ const LAN = /\.(local|lan|home|internal|intranet|corp|localdomain|home\.arpa|fri
 export function localNet(pageURL) {
   const p = parse(pageURL);
   if (!p || p.protocol === "https:") return false;
-  const h = p.hostname;
+  const h = p.hostname.replace(/\.$/, ""); // "nas." is the same device
   if (h === "localhost" || h.endsWith(".localhost") || h === "[::1]" || /^127\./.test(h)) return false;
   return local(h) || h === "fritz.box" || LAN.test(h);
 }

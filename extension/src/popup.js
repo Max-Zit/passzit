@@ -125,6 +125,7 @@ async function showAsk(id) {
     const remember = el("input", { type: "checkbox" });
     app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Open a connection") }), err,
       el("p", { class: "small", text: t("The MaxZit console %s wants to open %s with %s, with the saved login %s.", i.origin, dev, TOOLS[i.tool] || i.tool, (i.name || "?") + (i.user ? " (" + i.user + ")" : "")) }),
+      where(i),
       el("label", { class: "check" }, remember, t("Do not ask again for this device on this console")),
       el("button", { type: "button", class: "primary", onclick: () => answer(true, remember.checked) }, icon("terminal"), t("Open")), no));
     return;
@@ -132,12 +133,19 @@ async function showAsk(id) {
   if (q.kind === "pageConnect") {
     app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Open a connection") }), err,
       el("p", { class: "small", text: t("The web vault wants to open %s with %s, with the saved login %s.", i.host, TOOLS[i.tool] || i.tool, (i.name || "?") + (i.user ? " (" + i.user + ")" : "")) }),
+      where(i),
       el("code", { class: "cmd", text: i.origin }),
       el("p", { class: "small muted", text: t("Allow it only if you opened this item in the web vault just now.") }),
       el("button", { type: "button", class: "primary", onclick: () => answer(true) }, icon("terminal"), t("Open")), no));
     return;
   }
   app.replaceChildren(el("div", { class: "err", text: t("This request is no longer open.") }));
+}
+
+// where names the vault and the port of a login before it is used: anybody
+// with rights in a shared vault may have put it there.
+function where(i) {
+  return el("p", { class: "small muted", text: [i.vault ? t("Vault: %s", i.vault) : "", i.port ? t("port %d", i.port) : ""].filter(Boolean).join(" · ") });
 }
 
 // showPasskey: a website asks for a passkey; the user decides here (the
@@ -170,7 +178,7 @@ async function showPasskey(id) {
     return;
   }
   app.replaceChildren(el("div", { class: "menu" }, ...head, err,
-    ...info.list.map((p) => el("button", { type: "button", class: "primary", onclick: () => decide("use", p.id) }, icon("key"), t("Sign in as %s", p.user || p.name))),
+    ...info.list.map((p) => el("button", { type: "button", class: "primary", onclick: () => decide("use", p.id) }, icon("key"), t("Sign in as %s", (p.user || p.name) + (p.vault ? " · " + p.vault : "")))),
     other));
 }
 
@@ -302,6 +310,7 @@ async function showMain() {
   if (p.locked) return start();
   pageHost = p.host || "";
   for (const o of p.pending) body.append(offer(o));
+  for (const v of p.older || []) body.append(olderVault(v));
   if (p.console && !p.console.active) body.append(consoleOffer(p.console.origin));
   body.append(el("div", { class: "site" }, icon("globe"), p.host || t("No website")));
   if (p.host && !p.secure) body.append(el("div", { class: "warn" }, t("This page is not encrypted (HTTP). Logins saved for HTTPS are not offered here.")));
@@ -315,6 +324,18 @@ async function showMain() {
   body.append(el("div", { class: "foot" },
     el("a", { href: "#", onclick: (e) => { e.preventDefault(); openVault(); } }, t("Open the web vault")),
     el("button", { type: "button", class: "iconbtn", title: t("Reload"), "aria-label": t("Reload"), onclick: async () => { await bg("sync"); showMain(); } }, icon("refresh"))));
+}
+
+// olderVault: a shared vault came back with an earlier key than this
+// browser saw before; it stays closed until the user says that is right.
+function olderVault(v) {
+  const err = errBox();
+  return el("div", { class: "offer" }, el("b", { text: v.name }),
+    el("p", { class: "small", text: t("This vault came back with an earlier key than this browser saw before, so it stays closed.") }),
+    el("p", { class: "small muted", text: t("Did your administrator restore a backup of PassZit? Only then an earlier key is right. Otherwise somebody who knows the old key could read what you save from now on.") }), err,
+    el("button", { type: "button", class: "secondary", onclick: async () => {
+      try { await bg("acceptOlder", { id: v.id }); showMain(); } catch (e) { showErr(err, e); }
+    } }, t("Use it anyway")));
 }
 
 // consoleOffer: this tab is a MaxZit console (WatchZit) — one click lets its
@@ -349,7 +370,7 @@ function itemList(items, canFill, emptyText, helper) {
   if (!items.length) return el("p", { class: "empty", text: emptyText });
   return el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
     el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
-    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: m.username || m.site })),
+    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault].filter(Boolean).join(" · ") })),
     el("span", { class: "acts" },
       m.connect && helper ? el("button", { type: "button", class: "iconbtn", title: t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool),
         "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => doConnect(m) }, icon("terminal")) : null,

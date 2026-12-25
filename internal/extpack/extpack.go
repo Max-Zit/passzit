@@ -26,7 +26,7 @@ import (
 // Targets are the builds.
 var Targets = []string{"chromium", "firefox"}
 
-var shared = []string{"crypto.js", "generator.js", "words.js", "totp.js", "qr.js", "argon2.wasm", "qr.wasm", "wasm_exec.js"}
+var shared = []string{"crypto.js", "item.js", "generator.js", "words.js", "totp.js", "qr.js", "argon2.wasm", "qr.wasm", "wasm_exec.js"}
 
 // Sources are the parts of a build: the extension (extension/src), the
 // shared browser modules (internal/web/static/pz) and the catalogs

@@ -33,11 +33,34 @@ export function vaultLabel(id) {
 // remembered, so a failed load never replaces the list with an empty one.
 let known = null; // user id → { fp, email }
 
+let knownRev = 0; // its revision on the server
+
+// hadList remembers in this browser that the account (named by its public
+// key) has a list: an empty answer later is then a lost list, not a new one.
+const hadList = (keys) => "pz-known:" + pz.b64u((keys || C.S.keys).publicKey).slice(0, 22);
+function listSeen(keys, set) {
+  try {
+    if (set) localStorage.setItem(hadList(keys), "1");
+    return localStorage.getItem(hadList(keys)) === "1";
+  } catch (e) { return false; }
+}
+
+async function fetchKnown(keys) {
+  const r = await api("GET", "/api/account/known-keys");
+  if (!r.data) return { list: null, rev: r.revision || 0 };
+  return { list: await pz.openJSON((keys || C.S.keys).accountKey, r.data, pz.AAD.knownKeys()), rev: r.revision || 0 };
+}
+
 export async function loadKnown(keys) {
   known = null;
   try {
-    const r = await api("GET", "/api/account/known-keys");
-    known = r.data ? await pz.openJSON((keys || C.S.keys).accountKey, r.data, pz.AAD.knownKeys()) : {};
+    const r = await fetchKnown(keys);
+    if (!r.list && listSeen(keys)) {
+      if (!(await confirmBox(t("The server has no list of the keys you confirmed, but there was one before. After a restored backup that is right; otherwise somebody may want you to accept other keys. Start a new list? You then compare every fingerprint again."), t("Start a new list"), true))) return false;
+    }
+    if (r.list) listSeen(keys, true);
+    known = r.list || {};
+    knownRev = r.rev;
   } catch (e) { console.warn("known keys", e); }
   return !!known;
 }
@@ -46,8 +69,31 @@ function needKnown() {
   if (!known) throw new Error(t("The list of confirmed keys could not be loaded, so no key is sealed now. Reload the page and try again."));
 }
 
-async function saveKnown(keys) {
-  await api("PUT", "/api/account/known-keys", { data: await pz.sealJSON((keys || C.S.keys).accountKey, known, pz.AAD.knownKeys()) });
+// saveKnown stores the entry of id. When another tab or device stored the
+// list meanwhile, its entries stay: only this one is put into the newer list.
+async function saveKnown(id, keys) {
+  for (let left = 3; ; left--) {
+    try {
+      const r = await api("PUT", "/api/account/known-keys", { data: await pz.sealJSON((keys || C.S.keys).accountKey, known, pz.AAD.knownKeys()), revision: knownRev });
+      knownRev = r.revision;
+      listSeen(keys, true);
+      return;
+    } catch (e) {
+      if (!left || e.status !== 409) throw e;
+      const mine = known[id];
+      const r = await fetchKnown(keys);
+      if (!r.list) throw e;
+      known = Object.assign({}, r.list, { [id]: mine });
+      knownRev = r.rev;
+    }
+  }
+}
+
+// personID: the id of a person is a number. The key of a FullZit is kept
+// under "service:…", and the server must not pass one off as a person.
+function personID(id) {
+  if (!Number.isInteger(id)) throw new Error(t("Something went wrong (%s).", "user id"));
+  return id;
 }
 
 // keyCheck tells whether a person's public key is new, the confirmed one,
@@ -61,14 +107,16 @@ export async function keyCheck(userID, pubB64, email) {
     const e = String(email).toLowerCase();
     k = Object.values(known).find((x) => x && String(x.email || "").toLowerCase() === e);
   }
-  return { fp, status: !k ? "new" : k.fp === fp ? "same" : "changed" };
+  // the confirmed key under another address: somebody else to the user
+  const other = k && k.email && email && String(k.email).toLowerCase() !== String(email).toLowerCase() && Number.isInteger(userID);
+  return { fp, status: !k ? "new" : k.fp === fp && !other ? "same" : "changed" };
 }
 
 export async function remember(userID, email, fp, keys) {
   needKnown();
   if (known[userID] && known[userID].fp === fp && known[userID].email === email) return;
   known[userID] = { fp, email };
-  await saveKnown(keys);
+  await saveKnown(userID, keys);
 }
 
 function sealFor(pubB64, key, vaultID) {
@@ -81,7 +129,7 @@ function sealFor(pubB64, key, vaultID) {
 export async function grantMember(vaultID, user, rights, expiresAt) {
   const v = C.S.vaults.get(vaultID);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
-  const k = await keyCheck(user.user_id, user.public_key, user.email);
+  const k = await keyCheck(personID(user.user_id), user.public_key, user.email);
   const q = k.status === "changed"
     ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Add the person anyway?", user.email, k.fp)
     : t("Fingerprint of %s: %s. The person sees it under My account. Add?", user.email, k.fp);
@@ -119,7 +167,7 @@ async function giveVault(vaultID, s, expiresAt) {
 async function takeVault(vaultID, s) {
   await api("DELETE", "/api/vaults/" + vaultID + "/services/" + s.id);
   await C.sync(0);
-  await rotate(vaultID);
+  await rotate(vaultID, { service: s.id });
 }
 
 const SERVICE_NOTE = () => t("Whoever controls that FullZit can read every login in the vaults it has, also without asking. Give it only a vault of its own, with accounts made for it that have few rights, never the main administrator logins.");
@@ -259,10 +307,19 @@ async function sealPending(force) {
   try { list = await api("GET", "/api/vaults/pending"); } catch (e) { return 0; }
   const todo = [];
   const fresh = new Map(); // user id → { user_id, email, fp }
+  // one person has one key: with two of them in the list the question would
+  // show only one
+  const keyOf = new Map(), twice = new Set();
+  for (const p of list) {
+    if (keyOf.has(p.user_id) && keyOf.get(p.user_id) !== p.public_key) twice.add(p.user_id);
+    keyOf.set(p.user_id, p.public_key);
+  }
   for (const p of list) {
     const v = C.S.vaults.get(p.vault_id);
     if (!v || !v.key || v.needsRotation) continue; // a new key first
-    const k = await keyCheck(p.user_id, p.public_key, p.email);
+    if (v.kind !== "shared" || v.rights !== "manage") continue; // the server's list, not its word
+    if (twice.has(p.user_id)) { warnings.set(p.user_id, p.email); continue; }
+    const k = await keyCheck(personID(p.user_id), p.public_key, p.email);
     if (k.status === "changed") { warnings.set(p.user_id, p.email); continue; }
     if (k.status === "new") {
       if (declined.get(p.user_id) === k.fp) continue;
@@ -276,7 +333,7 @@ async function sealPending(force) {
     (names) => t("These people get access to shared vaults you manage through their groups: %s. Each person sees the fingerprint of their key under My account; compare them before you continue. Give them access?", names));
   if (!ok) for (const x of fresh.values()) declined.set(x.user_id, x.fp);
   for (const [p, k] of todo) {
-    if (k.status === "new" && !(ok && ok.has(p.user_id))) continue;
+    if (k.status === "new" && !(ok && ok.has(p.user_id) && fresh.get(p.user_id).fp === k.fp)) continue;
     const v = C.S.vaults.get(p.vault_id);
     try {
       await api("PUT", "/api/vaults/" + p.vault_id + "/members", { user_id: p.user_id, wrapped_key: await sealFor(p.public_key, v.key, p.vault_id), rights: p.rights, group_id: p.group_id, key_version: v.keyVersion });
@@ -289,10 +346,16 @@ async function sealPending(force) {
 
 // ---- a new vault key (after someone left)
 
-export async function rotate(vaultID) {
+// rotate makes a new key for a vault. gone is who was just taken out
+// ({ user } or { service }): when the server still lists them, nothing is
+// sealed, or the new key would go to the one it is made against.
+export async function rotate(vaultID, gone) {
   rotatable(vaultID);
   needKnown();
   const { members, services } = await api("GET", "/api/vaults/" + vaultID + "/members");
+  if (gone && ((services || []).some((s) => s.id === gone.service) || members.some((m) => m.user_id === gone.user))) {
+    throw new Error(t("The server still lists the one who was removed, so no new key was made. Reload the page and look at the members of the vault."));
+  }
   const key = pz.random(32);
   // FullZit keys this manager never confirmed are compared first, too
   const servicesSealed = {};
@@ -305,7 +368,7 @@ export async function rotate(vaultID) {
   const sealed = {};
   const checked = [];
   for (const m of members) {
-    const k = await keyCheck(m.user_id, m.public_key, m.email);
+    const k = await keyCheck(personID(m.user_id), m.public_key, m.email);
     if (k.status === "changed" && !(await confirmBox(t("The key of %s has changed since you confirmed it. Seal the vault to the new key anyway?", m.email), t("Continue"), true))) {
       throw new Error(t("Stopped."));
     }
@@ -491,7 +554,7 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, services, refres
         if (!(await confirmBox(t("Remove %s from this vault? The vault then gets a new key.", m.email), t("Remove"), true))) return;
         await api("DELETE", "/api/vaults/" + vaultID + "/members/" + m.user_id);
         await C.sync(0);
-        try { await rotate(vaultID); toast(t("Removed; the vault has a new key.")); } catch (e) { toast(e.message, true); }
+        try { await rotate(vaultID, { user: m.user_id }); toast(t("Removed; the vault has a new key.")); } catch (e) { toast(e.message, true); }
         C.render(); await refresh();
       }) }) : null)));
   }
@@ -509,7 +572,7 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, services, refres
       button(t("Add"), { class: "primary sm", icon: "plus", onclick: guard(async () => {
         const u = dir.find((x) => String(x.id) === pick.value);
         if (!u) return;
-        const k = await keyCheck(u.id, u.public_key, u.email);
+        const k = await keyCheck(personID(u.id), u.public_key, u.email);
         const q = k.status === "changed"
           ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Add the person anyway?", u.email, k.fp)
           : t("Fingerprint of %s: %s. The person sees it under My account. Add?", u.email, k.fp);

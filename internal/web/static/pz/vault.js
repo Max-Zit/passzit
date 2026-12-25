@@ -17,6 +17,7 @@ import { initSends, openSends, itemText } from "./sends.js";
 import { initRequests, openRequests, refreshCount as refreshRequests } from "./requests.js";
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
+import { tidyItem, vaultKeyState } from "./item.js";
 
 // The largest sealed item the server takes (store.MaxItemData).
 const MAX_ITEM_DATA = 96 << 10;
@@ -26,6 +27,7 @@ const S = {
   keys: null,         // accountKey, privateKey, publicKey
   acct: null,         // /api/account
   vaults: new Map(),  // id → { key, rights, kind }
+  kinds: new Map(),   // vault id → its kind, which never changes
   personal: "",       // the own vault: its key opened with the account key (sync)
   items: new Map(),   // id → { id, vault_id, revision, created_at, updated_at, deleted_at, data | null }
   folders: new Map(), // id → { revision, name }
@@ -324,8 +326,10 @@ async function openVault() {
   if (await completePending(true)) { await sync(S.revision); render(); }
   // folders of earlier versions move into the vaults
   await migrateFolders();
-  // emergency contacts from before 0.9.11 get only the personal vault key
-  await import("./emergency.js").then((m) => m.resealOld(S.keys, root.dataset.email)).catch((e) => console.warn("emergency access", e));
+  // emergency contacts from before 0.9.11 hold more than they need
+  await import("./emergency.js").then((m) => m.oldGrants())
+    .then((old) => { if (old) toast(t("An emergency contact still holds your whole account key. Change that under My account → Emergency access."), true); })
+    .catch((e) => console.warn("emergency access", e));
   connectExtension();
   // requests waiting for this user (the badge), or the link of a notice
   await refreshRequests();
@@ -390,7 +394,11 @@ async function connectExtension() {
 async function sync(since) {
   const d = await api("GET", "/api/sync" + (since ? "?since=" + since : ""));
   const news = d.full || d.folders.length > 0 || d.removed.some((id) => S.items.has(id)) || d.items.some((it) => (S.items.get(it.id) || {}).revision !== it.revision);
-  if (d.full) { S.items.clear(); S.folders.clear(); }
+  // A key changes only together with every item, and the server says "full"
+  // then. Another key in a partial answer: everything is fetched again.
+  const full = d.full || !since;
+  if (!full && d.vaults.some((v) => { const o = S.vaults.get(v.id); return o && (o.wrapped !== v.wrapped_key || o.kind !== v.kind); })) return sync(0);
+  if (full) { S.items.clear(); S.folders.clear(); }
   // The vault list is always complete: vaults gained, lost, renamed or with a new key.
   const vaults = new Map();
   for (const v of d.vaults) {
@@ -399,18 +407,27 @@ async function sync(since) {
     // key) and then as personal is opened again, with the account key
     const old = S.vaults.get(v.id);
     let key = old && old.wrapped === v.wrapped_key && old.kind === v.kind ? old.key : null;
+    // the own vault never becomes a shared one, nor the other way round:
+    // saves would go to a key the server made
+    if (!S.kinds.has(v.id)) S.kinds.set(v.id, v.kind);
+    const swapped = S.kinds.get(v.id) !== v.kind;
+    let older = false;
     try {
-      if (!key) {
+      if (!key && !swapped) {
         key = v.kind === "personal"
           ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
           : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
       }
     } catch (e) { console.warn("vault key", v.id, e); }
+    if (key && v.kind === "shared") {
+      older = await olderKey(v.id, v.key_version, key);
+      if (older) key = null; // until the user accepts it (olderBanner)
+    }
     let name = "", nameBad = false;
     if (v.kind === "shared" && key && v.data) {
       try { name = pz.fromUtf8(await pz.open(key, v.data, pz.AAD.vaultName(v.id))); } catch (e) { name = "?"; nameBad = true; }
     }
-    vaults.set(v.id, { key, rights: v.rights, kind: v.kind, wrapped: v.wrapped_key, name, nameBad, keyVersion: v.key_version, needsRotation: !!v.needs_rotation, expiresAt: v.expires_at || null });
+    vaults.set(v.id, { key, older, rights: v.rights, kind: v.kind, wrapped: v.wrapped_key, name, nameBad, keyVersion: v.key_version, needsRotation: !!v.needs_rotation, expiresAt: v.expires_at || null });
   }
   S.vaults = vaults;
   // new items go to the own vault: the one vault marked personal whose key
@@ -421,6 +438,7 @@ async function sync(since) {
   for (const id of [...S.items.keys()]) if (!S.vaults.has(S.items.get(id).vault_id)) S.items.delete(id);
   for (const id of d.removed) { S.items.delete(id); S.folders.delete(id); }
   for (const f of d.folders) {
+    if (!isFileID(f.id)) continue; // a made-up one, "" would fit every item without a folder
     let name = "?";
     try { name = pz.fromUtf8(await pz.open(S.keys.accountKey, f.data, pz.AAD.folder(f.id))); } catch (e) { /* damaged */ }
     S.folders.set(f.id, { revision: f.revision, name });
@@ -428,7 +446,7 @@ async function sync(since) {
   for (const it of d.items) S.items.set(it.id, await decryptItem(it));
   for (const [id, it] of S.items) if (!S.vaults.has(it.vault_id)) S.items.delete(id);
   // a full sync replaced everything: what this page knew beyond it is gone
-  S.revision = d.full ? d.revision : Math.max(S.revision, d.revision);
+  S.revision = full ? d.revision : Math.max(S.revision, d.revision);
   return news;
 }
 
@@ -444,9 +462,44 @@ async function decryptItem(it) {
   const v = S.vaults.get(it.vault_id);
   let data = null;
   if (v && v.key) {
-    try { data = await pz.openJSON(v.key, it.data, pz.AAD.item(it.vault_id, it.id)); } catch (e) { /* damaged */ }
+    try { data = tidyItem(await pz.openJSON(v.key, it.data, pz.AAD.item(it.vault_id, it.id))); } catch (e) { /* damaged */ }
   }
-  return { id: it.id, vault_id: it.vault_id, revision: it.revision, created_at: it.created_at, updated_at: it.updated_at, deleted_at: it.deleted_at || null, data };
+  return { id: it.id, vault_id: it.vault_id, revision: it.revision, created_at: it.created_at, updated_at: it.updated_at, deleted_at: it.deleted_at || null, data, key: v && v.key };
+}
+
+// ---- the newest key of each shared vault this browser saw
+
+const seenKey = () => "pz-vault-keys:" + S.acct.email.toLowerCase();
+function seenVaultKeys() {
+  try { return JSON.parse(localStorage.getItem(seenKey())) || {}; } catch (e) { return {}; }
+}
+const keyHash = async (key) => pz.b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", key))).slice(0, 22);
+
+// olderKey tells whether a vault came with an earlier key than before, and
+// remembers a newer one.
+async function olderKey(id, version, key) {
+  const seen = seenVaultKeys(), h = await keyHash(key);
+  const state = vaultKeyState(seen[id], version, h);
+  if (state === "new") {
+    seen[id] = { v: version, h };
+    try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (e) { /* private window: not remembered */ }
+  }
+  return state === "old";
+}
+
+// olderBanner stands above a vault whose earlier key came back.
+function olderBanner(id) {
+  const v = S.vaults.get(id);
+  if (!v || !v.older) return null;
+  const b = button(t("Use it anyway"), { class: "secondary sm", onclick: async () => {
+    if (!(await confirmBox(t("Did your administrator restore a backup of PassZit? Only then an earlier key is right. Otherwise somebody who knows the old key could read what you save from now on."), t("Use it anyway"), true))) return;
+    const seen = seenVaultKeys();
+    delete seen[id];
+    try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch (e) { /* not kept */ }
+    S.vaults.delete(id);
+    try { await sync(0); render(); } catch (e) { toast(e.message, true); }
+  } });
+  return el("div", { class: "flash warn" }, icon("alert"), el("span", { text: t("This vault came back with an earlier key than this browser saw before, so it stays closed.") }), b);
 }
 
 function personalVault() {
@@ -457,11 +510,14 @@ async function saveItem(item, data) {
   const vaultID = item.vault_id || personalVault();
   const v = S.vaults.get(vaultID);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
+  // opened with another key than the vault has now: it goes to nobody
+  // who did not have it
+  if (item.id && item.key !== v.key) throw new Error(t("This was changed on another device in the meantime. Reload and try again."));
   const id = item.id || pz.uuid();
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(vaultID, id));
   const res = await api("PUT", "/api/items/" + id, { vault_id: vaultID, data: sealed, revision: item.revision || 0, key_version: v.keyVersion });
   const now = new Date().toISOString();
-  const saved = { id, vault_id: vaultID, revision: res.revision, created_at: item.created_at || now, updated_at: now, deleted_at: null, data };
+  const saved = { id, vault_id: vaultID, revision: res.revision, created_at: item.created_at || now, updated_at: now, deleted_at: null, data, key: v.key };
   S.items.set(id, saved);
   ownRevision(res.revision);
   return saved;
@@ -474,7 +530,7 @@ async function moveItem(item, toVault, data) {
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(toVault, item.id));
   const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision, key_version: v.keyVersion });
-  const saved = Object.assign({}, item, { vault_id: toVault, revision: res.revision, updated_at: new Date().toISOString(), data });
+  const saved = Object.assign({}, item, { vault_id: toVault, revision: res.revision, updated_at: new Date().toISOString(), data, key: v.key });
   S.items.set(item.id, saved);
   ownRevision(res.revision);
   return saved;
@@ -871,7 +927,7 @@ function renderList() {
   }
   tools.append(actions);
   if (S.view === "trash") tools.append(el("small", { class: "muted", text: t("Items in the trash are deleted after %d days.", S.acct.trash_days || 30) }));
-  const banner = S.view === "vault" ? rotateBanner(S.vault) : null;
+  const banner = S.view === "vault" ? olderBanner(S.vault) || rotateBanner(S.vault) : null;
   return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), el("ul", { class: "vitems", id: "vlist-items" }, ...listRows()));
 }
 

@@ -405,22 +405,30 @@ func (s *Server) apiMoveItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiKnownKeys(w http.ResponseWriter, r *http.Request) {
-	k, err := s.store.KnownKeys(r.Context(), userFrom(r).ID)
+	k, rev, err := s.store.KnownKeys(r.Context(), userFrom(r).ID)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, vaultDataReq{Data: k})
+	writeJSON(w, http.StatusOK, knownKeys{Data: k, Revision: &rev})
+}
+
+type knownKeys struct {
+	Data string `json:"data"`
+	// Revision is the one the list was read with; a page from before 0.9.16
+	// sends none and is not checked.
+	Revision *int64 `json:"revision,omitempty"`
 }
 
 func (s *Server) apiSetKnownKeys(w http.ResponseWriter, r *http.Request) {
-	var q vaultDataReq
+	var q knownKeys
 	if !readJSON(w, r, 300<<10, &q) {
 		return
 	}
-	if err := s.store.SetKnownKeys(r.Context(), userFrom(r).ID, q.Data); err != nil {
+	rev, err := s.store.SetKnownKeys(r.Context(), userFrom(r).ID, q.Data, q.Revision)
+	if err != nil {
 		s.vaultErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, revResp{Revision: rev})
 }

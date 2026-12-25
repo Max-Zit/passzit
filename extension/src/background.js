@@ -7,6 +7,7 @@ import { api, settings, saveSettings, call, loadTexts, t, sameServer, deviceName
 import { match, exact, parse, localNet } from "./domain.js";
 import { newPasskey, sign as passkeySign, rpCheck } from "./passkeys.js";
 import { parse as totpParse, code as totpCode } from "./pz/totp.js";
+import { tidyItem, vaultKeyState } from "./pz/item.js";
 
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
@@ -14,6 +15,7 @@ const S = {
   vaultWraps: new Map(), // vault id → how its key in vaultKeys was opened (wrapTag)
   vaultNames: new Map(), // id of a shared vault → its name (shown where a vault is picked)
   vaultVersions: new Map(), // vault id → key_version of the key in vaultKeys (sent with saves)
+  older: new Map(),  // id → name of a shared vault whose earlier key came back (closed until the user accepts it)
   items: new Map(),  // id → { id, vault_id, revision, deleted_at, data }
   revision: 0,
   lockMinutes: 0,
@@ -34,6 +36,7 @@ async function persist() {
     wraps: [...S.vaultWraps.entries()],
     names: [...S.vaultNames.entries()],
     versions: [...S.vaultVersions.entries()],
+    older: [...S.older.entries()],
     items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal,
   } });
 }
@@ -54,6 +57,7 @@ async function restoreOnce() {
   S.keys = { accountKey: pz.unb64u(st.keys.a), privateKey: pz.unb64u(st.keys.p), publicKey: pz.unb64u(st.keys.u) };
   S.vaultKeys = new Map(st.vaults.map(([id, k]) => [id, pz.unb64u(k)]));
   S.vaultWraps = new Map(st.wraps || []);
+  S.older = new Map(st.older || []);
   S.vaultNames = new Map(st.names || []);
   S.vaultVersions = new Map(st.versions || []);
   S.revision = st.revision;
@@ -96,6 +100,9 @@ async function sync(full) {
   // A full sync follows vaults gained, lost or with a new key: open all again.
   const whole = full || d.full;
   if (whole) { S.items.clear(); S.vaultKeys.clear(); S.vaultWraps.clear(); S.vaultVersions.clear(); }
+  S.older.clear();
+  const seen = await accountMemory();
+  let news = false;
   for (const v of d.vaults) {
     if (S.vaultWraps.get(v.id) !== wrapTag(v)) {
       S.vaultKeys.delete(v.id);
@@ -104,6 +111,17 @@ async function sync(full) {
         const k = v.kind === "personal"
           ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
           : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
+        if (v.kind === "shared" && Number.isInteger(v.key_version)) {
+          const h = (await keyHash(k)).slice(0, 22);
+          const state = vaultKeyState(seen.vaults[v.id], v.key_version, h);
+          if (state === "old") {
+            let name = "";
+            try { name = pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id))); } catch (e) { /* no name */ }
+            S.older.set(v.id, name || t("Shared vault"));
+            continue;
+          }
+          if (state === "new") { seen.vaults[v.id] = { v: v.key_version, h }; news = true; }
+        }
         S.vaultKeys.set(v.id, k);
         S.vaultWraps.set(v.id, wrapTag(v));
       } catch (e) { /* not ours to open */ }
@@ -114,6 +132,7 @@ async function sync(full) {
       try { S.vaultNames.set(v.id, pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id)))); } catch (e) { S.vaultNames.set(v.id, "?"); }
     }
   }
+  if (news) await saveAccountMemory(seen);
   // The own vault (where new logins, codes and passkeys go) is one whose
   // key opened with the account key: never one the server only calls
   // personal. It changes only after a full sync; two of them: none.
@@ -136,9 +155,30 @@ async function decryptItem(it) {
   const k = S.vaultKeys.get(it.vault_id);
   let data = null;
   if (k) {
-    try { data = await pz.openJSON(k, it.raw, pz.AAD.item(it.vault_id, it.id)); } catch (e) { /* damaged */ }
+    try { data = tidyItem(await pz.openJSON(k, it.raw, pz.AAD.item(it.vault_id, it.id))); } catch (e) { /* damaged */ }
   }
   return Object.assign({}, it, { data });
+}
+
+// ---- what this browser remembers of the account it is connected with, so
+// that a changed server is noticed: the own public key (it never changes)
+// and the newest key of each shared vault. Signing out here or connecting
+// again through the web vault forgets it.
+
+async function keyHash(k) { return pz.b64u(new Uint8Array(await crypto.subtle.digest("SHA-256", k))); }
+
+async function accountMemory() {
+  const s = await settings();
+  const { accounts } = await api.storage.local.get({ accounts: {} });
+  const a = accounts[s.server + "|" + String(s.email || "").toLowerCase()] || {};
+  return { own: a.own || "", vaults: a.vaults || {} };
+}
+
+async function saveAccountMemory(a) {
+  const s = await settings();
+  const { accounts } = await api.storage.local.get({ accounts: {} });
+  accounts[s.server + "|" + String(s.email || "").toLowerCase()] = a;
+  await api.storage.local.set({ accounts });
 }
 
 async function maybeSync() {
@@ -229,6 +269,7 @@ async function lock() {
   S.vaultWraps.clear();
   S.vaultNames.clear();
   S.vaultVersions.clear();
+  S.older.clear();
   S.items.clear();
   S.revision = 0;
   await api.alarms.clear("pz-lock");
@@ -248,6 +289,7 @@ function summary(it, how) {
   const d = it.data;
   const c = d.connect && d.connect.tool ? { tool: d.connect.tool, host: d.connect.host || "", port: d.connect.port || 0 } : null;
   return { id: it.id, name: d.name || "", username: d.login && d.login.username || (c && d.connect.user) || "", type: d.type, match: how || "",
+    vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id),
     site: (parse((d.login && d.login.urls || [])[0]) || {}).hostname || (c ? c.host : ""), hasPassword: !!(d.login && d.login.password), hasTotp: !!(d.login && d.login.totp), favorite: !!d.favorite, connect: c };
 }
 
@@ -336,7 +378,7 @@ function matchesFor(url) {
     // exact: this very host and port (filled without asking); other hosts
     // of the site and other ports are listed, but filling them asks first
     // (savedHost: the address it was saved for)
-    if (best) out.push(Object.assign(summary(it, best), { exact: same, savedHost: saved, localNet: best === "host" && localNet(url), vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id) }));
+    if (best) out.push(Object.assign(summary(it, best), { exact: same, savedHost: saved, localNet: best === "host" && localNet(url) }));
   }
   return out.sort((a, b) => (a.match === b.match ? 0 : a.match === "host" ? -1 : 1) || a.name.localeCompare(b.name));
 }
@@ -814,17 +856,21 @@ async function consoleConnect(itemId, tabId) {
 async function offerConsoleOpen(req, origin, device, tab) {
   const it = consoleLogin(req);
   if (!it) return false;
-  const key = origin + " " + req.tool + " " + req.host.toLowerCase() + " " + it.id;
+  const user = (it.data.login && it.data.login.username) || it.data.connect.user || "", port = it.data.connect.port || 0;
+  // the answer holds for this login as it is: with another user or port the
+  // user is asked again
+  const key = origin + " " + req.tool + " " + req.host.toLowerCase() + " " + it.id + " " + port + " " + user;
   if ((await settings()).openAllowed.includes(key)) { consoleConnect(it.id, tab); return true; }
   askUser("consoleOpen", { origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
-    user: (it.data.login && it.data.login.username) || it.data.connect.user || "" }, tab).then(async (r) => {
+    user, port, vault: vaultName(it.vault_id) }, tab).then(async (r) => {
     if (!r.ok || !S.keys) return;
     if (r.remember) {
       const cur = await settings();
       if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
     }
     const again = consoleLogin(req);
-    if (again && again.id === it.id) consoleConnect(again.id, tab); // the login the user saw
+    const c = again && again.data.connect; // the login the user saw
+    if (again && again.id === it.id && (c.port || 0) === port && ((again.data.login && again.data.login.username) || c.user || "") === user) consoleConnect(again.id, tab);
   }).catch(() => {});
   return true;
 }
@@ -968,16 +1014,20 @@ async function takeGrant(name, maxAge, check) {
 // kdfForget drops what this browser remembers of an account's key
 // derivation (client.js): after the user signed out here or linked the
 // extension again through the web vault.
+// (accountMemory goes with it.)
 async function kdfForget(server, email) {
-  const { kdfSeen } = await api.storage.local.get({ kdfSeen: {} });
-  delete kdfSeen[server + "|" + String(email || "").toLowerCase()];
-  await api.storage.local.set({ kdfSeen });
+  const { kdfSeen, accounts } = await api.storage.local.get({ kdfSeen: {}, accounts: {} });
+  const k = server + "|" + String(email || "").toLowerCase();
+  delete kdfSeen[k];
+  delete accounts[k];
+  await api.storage.local.set({ kdfSeen, accounts });
 }
 
 const OPEN_TOOLS = ["rdp", "ssh", "winscp", "winbox", "vnc", "telnet", "custom"];
 
 // consoleLogin picks the login saved for a device of a console: same
-// address and tool (any tool for "custom"), the console's user name first.
+// address and tool (any tool for "custom"), the console's user name first,
+// then those of the own vault: others may put logins into a shared one.
 function consoleLogin(req) {
   const host = req.host.toLowerCase().replace(/^\[|\]$/g, "");
   const found = [];
@@ -991,6 +1041,7 @@ function consoleLogin(req) {
   const user = (it) => ((it.data.login && it.data.login.username) || it.data.connect.user || "").toLowerCase();
   const port = (it) => it.data.connect.port || 0;
   found.sort((a, b) => (req.user ? (user(b) === req.user.toLowerCase()) - (user(a) === req.user.toLowerCase()) : 0) ||
+    (b.vault_id === S.personal) - (a.vault_id === S.personal) ||
     (req.port ? (port(b) === req.port) - (port(a) === req.port) : 0) ||
     (a.data.name || "").localeCompare(b.data.name || "", undefined, { sensitivity: "base" }));
   return found[0] || null;
@@ -1065,7 +1116,11 @@ async function capture(msg, sender) {
     if (known === true) return; // already saved
     updates = known;
   }
-  S.pending = livePending().filter((p) => !(p.site === page.site && p.username === username)).slice(-4);
+  // five offers wait at most, two of them from one site: a page that sends
+  // one form after another does not push out what another site just saved
+  const rest = livePending().filter((p) => !(p.site === page.site && p.username === username));
+  const same = rest.filter((p) => p.site === page.site);
+  S.pending = rest.filter((p) => p.site !== page.site || same.indexOf(p) >= same.length - 1).slice(-4);
   S.pending.push({ id: pz.b64u(pz.random(9)), url: page.origin, site: page.site, host: page.hostname, username, password: msg.password, updates, at: Date.now() });
   if (S.keys) await persist();
   await badge();
@@ -1141,7 +1196,8 @@ async function vaultAccepted(id) {
 async function acceptVault(id) {
   const mark = await vaultMark(id);
   const ok = (await settings()).vaultsOK;
-  if (mark && !ok.includes(mark)) await saveSettings({ vaultsOK: ok.concat(mark).slice(-500) });
+  // the mark replaces the one of an earlier key of the vault
+  if (mark && !ok.includes(mark)) await saveSettings({ vaultsOK: ok.filter((x) => !x.startsWith(id + " ")).concat(mark).slice(-500) });
 }
 
 const saving = new Set(); // ids of the offers being saved right now
@@ -1216,6 +1272,8 @@ const handlers = {
     S.keys = { accountKey: pz.unb64u(msg.keys.a), privateKey: pz.unb64u(msg.keys.p), publicKey: pz.unb64u(msg.keys.u) };
     // the server's policy allows 0–480 minutes (0: no automatic lock) and
     // 5–600 seconds; anything else (missing, damaged) gets safe defaults
+    const mem = await accountMemory();
+    if (mem.own !== pz.b64u(S.keys.publicKey)) await saveAccountMemory(Object.assign(mem, { own: pz.b64u(S.keys.publicKey) }));
     S.lockMinutes = Number.isInteger(msg.lock) && msg.lock >= 0 && msg.lock <= 480 ? msg.lock : 15;
     S.clipSeconds = Number.isInteger(msg.clip) && msg.clip >= 5 && msg.clip <= 600 ? msg.clip : 30;
     S.vaultKeys.clear();
@@ -1279,7 +1337,7 @@ const handlers = {
     const origin = p && consoleSecure(new URL(p.origin)) ? p.origin : "";
     const active = !!origin && s.consoles.includes(origin);
     const consoleInfo = origin && (active || (tab && await consoleHint(tab))) ? { origin, active } : null;
-    return { url, console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
+    return { url, older: [...S.older].map(([id, name]) => ({ id, name })), console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
       forms: p && consoleSecure(new URL(p.origin)) ? formItems() : [],
       device, deviceMatches: device ? devicesFor(device) : [], helper: await helperAllowed(),
       pending: await Promise.all(livePending().map(async (x, i) => {
@@ -1437,6 +1495,11 @@ const handlers = {
     // the public key is computed from the private key, not taken from the server
     const own = await pz.openPrivateKey(accountKey, acct);
     if (pz.b64u(own.privateKey) !== k.p || pz.b64u(own.publicKey) !== k.u) throw new Error("not this account");
+    // the page and the account data both come from the server: it could
+    // hand over an account of its own making. The key pair of an account
+    // never changes, so the one seen first here must be the one now.
+    const mem = await accountMemory();
+    if (mem.own && mem.own !== k.u) throw new Error(t("The web vault offers other keys than the ones this extension knows for the account, so it stays locked. If your account was made anew, sign out here and connect again."));
     return await handlers.unlocked({ keys: { a: k.a, p: k.p, u: k.u }, lock: acct.lock_minutes, clip: acct.clipboard_seconds });
   },
   async pageLock(msg, sender) {
@@ -1457,7 +1520,7 @@ const handlers = {
     if (!it || !it.data || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
     const c = it.data.connect;
     const r = await askUser("pageConnect", { origin: senderPage(sender).origin, name: it.data.name || "", host: c.host || "", tool: c.tool || "",
-      user: (it.data.login && it.data.login.username) || c.user || "" }, sender.tab.id);
+      user: (it.data.login && it.data.login.username) || c.user || "", port: c.port || 0, vault: vaultName(it.vault_id) }, sender.tab.id);
     if (!r.ok || !S.keys) throw new Error(t("Not opened: this was not confirmed in the PassZit window."));
     const res = await connectItem(id);
     if (!res.copy) return { ok: true };
@@ -1467,6 +1530,16 @@ const handlers = {
     return { onClipboard: res.copy, copied: copiedOK, clip: S.clipSeconds };
   },
   async sync() { await sync(true); return { ok: true, count: S.items.size }; },
+  // a shared vault whose earlier key came back: the user knows why
+  async acceptOlder(msg) {
+    const id = String(msg.id || "");
+    if (!S.older.has(id)) throw new Error(t("Not found."));
+    const mem = await accountMemory();
+    delete mem.vaults[id];
+    await saveAccountMemory(mem);
+    await sync(true);
+    return { ok: true };
+  },
   // "Open with" on a MaxZit console the user added: answers at once whether
   // PassZit takes it (the console waits only briefly), then opens it
   // whether PassZit takes "Open with" right now (only to allowed consoles)
@@ -1528,7 +1601,7 @@ const handlers = {
     if (!S.keys) return { locked: true };
     // asked while locked: now it is known what PassZit holds
     if (req.op === "create" && excluded(req)) req.op = "exists";
-    const list = req.op === "get" ? passkeysFor(req.rpId, req.opts.allowCredentials).map((it) => ({ id: it.id, name: it.data.name, user: it.data.passkey.userName })) : [];
+    const list = req.op === "get" ? passkeysFor(req.rpId, req.opts.allowCredentials).map((it) => ({ id: it.id, name: it.data.name || "", user: it.data.passkey.userName || "", vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id) })) : [];
     if (req.op === "get" && !list.length) {
       // no fitting passkey after the unlock: the browser answers
       pkPending.delete(id);

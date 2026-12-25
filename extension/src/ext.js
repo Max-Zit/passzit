@@ -7,7 +7,7 @@ export const api = globalThis.browser && globalThis.browser.runtime ? globalThis
 // only reaches encrypted data; the master password is never stored)
 
 export async function settings() {
-  // openAllowed: "origin tool host item" of the console devices the user
+  // openAllowed: "origin tool host item port user" of the console devices the user
   // lets "Open with" open with that login without asking each time;
   // vaultsOK: the shared vaults (id and a hash of the key) the user agreed
   // to save changed website passwords in

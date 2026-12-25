@@ -3,8 +3,8 @@
 // after that person asked and the waiting time passed (or the user
 // approved). The person then reads that vault here, in the browser — and
 // nothing else: shared vaults and the account stay closed to them.
-// Grants made before 0.9.11 held the whole account key (v1); the grantor's
-// browser seals them again as the vault key when this page opens.
+// Grants made before 0.9.11 held the whole account key (v1); the grantor
+// changes them to the vault key on this page, after a look at the person.
 import * as pz from "./crypto.js";
 import { t, api, el, icon, button, toast, confirmBox, copy, loadKeys } from "./common.js";
 import { loadKnown, keyCheck, remember } from "./sharing.js";
@@ -19,35 +19,29 @@ async function personalKey(keys, vault) {
   return pz.open(keys.accountKey, vault.wrapped_key, pz.AAD.vaultKey(vault.id));
 }
 
-// reseal replaces the account key in old grants with the personal vault
-// key, but only for a person whose key is the one confirmed before: a key
-// the server could have changed gets nothing new.
-async function reseal(data, dir, keys, myEmail) {
-  const old = data.contacts.filter((e) => e.key_kind !== "vault");
-  if (!old.length || !(await loadKnown(keys))) return old.map((e) => e.id);
+// reseal replaces the account key in one old grant with the personal vault
+// key. The list of contacts comes from the server, so the user is asked
+// each time, with the person and the fingerprint: a contact the user never
+// made gets nothing.
+async function reseal(e, data, dir, keys, myEmail) {
+  if (!(await loadKnown(keys))) throw new Error(t("The list of confirmed keys could not be loaded, so no key is sealed now. Reload the page and try again."));
+  const u = dir.find((x) => Number.isInteger(x.id) && x.id === e.grantee_id);
+  const k = u ? await keyCheck(u.id, u.public_key, u.email) : null;
+  if (!k || k.status !== "same") throw new Error(t("The key of this person is not the one you confirmed. Remove the person and add them again."));
+  if (!(await confirmBox(t("%s then has the key of your personal vault only, for the emergency access you gave. Fingerprint of the person's key: %s. Change it?", u.email, k.fp), t("Change to the vault key")))) return;
   const vk = await personalKey(keys, data.vault);
-  const left = [];
   try {
-    for (const e of old) {
-      const u = dir.find((x) => x.id === e.grantee_id);
-      const k = u ? await keyCheck(u.id, u.public_key, u.email) : null;
-      if (!k || k.status !== "same") { left.push(e.id); continue; }
-      const sealed = await pz.sealTo(pz.unb64u(u.public_key), vk, aadVault(myEmail, u.email, data.vault.id));
-      await api("PUT", "/api/emergency/" + e.id + "/key", { sealed_key: sealed });
-      e.key_kind = "vault";
-    }
+    const sealed = await pz.sealTo(pz.unb64u(u.public_key), vk, aadVault(myEmail, u.email, data.vault.id));
+    await api("PUT", "/api/emergency/" + e.id + "/key", { sealed_key: sealed });
   } finally {
     pz.wipe(vk);
   }
-  return left;
 }
 
-// resealOld runs after an unlock of the web vault: old grants are sealed
-// again without a visit to My account.
-export async function resealOld(keys, myEmail) {
-  const data = await api("GET", "/api/emergency");
-  if (!data.contacts.some((e) => e.key_kind !== "vault")) return;
-  await reseal(data, await api("GET", "/api/directory"), keys, myEmail);
+// oldGrants tells whether emergency contacts still hold the account key
+// (the web vault then points to My account).
+export async function oldGrants() {
+  return (await api("GET", "/api/emergency")).contacts.some((e) => e.key_kind !== "vault");
 }
 const fmt = (s) => s ? new Date(s).toLocaleString() : "";
 
@@ -80,20 +74,16 @@ export async function initEmergency(box, myEmail) {
       data = await api("GET", "/api/emergency");
       dir = await api("GET", "/api/directory");
     } catch (e) { box.replaceChildren(el("p", { class: "muted", text: e.message })); return; }
-    // old grants: only the personal vault key from now on
-    let left = [];
-    if (keys) {
-      try { left = await reseal(data, dir, keys, myEmail); } catch (e) { toast(e.message, true); }
-    }
     const out = [];
     // people I trust
     out.push(el("h3", { text: t("People you trust") }));
     if (data.contacts.length) {
       out.push(el("div", { class: "table-wrap" }, el("table", null, el("tbody", null, ...data.contacts.map((e) => el("tr", null,
         el("td", null, el("b", { text: e.grantee }), el("br"), el("small", { class: "muted", text: t("Waiting time: %d days", e.wait_days) }),
-          e.key_kind !== "vault" ? el("div", { class: "small warn", text: left.includes(e.id) && keys
-            ? t("This person still holds a copy of your whole account key (set up before version 0.9.11), and the person's key is not the one you confirmed. Remove the person and add them again.")
-            : t("This person still holds a copy of your whole account key (set up before version 0.9.11). Unlock the vault and open this page to change it to your personal vault only.") }) : null),
+          e.key_kind !== "vault" ? el("div", { class: "small warn" }, keys
+            ? t("This person still holds a copy of your whole account key (set up before version 0.9.11). Change it to the key of your personal vault only.")
+            : t("This person still holds a copy of your whole account key (set up before version 0.9.11). Unlock the vault and open this page to change it to your personal vault only."), " ",
+            keys ? button(t("Change to the vault key"), { class: "secondary sm", onclick: guard(async () => { await reseal(e, data, dir, keys, myEmail); await refresh(); }) }) : null) : null),
         el("td", { text: status(e) }),
         el("td", { class: "actions nowrap" },
           e.requested_at && !e.open ? button(t("Approve now"), { class: "secondary sm", onclick: guard(async () => {
@@ -119,6 +109,7 @@ export async function initEmergency(box, myEmail) {
           if (!u) return;
           // the personal vault key goes to this key: checked like the keys of vault members
           if (!(await loadKnown(keys))) throw new Error(t("The list of confirmed keys could not be loaded, so no key is sealed now. Reload the page and try again."));
+          if (!Number.isInteger(u.id)) return;
           const k = await keyCheck(u.id, u.public_key, u.email);
           const q = k.status === "changed"
             ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Add the person anyway?", u.email, k.fp)

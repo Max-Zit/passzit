@@ -1472,19 +1472,23 @@ func (s *Store) MoveItem(ctx context.Context, userID int64, id, toVault, data st
 }
 
 // KnownKeys returns the sealed list of confirmed member keys.
-func (s *Store) KnownKeys(ctx context.Context, userID int64) (string, error) {
-	var k string
-	err := s.db.QueryRow(ctx, `SELECT known_keys FROM users WHERE id=$1`, userID).Scan(&k)
-	return k, notFound(err)
+func (s *Store) KnownKeys(ctx context.Context, userID int64) (data string, rev int64, err error) {
+	err = s.db.QueryRow(ctx, `SELECT known_keys, known_keys_rev FROM users WHERE id=$1`, userID).Scan(&data, &rev)
+	return data, rev, notFound(err)
 }
 
-// SetKnownKeys replaces the sealed list of confirmed member keys.
-func (s *Store) SetKnownKeys(ctx context.Context, userID int64, data string) error {
+// SetKnownKeys replaces the sealed list of confirmed member keys. base is
+// the revision the change was made on: when the list changed since, the
+// answer is ErrStale (nil: not checked).
+func (s *Store) SetKnownKeys(ctx context.Context, userID int64, data string, base *int64) (rev int64, err error) {
 	if data != "" && !SealedOK(data, 256<<10) {
-		return errors.New("invalid data")
+		return 0, errors.New("invalid data")
 	}
-	_, err := s.db.Exec(ctx, `UPDATE users SET known_keys=$2 WHERE id=$1`, userID, data)
-	return err
+	err = s.db.QueryRow(ctx, `UPDATE users SET known_keys=$2, known_keys_rev=known_keys_rev+1 WHERE id=$1 AND ($3::bigint IS NULL OR known_keys_rev=$3) RETURNING known_keys_rev`, userID, data, base).Scan(&rev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrStale
+	}
+	return rev, err
 }
 
 // ExpireMemberships ends time-limited access that ran out; those vaults
