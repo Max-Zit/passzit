@@ -88,7 +88,7 @@ func TestAuthenticatorMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := id("with@example.com")
-	if err := st.AddAuthenticator(ctx, uid, "Second", "JBSWY3DPEHPK3PXQ", 1); err != nil {
+	if err := st.AddAuthenticator(ctx, uid, "", "Second", "JBSWY3DPEHPK3PXQ", 1); err != nil {
 		t.Fatal(err)
 	}
 	if tf, err := st.GetTwoFactor(ctx, uid); err != nil || len(tf.Apps) != 2 || tf.Apps[0].ID == tf.Apps[1].ID {

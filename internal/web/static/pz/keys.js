@@ -11,10 +11,10 @@ export function keysSupported() {
 
 const b = (buf) => pz.b64u(new Uint8Array(buf));
 
-// currentAuth is the auth key of the master password: the server wants it
-// before a new second factor is added.
-export async function registerKey(name, currentAuth) {
-  const o = await api("POST", "/api/account/keys/start", { current_auth: currentAuth });
+// proof is what the server wants before a new second factor is added: the
+// auth key of the master password and an existing factor (factors.js).
+export async function registerKey(name, proof) {
+  const o = await api("POST", "/api/account/keys/start", proof);
   const cred = await navigator.credentials.create({ publicKey: {
     challenge: pz.unb64u(o.challenge),
     rp: { id: o.rp_id, name: o.rp_name },
@@ -25,7 +25,7 @@ export async function registerKey(name, currentAuth) {
     attestation: "none",
     timeout: 120000,
   } });
-  await api("POST", "/api/account/keys", { name, current_auth: currentAuth, registration: {
+  await api("POST", "/api/account/keys", { name, current_auth: proof.current_auth, registration: {
     id: b(cred.rawId), client_data: b(cred.response.clientDataJSON), attestation: b(cred.response.attestationObject),
   } });
 }

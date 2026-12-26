@@ -16,9 +16,8 @@ func TestSecurityKeys(t *testing.T) {
 	origin := e.ts.URL
 	// register a key in a full session (with the master password again)
 	cur, _ := admin.authKey(admin.email, admin.pw)
-	start := verifyReq{CurrentAuth: cur}
 	var o createOptions
-	admin.must("POST", "/api/account/keys/start", start, &o)
+	admin.must("POST", "/api/account/keys/start", admin.proof(admin.code()), &o)
 	if o.RPID != "127.0.0.1" || len(o.Algs) == 0 {
 		t.Fatalf("options %+v", o)
 	}
@@ -26,7 +25,7 @@ func TestSecurityKeys(t *testing.T) {
 	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, "https://evil.example", o.Challenge), CurrentAuth: cur}, nil); code != http.StatusBadRequest {
 		t.Fatalf("foreign origin registered: %d", code)
 	}
-	admin.must("POST", "/api/account/keys/start", start, &o)
+	admin.must("POST", "/api/account/keys/start", admin.proof(admin.code()), &o)
 	admin.must("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, origin, o.Challenge), CurrentAuth: cur}, nil)
 	// the challenge is used once
 	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "again", Reg: key.Register(o.RPID, origin, o.Challenge), CurrentAuth: cur}, nil); code != http.StatusBadRequest {
@@ -82,7 +81,10 @@ func TestSecurityKeys(t *testing.T) {
 		t.Fatalf("account page: %d", code)
 	}
 	keys, _ := e.st.SecurityKeys(t.Context(), 1)
-	admin.form("/account/keys/delete", map[string][]string{"id": {keys[0].ID}})
+	if code, _ := admin.do("POST", "/api/account/keys/remove", keyRemoveReq{ID: keys[0].ID, factorReq: factorReq{CurrentAuth: cur}}, nil); code != http.StatusForbidden {
+		t.Fatalf("removed with the password alone: %d", code)
+	}
+	admin.must("POST", "/api/account/keys/remove", keyRemoveReq{ID: keys[0].ID, factorReq: admin.proof(admin.code())}, nil)
 	if keys, _ := e.st.SecurityKeys(t.Context(), 1); len(keys) != 0 {
 		t.Fatal("key not removed")
 	}

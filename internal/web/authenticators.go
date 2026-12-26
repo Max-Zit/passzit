@@ -19,25 +19,107 @@ import (
 // (a code of an app, a recovery code or a security key), so neither an open
 // browser nor the password alone can plant one.
 
+// codeResult is what became of a second-factor code.
+type codeResult int
+
+const (
+	codeWrong   codeResult = iota
+	codeRight              //
+	codeUsed               // right, but used before: not a guess, so not counted
+	codeBlocked            // too many wrong ones from the address or for the account
+	codeCapped             // authenticator codes are closed for the account today (maxWrongCodes)
+)
+
+func (c codeResult) text() string {
+	switch c {
+	case codeUsed:
+		return "This code was used already. Wait for the next one."
+	case codeBlocked:
+		return "Too many failed attempts. Try again later."
+	case codeCapped:
+		return "Too many wrong codes. Use a recovery code or a security key, or try again tomorrow."
+	}
+	return "The code is wrong or was already used."
+}
+
+// checkCode accepts a code of an authenticator app or a recovery code of the
+// user, and names it for the audit log. It counts wrong ones.
+func (s *Server) checkCode(r *http.Request, u *store.User, code, what string) (codeResult, string, error) {
+	return s.tryCode(r, u, code, what, false)
+}
+
+// checkApp is checkCode for the authenticator apps only.
+func (s *Server) checkApp(r *http.Request, u *store.User, code, what string) (codeResult, string, error) {
+	return s.tryCode(r, u, code, what, true)
+}
+
+// tryCode is the one place where second-factor codes are compared. The codes
+// of an account wait for each other: a wrong one is counted before the next
+// is looked at, so many requests at once get no more guesses than the limits
+// allow.
+func (s *Server) tryCode(r *http.Request, u *store.User, code, what string, appOnly bool) (codeResult, string, error) {
+	ctx := r.Context()
+	mu := &s.codeLocks[uint64(u.ID)%uint64(len(s.codeLocks))] // #nosec G115 -- ids are positive
+	mu.Lock()
+	defer mu.Unlock()
+	if until := s.guard.blocked(ctx, clientIP(r)); !until.IsZero() || s.guard.userThrottled(u.Email) {
+		return codeBlocked, "", nil
+	}
+	code = strings.TrimSpace(code)
+	if appOnly || len(strings.ReplaceAll(code, " ", "")) == 6 {
+		if s.guard.codesOver(u.Email) {
+			return codeCapped, "", nil
+		}
+		a, res, err := s.useTOTP(ctx, u.ID, code)
+		if err != nil {
+			return codeWrong, "", err
+		}
+		if a != nil {
+			return res, appLabel(a.Name) + " code", nil
+		}
+	} else if code != "" {
+		ok, err := s.store.UseRecoveryCode(ctx, u.ID, code)
+		if err != nil {
+			return codeWrong, "", err
+		}
+		if ok {
+			return codeRight, "recovery code", nil
+		}
+	}
+	s.guard.fail(ctx, clientIP(r), u.Email, what)
+	if n := s.guard.wrongCode(u.Email); n == warnWrongCodes {
+		// whoever gets this far has the password already
+		s.notifyUser(ctx, u.Email, u.Lang, mailText{Subject: "Wrong sign-in codes for your PassZit account",
+			Lines: [][]any{{"%d wrong two-factor codes were entered for your PassZit account (the last one from the address %s).", n, clientIP(r)},
+				{"Whoever did this knows your master password or your recovery key, or sits at a browser you left signed in. If it was not you, change your master password now and tell your administrator."}}}, "/account")
+	}
+	return codeWrong, "", nil
+}
+
 // useTOTP accepts a current code of one of the user's authenticator apps,
-// once, and returns the app.
-func (s *Server) useTOTP(ctx context.Context, userID int64, code string) (*store.Authenticator, bool, error) {
+// once, and returns the app (nil: the code fits none).
+func (s *Server) useTOTP(ctx context.Context, userID int64, code string) (*store.Authenticator, codeResult, error) {
 	tf, err := s.store.GetTwoFactor(ctx, userID)
 	if err != nil {
-		return nil, false, err
+		return nil, codeWrong, err
 	}
+	var used *store.Authenticator
 	for i := range tf.Apps {
 		a := &tf.Apps[i]
-		step, good := auth.TOTPVerify(a.Secret, code, s.now(), a.LastStep)
-		if !good {
-			continue
+		if step, good := auth.TOTPVerify(a.Secret, code, s.now(), a.LastStep); good {
+			ok, err := s.store.UseTOTPStep(ctx, userID, a.ID, step)
+			if err != nil {
+				return nil, codeWrong, err
+			}
+			if ok {
+				return a, codeRight, nil
+			}
 		}
-		ok, err := s.store.UseTOTPStep(ctx, userID, a.ID, step)
-		if err != nil || ok {
-			return a, ok, err
+		if _, was := auth.TOTPVerify(a.Secret, code, s.now(), 0); was {
+			used = a
 		}
 	}
-	return nil, false, nil
+	return used, codeUsed, nil
 }
 
 // appLabel names an app in the audit log.
@@ -57,6 +139,7 @@ type pendingApps struct {
 
 type pendingApp struct {
 	secret  string
+	tries   int
 	expires time.Time
 }
 
@@ -86,6 +169,21 @@ func (p *pendingApps) get(session string, now time.Time) string {
 	return v.secret
 }
 
+// wrong counts a wrong code for the secret, which is given up after a few.
+// (Whoever has the session has the secret: nothing can be guessed here, and
+// a phone with a wrong clock must not block the address of the office.)
+func (p *pendingApps) wrong(session string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if v, ok := p.m[session]; ok {
+		if v.tries++; v.tries >= 10 {
+			delete(p.m, session)
+			return
+		}
+		p.m[session] = v
+	}
+}
+
 // drop forgets the secret; false when another request took it before.
 func (p *pendingApps) drop(session, secret string) bool {
 	p.mu.Lock()
@@ -106,19 +204,24 @@ type factorReq struct {
 
 // confirmFactor checks the master password and an existing second factor of
 // the signed-in user, with the limits of the sign-in. The password comes
-// first: a recovery code is used up only when it was right.
-func (s *Server) confirmFactor(w http.ResponseWriter, r *http.Request, q factorReq, what string) bool {
+// first: a recovery code is used up only when it was right. An account
+// without a second factor (single sign-on) confirms with the password alone
+// where bare allows it.
+func (s *Server) confirmFactor(w http.ResponseWriter, r *http.Request, q factorReq, what string, bare bool) bool {
 	u, x := userFrom(r), sessionFrom(r)
 	if x.Kind != store.KindWeb {
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Change the second factor in the web vault."))
 		return false
 	}
-	if !u.TOTPEnabled {
+	if !u.TOTPEnabled && !bare {
 		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return false
 	}
 	if !s.checkCurrent(w, r, q.CurrentAuth) {
 		return false
+	}
+	if !u.TOTPEnabled {
+		return true
 	}
 	if q.Key != nil {
 		ch := s.challenges.take(x.Hash, "confirm", s.now())
@@ -135,15 +238,14 @@ func (s *Server) confirmFactor(w http.ResponseWriter, r *http.Request, q factorR
 		}
 		return true
 	}
-	ok, _, err := s.checkSecondFactor(r.Context(), u, q.Code)
+	res, _, err := s.checkCode(r, u, q.Code, what)
 	if err != nil {
 		s.serverError(w, r, err)
 		return false
 	}
-	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Email, what)
+	if res != codeRight {
 		s.audit(r, "2fa.failed", "user:"+u.Email, "wrong second-factor code (%s)", what)
-		apiError(w, http.StatusForbidden, "wrong", s.msg(r, "The code is wrong or was already used."))
+		apiError(w, http.StatusForbidden, "wrong", s.msg(r, res.text()))
 		return false
 	}
 	return true
@@ -176,7 +278,7 @@ func (s *Server) apiAppStart(w http.ResponseWriter, r *http.Request) {
 		s.appError(w, r, store.ErrConflict)
 		return
 	}
-	if !s.confirmFactor(w, r, q, "adding an authenticator app") {
+	if !s.confirmFactor(w, r, q, "adding an authenticator app", false) {
 		return
 	}
 	secret := auth.NewTOTPSecret()
@@ -212,7 +314,7 @@ func (s *Server) apiAppFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	step, ok := auth.TOTPVerify(secret, q.Code, s.now(), 0)
 	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Email, "second factor setup")
+		s.pendingApps.wrong(x.Hash)
 		apiError(w, http.StatusBadRequest, "wrong", s.msg(r, "The code is wrong. Check that the time of your phone is correct and try again."))
 		return
 	}
@@ -220,11 +322,11 @@ func (s *Server) apiAppFinish(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "expired", s.msg(r, "This took too long. Start again."))
 		return
 	}
-	if err := s.store.AddAuthenticator(r.Context(), u.ID, q.Name, secret, step); err != nil {
+	if err := s.store.AddAuthenticator(r.Context(), u.ID, x.Hash, q.Name, secret, step); err != nil {
 		s.appError(w, r, err)
 		return
 	}
-	name := clip(strings.TrimSpace(q.Name), 60)
+	name := store.FactorName(q.Name)
 	s.audit(r, "2fa.app.add", "user:"+u.Email, "%s added", appLabel(name))
 	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "An authenticator app was added to your account",
 		Lines: [][]any{{"The authenticator app %q was added to your PassZit account as a second factor (from the address %s).", orDefault(name, translate(u.Lang, "Authenticator app")), clientIP(r)},
@@ -262,10 +364,10 @@ func (s *Server) apiAppRemove(w http.ResponseWriter, r *http.Request) {
 		s.appError(w, r, store.ErrLastAuthenticator)
 		return
 	}
-	if !s.confirmFactor(w, r, q, "removing an authenticator app") {
+	if !s.confirmFactor(w, r, q, "removing an authenticator app", false) {
 		return
 	}
-	name, err := s.store.RemoveAuthenticator(r.Context(), u.ID, id)
+	name, err := s.store.RemoveAuthenticator(r.Context(), u.ID, sessionFrom(r).Hash, id)
 	if err != nil {
 		s.appError(w, r, err)
 		return
@@ -294,7 +396,7 @@ func (s *Server) handleAppRename(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "2fa.app.rename", "user:"+u.Email, "authenticator app is now called %q", clip(strings.TrimSpace(r.FormValue("name")), 60))
+	s.audit(r, "2fa.app.rename", "user:"+u.Email, "authenticator app is now called %q", store.FactorName(r.FormValue("name")))
 	s.redirect(w, r, "/account#2fa", "Saved.")
 }
 

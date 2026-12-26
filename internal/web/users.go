@@ -231,6 +231,7 @@ func (s *Server) handleUserReset2FA(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	s.guard.forgetCodes(u.Email)
 	s.audit(r, "2fa.reset", "user:"+u.Email, "two-factor sign-in reset by an administrator (authenticator, recovery codes, security keys and unlock passkeys removed; admin API tokens revoked)")
 	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Two-factor sign-in reset. The user sets it up again at the next sign-in.")
 }
@@ -359,20 +360,17 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 // authenticator code, so a forgotten open browser is not enough.
 func (s *Server) handleAccountCodes(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	// the same limits as the sign-in: no guessing of codes from a session
-	// (a page form, so not guardOK, which answers JSON)
-	if until := s.guard.blocked(r.Context(), clientIP(r)); !until.IsZero() || s.guard.userThrottled(u.Email) {
-		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, "Too many failed attempts. Try again later.")
-		return
-	}
-	_, ok, err := s.useTOTP(r.Context(), u.ID, r.FormValue("code"))
+	res, _, err := s.checkApp(r, u, r.FormValue("code"), "recovery codes")
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Email, "recovery codes")
-		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, "The code is wrong or was already used.")
+	if res != codeRight {
+		status := http.StatusBadRequest
+		if res == codeBlocked {
+			status = http.StatusTooManyRequests
+		}
+		s.showAccount(w, r, status, &accountData{}, res.text())
 		return
 	}
 	plain, hashed := auth.NewRecoveryCodes()

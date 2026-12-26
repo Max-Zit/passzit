@@ -128,38 +128,6 @@ function leave() {
 // Two-factor sign-in: the apps and keys of the account
 import "./factors.js";
 
-// Security keys and passkeys
-import("./keys.js").then(({ keysSupported, registerKey }) => {
-  const f = document.getElementById("f-key");
-  if (!f) return;
-  if (!keysSupported()) {
-    document.getElementById("key-unsupported").hidden = false;
-    return;
-  }
-  const add = document.getElementById("key-add");
-  add.hidden = false;
-  add.addEventListener("click", () => {
-    f.hidden = !f.hidden;
-    add.setAttribute("aria-expanded", String(!f.hidden));
-    if (!f.hidden) f.name.focus();
-  });
-  wire("f-key", async () => {
-    // a new second factor needs the master password again
-    const acct = await myAccount();
-    const auth = await authFor(acct, f.password.value);
-    f.password.value = "";
-    try {
-      await registerKey(f.name.value.trim(), auth);
-    } catch (e) {
-      if (e.name === "NotAllowedError" || e.name === "AbortError") throw new Error(t("The security key did not answer, or the request was cancelled."));
-      if (e.name === "InvalidStateError") throw new Error(t("This security key is registered already."));
-      throw e;
-    }
-    location.href = "/account#keys";
-    location.reload();
-  });
-});
-
 // Quick unlock with Windows Hello (a passkey of this device)
 import("./hello.js").then(async ({ helloSupported, setupHello }) => {
   const f = document.getElementById("f-unlock");

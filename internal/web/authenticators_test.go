@@ -126,7 +126,7 @@ func TestSeveralAuthenticators(t *testing.T) {
 	}
 	// the store refuses it as well (two requests at once)
 	u, _ := e.st.UserByEmail(context.Background(), admin.email)
-	if _, err := e.st.RemoveAuthenticator(context.Background(), u.ID, apps[1].ID); err != store.ErrLastAuthenticator || len(admin.apps()) != 1 {
+	if _, err := e.st.RemoveAuthenticator(context.Background(), u.ID, "", apps[1].ID); err != store.ErrLastAuthenticator || len(admin.apps()) != 1 {
 		t.Fatalf("the last app in the store: %v", err)
 	}
 }
@@ -217,7 +217,7 @@ func TestAuthenticatorProofs(t *testing.T) {
 	cur, _ := admin.authKey(admin.email, admin.pw)
 	key := webauthntest.New(webauthn.AlgES256)
 	var o createOptions
-	admin.must("POST", "/api/account/keys/start", verifyReq{CurrentAuth: cur}, &o)
+	admin.must("POST", "/api/account/keys/start", admin.proof(admin.code()), &o)
 	admin.must("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, e.ts.URL, o.Challenge), CurrentAuth: cur}, nil)
 	var g getOptions
 	admin.must("POST", "/api/account/apps/key", nil, &g)
@@ -245,7 +245,7 @@ func TestAuthenticatorLimitAndReset(t *testing.T) {
 		t.Fatalf("one too many: %d", st)
 	}
 	u, _ := e.st.UserByEmail(ctx, bob.email)
-	if err := e.st.AddAuthenticator(ctx, u.ID, "x", "JBSWY3DPEHPK3PXP", 0); err != store.ErrConflict {
+	if err := e.st.AddAuthenticator(ctx, u.ID, "", "x", "JBSWY3DPEHPK3PXP", 0); err != store.ErrConflict {
 		t.Fatalf("one too many in the store: %v", err)
 	}
 	last := bob.apps()[4].Secret
@@ -255,7 +255,7 @@ func TestAuthenticatorLimitAndReset(t *testing.T) {
 	}
 	// nothing is added to an account without a second factor: it would go
 	// around the set-up at the sign-in
-	if err := e.st.AddAuthenticator(ctx, u.ID, "x", last, 0); err != store.ErrNotFound {
+	if err := e.st.AddAuthenticator(ctx, u.ID, "", "x", last, 0); err != store.ErrNotFound {
 		t.Fatalf("added after the reset: %v", err)
 	}
 	c := e.client()
@@ -301,7 +301,7 @@ func TestAuthenticatorRaces(t *testing.T) {
 		wg.Add(1)
 		go func(id int64) {
 			defer wg.Done()
-			_, _ = e.st.RemoveAuthenticator(context.Background(), u.ID, id)
+			_, _ = e.st.RemoveAuthenticator(context.Background(), u.ID, "", id)
 		}(a.ID)
 	}
 	wg.Wait()
@@ -333,5 +333,137 @@ func TestRecoveryStateSeesApps(t *testing.T) {
 	admin.must("POST", fmt.Sprintf("/api/account/apps/%d/remove", admin.apps()[1].ID), admin.proof(admin.code()), nil)
 	if a == b || state() != a {
 		t.Fatal("the state does not follow the apps")
+	}
+}
+
+// pending is a sign-in after the master password.
+func (c *client) pending() *client {
+	c.e.t.Helper()
+	x := c.e.client()
+	a, _ := x.authKey(c.email, c.pw)
+	x.must("POST", "/api/login", loginReq{Email: c.email, Auth: a}, nil)
+	return x
+}
+
+// Many guesses at once get no more tries than the limits allow.
+func TestCodeGuessesAtOnce(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	var waiting []*client
+	for i := 0; i < 8; i++ {
+		waiting = append(waiting, admin.pending())
+	}
+	e.ip = "10.9.9.9"
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	looked := 0
+	for _, c := range waiting {
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func(c *client) {
+				defer wg.Done()
+				if st, _ := c.do("POST", "/api/login/2fa", codeReq{Code: "000000"}, nil); st == http.StatusUnauthorized {
+					mu.Lock()
+					looked++
+					mu.Unlock()
+				}
+			}(c)
+		}
+	}
+	wg.Wait()
+	// (requests after the block meet a sign-in that has ended: 401 too, but
+	// without a look at the code; the log has the ones that were compared)
+	var n int
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action='login.failed' AND detail LIKE 'wrong second-factor%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n > DefaultSecurity.MaxAttempts {
+		t.Fatalf("%d codes were compared, %d allowed (%d answers)", n, DefaultSecurity.MaxAttempts, looked)
+	}
+}
+
+// A code used twice is a slip, not a guess; a phone with a wrong clock does
+// not block the address either.
+func TestCodeSlipsDoNotBlock(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	e.ip = "10.9.9.9"
+	code := admin.code()
+	if st := admin.signInCode(code); st != http.StatusOK {
+		t.Fatalf("sign-in: %d", st)
+	}
+	for i := 0; i < 2*DefaultSecurity.MaxAttempts; i++ {
+		if st := admin.signInCode(code); st != http.StatusUnauthorized {
+			t.Fatalf("the same code again: %d", st)
+		}
+	}
+	var en enrollResp
+	admin.must("POST", "/api/account/apps/start", admin.proof(admin.code()), &en)
+	for i := 0; i < 9; i++ {
+		if st, _ := admin.do("POST", "/api/account/apps", appFinishReq{Code: "000000"}, nil); st != http.StatusBadRequest {
+			t.Fatalf("wrong code of the new app %d: %d", i, st)
+		}
+	}
+	admin.must("POST", "/api/account/apps", appFinishReq{Code: admin.otherCode(en.Secret)}, nil)
+	admin.must("POST", "/api/account/apps/start", admin.proof(admin.code()), &en)
+	for i := 0; i < 10; i++ {
+		_, _ = admin.do("POST", "/api/account/apps", appFinishReq{Code: "000000"}, nil)
+	}
+	if st, _ := admin.do("POST", "/api/account/apps", appFinishReq{Code: admin.otherCode(en.Secret)}, nil); st != http.StatusConflict {
+		t.Fatalf("after ten wrong codes: %d", st)
+	}
+}
+
+// After many wrong codes in a day the apps are closed, whatever the address;
+// recovery codes work on, and a new master password opens the apps again.
+func TestWrongCodesInADay(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	_, page := admin.form("/account/codes", url.Values{"code": {admin.code()}})
+	rec := regexp.MustCompile(`\b[A-Z2-7]{4}-[A-Z2-7]{4}\b`).FindString(page)
+	for i := 0; i < maxWrongCodes; i++ {
+		e.clock = e.clock.Add(20 * time.Minute) // (under the limits of a quarter of an hour)
+		e.ip = fmt.Sprintf("10.9.%d.9", i)
+		if st := admin.signInCode("000000"); st != http.StatusUnauthorized {
+			t.Fatalf("wrong code %d: %d", i, st)
+		}
+	}
+	if st := admin.signInCode(admin.code()); st != http.StatusUnauthorized {
+		t.Fatalf("a right code after %d wrong ones: %d", maxWrongCodes, st)
+	}
+	if st := admin.signInCode(rec); st != http.StatusOK {
+		t.Fatalf("a recovery code: %d", st)
+	}
+	e.srv.guard.forgetCodes(admin.email)
+	if st := admin.signInCode(admin.code()); st != http.StatusOK {
+		t.Fatalf("after a new master password: %d", st)
+	}
+}
+
+// A request of a session that ended meanwhile adds and removes nothing.
+func TestFactorsNeedLiveSession(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin := e.setupAdmin()
+	admin.addApp("Second")
+	id, gone := admin.apps()[1].ID, strings.Repeat("ab", 32)
+	if err := e.st.AddAuthenticator(ctx, 1, gone, "x", "JBSWY3DPEHPK3PXP", 0); err != store.ErrNotFound {
+		t.Errorf("add an app: %v", err)
+	}
+	if _, err := e.st.RemoveAuthenticator(ctx, 1, gone, id); err != store.ErrNotFound {
+		t.Errorf("remove an app: %v", err)
+	}
+	if err := e.st.AddSecurityKey(ctx, 1, gone, store.SecurityKey{ID: "k", PublicKey: []byte{1}, Alg: -7}); err != store.ErrNotFound {
+		t.Errorf("add a key: %v", err)
+	}
+	keys, _ := e.st.SecurityKeys(ctx, 1)
+	if len(admin.apps()) != 2 || len(keys) != 0 {
+		t.Fatal("something changed")
+	}
+}
+
+func TestFactorName(t *testing.T) {
+	if n := store.FactorName("  " + strings.Repeat("Ш", 80) + " "); n != strings.Repeat("Ш", 60) {
+		t.Fatalf("%d characters", len([]rune(n)))
 	}
 }

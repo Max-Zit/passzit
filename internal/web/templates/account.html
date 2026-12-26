@@ -67,7 +67,7 @@
   <p class="muted">{{.T "When someone shares a vault with you, they see this fingerprint of your public key. Compare it with them (in person or by phone) the first time: then nobody could have put another key in between."}}</p>
   <p><code class="mono" id="pz-fingerprint">{{.T "Unlock the vault to see it."}}</code></p>
 </section>
-<section class="panel" id="2fa">
+<section class="panel" id="2fa" data-totp="{{if .User.TOTPEnabled}}1{{end}}" data-keys="{{len .Data.Keys}}">
   <h2>{{template "icon" "shield"}}{{.T "Two-factor sign-in"}}</h2>
   {{if .User.TOTPEnabled}}<p class="muted">{{.T "At sign-in, a code of any of these apps or one of these security keys is enough. Add your other phone or a tablet too: then a lost phone does not lock you out."}}</p>
   {{else if .User.SSOLinked}}<p class="muted">{{.T "You sign in through your company and have no authenticator app in PassZit. The command line and extensions that are not connected from the web vault need one. You sign in once more, then PassZit shows the code to scan."}}</p>
@@ -79,20 +79,14 @@
       <button type="button" class="iconbtn" data-app-remove="{{.ID}}" data-name="{{$name}}" title="{{$.T "Remove"}}" aria-label="{{$.T "Remove"}}: {{$name}}" hidden><i data-art="a-trash"></i></button></li>{{end}}
     {{range .Data.Keys}}<li><i data-art="a-usb"></i>
       <span class="who"><b>{{.Name}}</b><small class="muted">{{$.T "Security key or passkey"}} · {{$.T "added %s" ($.Time .CreatedAt)}} · {{with .LastUsedAt}}{{$.T "last used %s" ($.Time .)}}{{else}}{{$.T "not used yet"}}{{end}}</small></span>
-      <form method="post" action="/account/keys/delete" class="inline" data-confirm="{{$.T "Remove the security key %s?" .Name}}"><input type="hidden" name="id" value="{{.ID}}"><button class="iconbtn" title="{{$.T "Remove"}}" aria-label="{{$.T "Remove"}}: {{.Name}}"><i data-art="a-trash"></i></button></form></li>{{end}}
+      <button type="button" class="iconbtn" data-key-remove="{{.ID}}" data-name="{{.Name}}" title="{{$.T "Remove"}}" aria-label="{{$.T "Remove"}}: {{.Name}}" hidden><i data-art="a-trash"></i></button></li>{{end}}
   </ul>{{end}}
   <div class="row">
-    {{if .User.TOTPEnabled}}{{if lt (len .Data.Apps) .Data.MaxApps}}<button type="button" class="secondary" id="app-add" data-keys="{{len .Data.Keys}}" hidden><i data-art="a-phone"></i>{{.T "Add an authenticator app"}}</button>
+    {{if .User.TOTPEnabled}}{{if lt (len .Data.Apps) .Data.MaxApps}}<button type="button" class="secondary" id="app-add" hidden><i data-art="a-phone"></i>{{.T "Add an authenticator app"}}</button>
     {{else}}<span class="small muted">{{.T "You have %d authenticator apps, which is the most possible. Remove one first." .Data.MaxApps}}</span>{{end}}{{end}}
-    <button type="button" class="secondary" id="key-add" aria-expanded="false" aria-controls="f-key" hidden><i data-art="a-usb"></i>{{.T "Add a security key"}}</button>
+    <button type="button" class="secondary" id="key-add" hidden><i data-art="a-usb"></i>{{.T "Add a security key"}}</button>
   </div>
   <div id="keys">
-  <form class="row mt" id="f-key" hidden>
-    <input name="name" maxlength="60" placeholder="{{.T "Name, e.g. YubiKey"}}" aria-label="{{.T "Name"}}">
-    <input name="password" type="password" required autocomplete="current-password" placeholder="{{.T "Master password"}}" aria-label="{{.T "Master password"}}">
-    <button class="secondary">{{template "icon" "plus"}}{{.T "Add a security key"}}</button>
-    <p class="small muted">{{.T "A security key (YubiKey, Titan …) or a passkey of this device (Windows Hello, Touch ID, Android) can replace the code of the authenticator app at sign-in. The authenticator app stays as a fallback."}}</p>
-  </form>
   <p class="small muted" id="key-unsupported" hidden>{{.T "Security keys and passkeys do not work here: the browser needs an HTTPS address with a name, not an IP address, and a certificate it trusts."}}</p>
   </div>
   {{if .User.TOTPEnabled}}<h3>{{.T "Recovery codes"}}</h3>

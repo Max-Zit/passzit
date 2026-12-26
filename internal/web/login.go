@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -485,30 +486,26 @@ func (s *Server) apiLogin2FA(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return
 	}
-	ip := clientIP(r)
-	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() || s.guard.userThrottled(u.Email) {
-		_ = s.store.DeleteSession(r.Context(), x.Hash)
-		s.clearSessionCookie(w, r)
-		apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
-		return
-	}
 	last, ok := s.countMFA(w, r, x)
 	if !ok {
 		return
 	}
-	ok, how, err := s.checkSecondFactor(r.Context(), u, q.Code)
+	res, how, err := s.checkCode(r, u, q.Code, "second factor")
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	if !ok {
-		s.guard.fail(r.Context(), ip, u.Email, "second factor")
+	if res == codeBlocked {
+		s.mfaOver(w, r, x)
+		return
+	}
+	if res != codeRight {
 		s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "wrong second-factor code")
 		if last {
 			s.mfaOver(w, r, x)
 			return
 		}
-		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The code is wrong or was already used."))
+		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, res.text()))
 		return
 	}
 	if s.finishLogin(w, r, x, u, how) {
@@ -541,23 +538,6 @@ func (s *Server) mfaOver(w http.ResponseWriter, r *http.Request, x *store.Sessio
 		s.clearSessionCookie(w, r)
 	}
 	apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
-}
-
-// checkSecondFactor accepts an authenticator code or a recovery code.
-func (s *Server) checkSecondFactor(ctx context.Context, u *store.User, code string) (bool, string, error) {
-	code = strings.TrimSpace(code)
-	if len(strings.ReplaceAll(code, " ", "")) == 6 {
-		a, ok, err := s.useTOTP(ctx, u.ID, code)
-		if err != nil || !ok {
-			return false, "", err
-		}
-		return true, appLabel(a.Name) + " code", nil
-	}
-	if code == "" {
-		return false, "", nil
-	}
-	ok, err := s.store.UseRecoveryCode(ctx, u.ID, code)
-	return ok, "recovery code", err
 }
 
 type enrollResp struct {
@@ -643,7 +623,9 @@ func (s *Server) apiEnrollFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	step, ok := auth.TOTPVerify(secret, q.Code, s.now(), 0)
 	if secret == "" || !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Email, "second factor setup")
+		// (not counted for the address: whoever signs in here sees the secret, so
+		// there is nothing to guess, and a phone with a wrong clock must not block
+		// the office)
 		apiError(w, http.StatusBadRequest, "wrong", s.msg(r, "The code is wrong. Check that the time of your phone is correct and try again."))
 		return
 	}
@@ -808,10 +790,13 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 	if !s.guardOK(w, r, q.Email) {
 		return
 	}
-	fail := func() {
-		s.guard.fail(r.Context(), clientIP(r), countedName(q.Email), "recovery key")
+	failed := func() {
 		s.auditAs(r, q.Email, "recover.failed", "user:"+q.Email, "wrong recovery key or code")
 		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The e-mail address, the recovery key or the code is wrong."))
+	}
+	fail := func() {
+		s.guard.fail(r.Context(), clientIP(r), countedName(q.Email), "recovery key")
+		failed()
 	}
 	if store.B64Len(q.RecoveryAuth) != 32 {
 		fail()
@@ -832,13 +817,17 @@ func (s *Server) apiRecoverStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.DevNo2FA && u.TOTPEnabled {
-		ok, _, err := s.checkSecondFactor(r.Context(), u, q.Code)
+		res, _, err := s.checkCode(r, u, q.Code, "recovery key")
 		if err != nil {
 			s.serverError(w, r, err)
 			return
 		}
-		if !ok {
-			fail()
+		if res != codeRight {
+			if res != codeWrong { // (a wrong one is counted already)
+				apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, res.text()))
+				return
+			}
+			failed()
 			return
 		}
 	}
@@ -952,6 +941,7 @@ type loginGuard struct {
 	mu    sync.Mutex
 	ips   map[string][]time.Time
 	users map[string][]time.Time
+	codes map[string][]time.Time // wrong second factors, see wrongCode
 }
 
 const maxBlock = 7 * 24 * time.Hour
@@ -960,7 +950,7 @@ const maxBlock = 7 * 24 * time.Hour
 const maxTracked = 20000
 
 func newLoginGuard(st *store.Store, now func() time.Time) *loginGuard {
-	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{}}
+	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{}, codes: map[string][]time.Time{}}
 }
 
 func (g *loginGuard) settings(ctx context.Context) SecuritySettings {
@@ -1095,6 +1085,39 @@ func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 		_, _ = g.store.BlockIP(ctx, key, d, reason)
 		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+key, "address blocked after failed sign-ins ("+reason+")")
 	}
+}
+
+// maxWrongCodes is how many wrong authenticator codes an account takes in 24
+// hours. Every guess has a chance with each of its apps, and whoever guesses
+// has the password already; recovery codes and security keys work on.
+const (
+	maxWrongCodes  = 50
+	warnWrongCodes = 5 // the user hears of it
+)
+
+// wrongCode counts a wrong second factor and returns how many there were in
+// the last 24 hours. A sign-in that works does not clear them.
+func (g *loginGuard) wrongCode(username string) int {
+	k, since := strings.ToLower(username), g.now().Add(-24*time.Hour)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	trim(g.codes, since)
+	g.codes[k] = append(prune(g.codes[k], since), g.now())
+	return len(g.codes[k])
+}
+
+func (g *loginGuard) codesOver(username string) bool {
+	k := strings.ToLower(username)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(prune(slices.Clone(g.codes[k]), g.now().Add(-24*time.Hour))) >= maxWrongCodes
+}
+
+// forgetCodes: after a new master password or a reset, who guessed is out.
+func (g *loginGuard) forgetCodes(username string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.codes, strings.ToLower(username))
 }
 
 // success clears the failures of the account that signed in. The count of

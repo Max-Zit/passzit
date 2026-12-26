@@ -34,6 +34,7 @@ const PATHS = {
   refresh: ["M21 12a9 9 0 1 1-3-6.7L21 8", "M21 3v5h-5"],
   qr: ["M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z", "M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2h-2"],
   clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 7v5l3 2"],
+  external: ["M14 3h7v7M21 3l-9 9", "M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"],
   alert: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 8v5M12 16.5v.01"],
 };
 
@@ -459,7 +460,7 @@ function itemList(items, canFill, emptyText, helper) {
   if (!items.length) return el("p", { class: "empty", text: emptyText });
   return el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
     el("span", { class: "tile" }, icon(kindIcon(m.kind))),
-    el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: rowText(m) + (same.has(m) && m.address ? " · " + m.address : "") })),
+    el("span", { class: "who" }, el("b", { text: m.name || m.site, title: m.name || m.site }), el("small", { text: rowText(m) + (same.has(m) && m.address ? " · " + m.address : "") })),
     el("span", { class: "acts" },
       m.connect && helper ? el("button", { type: "button", class: "iconbtn", title: t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool),
         "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => withCreds(m, (pick) => doConnect(m, pick)) }, icon(kindIcon(m.connect.tool))) : null,
@@ -618,12 +619,17 @@ function searchPane() {
   const q = el("input", { type: "search", placeholder: t("Search the vault"), "aria-label": t("Search the vault") });
   const list = el("div");
   let asked = 0, shown = 0;
+  let last = "";
   const run = async () => {
     const my = ++asked;
     const r = await bg("search", { q: q.value });
     if (r.locked) return start();
     if (my < shown) return; // (the answer to an earlier text)
     shown = my;
+    // the same again: the list stays, with the button somebody is on
+    const now = JSON.stringify(r.items);
+    if (now === last) return;
+    last = now;
     list.replaceChildren(itemList(r.items, false, t("Nothing found.")));
   };
   q.addEventListener("input", run);

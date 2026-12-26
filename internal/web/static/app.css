@@ -689,14 +689,14 @@ code.fp { overflow-wrap: normal; word-break: normal; }
 .factors li > .ic { width: 28px; height: 28px; flex: none; }
 .factors .who { flex: 1; min-width: 0; display: grid; }
 .factors .who b, .factors .who small { overflow-wrap: anywhere; }
-.factors form { margin: 0; }
-button > .ic.art { width: 19px; height: 19px; }
+#keys:not(:empty) { margin-top: 10px; }
+#keys > p { margin: 0; }
+#app-add > .ic.art, #key-add > .ic.art, .dlg .row.end > button > .ic.art { width: 19px; height: 19px; }
 .factors .iconbtn .ic.art { width: 21px; height: 21px; }
-#f-key > p { flex: 1 1 100%; margin: 0; }
 /* the authenticator key in the editor of an item */
 .vkey { display: grid; gap: 7px; font-size: 13px; }
 .vkey > .lbl { font-weight: 600; }
-.vkey > small { color: var(--muted); }
+.vkey > small, .vkeymore > small { color: var(--muted); font-weight: 400; }
 .vkey small.vkeynote { color: var(--bad); }
 .vkey small.vkeynote:empty { display: none; }
 .vkeyways { gap: 6px; }
@@ -706,3 +706,4 @@ button > .ic.art { width: 19px; height: 19px; }
 .vkeymore .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 0 4px; }
 .vkeymore .grid3 input, .vkeymore .grid3 select { width: 100%; }
 @media (max-width: 480px) { .vkeymore .grid3 { grid-template-columns: 1fr; } }
+.enroll-qr .qr { width: 260px; height: 260px; max-width: 100%; }

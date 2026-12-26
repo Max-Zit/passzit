@@ -104,8 +104,9 @@ item         = JSON (name, URLs, user, password, notes, TOTP secret, custom fiel
 
 HTTPS only; argon2id; mandatory two-factor sign-in (up to five
 authenticator apps with a secret and replay guard each, WebAuthn security keys
-and passkeys, recovery codes; adding or removing an app needs the master
-password and an existing factor); login rate limits and lockouts,
+and passkeys, recovery codes; adding or removing an app or a key needs the
+master password and an existing factor; codes of an account are checked one
+after the other, 50 wrong ones in 24 hours close its apps for the day); login rate limits and lockouts,
 `--unblock-ip`; IP allow-list; roles; hash-chained audit log; sessions with
 lifetime, idle timeout and a device list (sign out a device); CSRF via
 Origin/Sec-Fetch-Site; strict CSP without inline scripts/styles;

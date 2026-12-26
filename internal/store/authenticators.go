@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -14,7 +14,7 @@ import (
 const MaxAuthenticators = 5
 
 // ErrLastAuthenticator: the only app of an account cannot be removed.
-var ErrLastAuthenticator = errors.New("This is your only authenticator app. Add another one first.")
+var ErrLastAuthenticator = fmt.Errorf("the last authenticator app stays") // (the console says it in its own words)
 
 // Authenticator is an authenticator app of an account: a TOTP secret with a
 // replay guard of its own.
@@ -44,33 +44,56 @@ func (s *Store) authenticators(ctx context.Context, userID int64) ([]Authenticat
 	})
 }
 
-func appName(name string) string { return cut(strings.TrimSpace(name), 60) }
+// FactorName is the name of an app or key as it is kept: 60 characters.
+func FactorName(name string) string {
+	r := []rune(strings.TrimSpace(name))
+	return strings.TrimSpace(string(r[:min(len(r), 60)]))
+}
 
-// lockApps locks the account against another change of its second factor and
-// counts its apps. An account without a second factor (reset by an
-// administrator meanwhile) is ErrNotFound: it sets one up at the sign-in.
-func lockApps(ctx context.Context, tx pgx.Tx, userID int64) (int, error) {
-	var on bool
-	if err := tx.QueryRow(ctx, `SELECT totp_enabled AND NOT disabled FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&on); err != nil {
-		return 0, notFound(err)
+// lockFactors locks the account against another change of its second factor.
+// session is the sign-in that asks: one that ended meanwhile (a password
+// change, a sign-out, a reset) changes nothing any more (ErrNotFound; "" =
+// not checked).
+func lockFactors(ctx context.Context, tx pgx.Tx, userID int64, session string) (totp bool, err error) {
+	var live bool
+	if err := tx.QueryRow(ctx, `SELECT totp_enabled FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&totp); err != nil {
+		return false, notFound(err)
+	}
+	// (a statement of its own: it sees what ended while this one waited)
+	if err := tx.QueryRow(ctx, `SELECT $2='' OR EXISTS (SELECT 1 FROM sessions WHERE token_hash=$2 AND user_id=$1 AND stage='full')`, userID, session).Scan(&live); err != nil {
+		return false, err
+	}
+	if !live {
+		return false, ErrNotFound
+	}
+	return totp, nil
+}
+
+// lockApps is lockFactors and counts the apps. An account without a second
+// factor (reset by an administrator meanwhile) is ErrNotFound: it sets one up
+// at the sign-in.
+func lockApps(ctx context.Context, tx pgx.Tx, userID int64, session string) (int, error) {
+	on, err := lockFactors(ctx, tx, userID, session)
+	if err != nil {
+		return 0, err
 	}
 	if !on {
 		return 0, ErrNotFound
 	}
 	var n int
-	err := tx.QueryRow(ctx, `SELECT count(*) FROM authenticators WHERE user_id=$1`, userID).Scan(&n)
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM authenticators WHERE user_id=$1`, userID).Scan(&n)
 	return n, err
 }
 
 // AddAuthenticator (ErrConflict: as many as possible already) adds a further app whose secret was confirmed by a code
 // (step). The first one comes with EnableTOTP.
-func (s *Store) AddAuthenticator(ctx context.Context, userID int64, name, secret string, step int64) error {
+func (s *Store) AddAuthenticator(ctx context.Context, userID int64, session, name, secret string, step int64) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	n, err := lockApps(ctx, tx, userID)
+	n, err := lockApps(ctx, tx, userID, session)
 	if err != nil {
 		return err
 	}
@@ -85,18 +108,18 @@ func (s *Store) AddAuthenticator(ctx context.Context, userID int64, name, secret
 
 func (s *Store) insertApp(ctx context.Context, tx pgx.Tx, userID int64, name, secret string, step int64) error {
 	_, err := tx.Exec(ctx, `INSERT INTO authenticators(user_id, name, secret, last_step, created_at) VALUES($1,$2,$3,$4,$5)`,
-		userID, appName(name), s.box.seal("users.totp_secret", secret), step, s.now())
+		userID, FactorName(name), s.box.seal("users.totp_secret", secret), step, s.now())
 	return err
 }
 
 // RemoveAuthenticator removes an app, never the last one.
-func (s *Store) RemoveAuthenticator(ctx context.Context, userID, id int64) (name string, err error) {
+func (s *Store) RemoveAuthenticator(ctx context.Context, userID int64, session string, id int64) (name string, err error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	n, err := lockApps(ctx, tx, userID)
+	n, err := lockApps(ctx, tx, userID, session)
 	if err != nil {
 		return "", err
 	}
@@ -111,7 +134,7 @@ func (s *Store) RemoveAuthenticator(ctx context.Context, userID, id int64) (name
 
 // RenameAuthenticator names an app.
 func (s *Store) RenameAuthenticator(ctx context.Context, userID, id int64, name string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE authenticators SET name=$3 WHERE id=$1 AND user_id=$2`, id, userID, appName(name))
+	tag, err := s.db.Exec(ctx, `UPDATE authenticators SET name=$3 WHERE id=$1 AND user_id=$2`, id, userID, FactorName(name))
 	if err == nil && tag.RowsAffected() == 0 {
 		err = ErrNotFound
 	}

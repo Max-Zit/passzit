@@ -124,29 +124,26 @@ func (s *Server) apiExtLogin2FA(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1<<10, &q) {
 		return
 	}
-	ip := clientIP(r)
-	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() || s.guard.userThrottled(u.Email) {
-		_ = s.store.DeleteSession(r.Context(), x.Hash)
-		apiError(w, http.StatusTooManyRequests, "blocked", s.msg(r, "Too many failed attempts. Try again later."))
-		return
-	}
 	last, ok := s.countMFA(w, r, x)
 	if !ok {
 		return
 	}
-	ok, how, err := s.checkSecondFactor(r.Context(), u, q.Code)
+	res, how, err := s.checkCode(r, u, q.Code, "second factor (extension)")
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	if !ok {
-		s.guard.fail(r.Context(), ip, u.Email, "second factor (extension)")
+	if res == codeBlocked {
+		s.mfaOver(w, r, x)
+		return
+	}
+	if res != codeRight {
 		s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "wrong second-factor code (extension)")
 		if last {
 			s.mfaOver(w, r, x)
 			return
 		}
-		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The code is wrong or was already used."))
+		apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, res.text()))
 		return
 	}
 	tok, err := s.store.PromoteSession(r.Context(), x, s.extLife(r))

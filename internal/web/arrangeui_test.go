@@ -42,10 +42,14 @@ func driveBrowser(t *testing.T, br string, h http.Handler, script string, cfg ma
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
+	drive := ts.URL + "/drive"
+	if cfg["host"] != "" { // security keys need a name
+		drive = strings.Replace(drive, "127.0.0.1", cfg["host"], 1)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, br, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-popup-blocking",
-		"--window-size=1500,950", "--screen-info={1600x1000}", "--lang=en", "--user-data-dir="+browserProfile(t), ts.URL+"/drive") // #nosec G204 -- the test's own browser and server
+		"--window-size=1500,950", "--screen-info={1600x1000}", "--lang=en", "--user-data-dir="+browserProfile(t), drive) // #nosec G204 -- the test's own browser and server
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("browser: %v", err)
 	}

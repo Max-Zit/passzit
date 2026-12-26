@@ -39,6 +39,7 @@ type Server struct {
 	guard       *loginGuard
 	challenges  challengeStore
 	pendingApps pendingApps
+	codeLocks   [64]sync.Mutex // see tryCode
 	sso         ssoCache
 	mux         *http.ServeMux
 
@@ -488,7 +489,6 @@ func (s *Server) Handler() http.Handler {
 	app("POST /account/profile", s.handleAccountProfile)
 	app("POST /account/codes", s.handleAccountCodes)
 	app("POST /account/sessions/signout", s.handleAccountSignout)
-	app("POST /account/keys/delete", s.handleKeyDelete)
 	app("POST /account/apps/{id}/rename", s.handleAppRename)
 	app("POST /account/unlock/delete", s.handleUnlockKeyDelete)
 	app("POST /account/sessions/{id}/signout", s.handleSessionSignout)
@@ -519,6 +519,7 @@ func (s *Server) Handler() http.Handler {
 	api("DELETE /api/items/{id}", s.apiPurgeItem)
 	api("POST /api/account/keys/start", s.apiKeyRegisterStart)
 	api("POST /api/account/keys", s.apiKeyRegister)
+	api("POST /api/account/keys/remove", s.apiKeyRemove)
 	api("POST /api/account/apps/key", s.apiFactorKeyStart)
 	api("POST /api/account/apps/start", s.apiAppStart)
 	api("POST /api/account/apps", s.apiAppFinish)

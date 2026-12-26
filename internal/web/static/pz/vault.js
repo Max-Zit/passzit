@@ -66,7 +66,7 @@ async function start() {
   initRequests({ S, render, sync, dialog, fmtDate });
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
   initArrange({ S, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
-  initCreds({ S, itemName, hostOf });
+  initCreds({ S, itemName, hostOf, chosen: () => render() });
   initBulk({ S, sync, render, saveItem, tieSources, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
     exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
   initSignIns({ S, sync, render, saveItem, canEditItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
@@ -1312,13 +1312,22 @@ async function copyOf(it, sign, what) {
   copy(v[what], what === "password");
 }
 
+let anyCode = null;
 // codeFrom tells whether the credentials a sign-in takes from elsewhere come
 // with an authenticator key, as far as that is known before a question.
 function codeFrom(it, s) {
   const src = sourceOf(s.data);
   if (!src) return false;
+  const has = (d) => !!(d.login && d.login.totp) && !(d.ssh && d.ssh.privateKey);
   const f = usedBy(it, s.id, s.data);
-  return !!(f && f.data.login && f.data.login.totp);
+  if (f) return has(f.data);
+  // not chosen yet: any of the own entries may be the one
+  if (src.kind !== "personal") return false;
+  if (anyCode === null) {
+    anyCode = [...S.items.values()].some((x) => x.data && !x.deleted_at && x.data.type === "login" && signIns(x.data).some((y) => has(y.data)));
+    setTimeout(() => { anyCode = null; }, 0); // (once for all rows drawn together)
+  }
+  return anyCode;
 }
 
 // copyCode copies the current one-time code of a sign-in.

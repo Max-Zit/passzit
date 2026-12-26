@@ -66,15 +66,19 @@ func TestKeyRegistrationNeedsPassword(t *testing.T) {
 	}
 	admin := e.setupAdmin()
 	// a session alone (a browser left open) gets no challenge
-	if code, _ := admin.do("POST", "/api/account/keys/start", verifyReq{}, nil); code != http.StatusForbidden {
+	if code, _ := admin.do("POST", "/api/account/keys/start", factorReq{}, nil); code != http.StatusForbidden {
 		t.Fatalf("start without the master password: %d", code)
 	}
-	if code, _ := admin.do("POST", "/api/account/keys/start", verifyReq{CurrentAuth: b64(vaultcrypto.Random(32))}, nil); code != http.StatusForbidden {
+	if code, _ := admin.do("POST", "/api/account/keys/start", factorReq{CurrentAuth: b64(vaultcrypto.Random(32)), Code: admin.code()}, nil); code != http.StatusForbidden {
 		t.Fatalf("start with a wrong master password: %d", code)
 	}
 	cur, _ := admin.authKey(admin.email, admin.pw)
+	// the password alone neither: the new key would then prove the next change
+	if code, _ := admin.do("POST", "/api/account/keys/start", factorReq{CurrentAuth: cur}, nil); code != http.StatusForbidden {
+		t.Fatalf("start with the master password alone: %d", code)
+	}
 	var o createOptions
-	admin.must("POST", "/api/account/keys/start", verifyReq{CurrentAuth: cur}, &o)
+	admin.must("POST", "/api/account/keys/start", admin.proof(admin.code()), &o)
 	key := webauthntest.New(webauthn.AlgES256)
 	// the registration itself needs it too
 	if code, _ := admin.do("POST", "/api/account/keys", keyRegisterReq{Name: "Planted", Reg: key.Register(o.RPID, e.ts.URL, o.Challenge)}, nil); code != http.StatusForbidden {
@@ -83,7 +87,7 @@ func TestKeyRegistrationNeedsPassword(t *testing.T) {
 	if keys, _ := e.st.SecurityKeys(ctx, 1); len(keys) != 0 {
 		t.Fatal("key added without the master password")
 	}
-	admin.must("POST", "/api/account/keys/start", verifyReq{CurrentAuth: cur}, &o)
+	admin.must("POST", "/api/account/keys/start", admin.proof(admin.code()), &o)
 	admin.must("POST", "/api/account/keys", keyRegisterReq{Name: "YubiKey", Reg: key.Register(o.RPID, e.ts.URL, o.Challenge), CurrentAuth: cur}, nil)
 	for i := 0; ; i++ {
 		mu.Lock()
@@ -107,7 +111,7 @@ func TestResetTwoFactorRemovesKeys(t *testing.T) {
 	admin := e.setupAdmin()
 	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
 	u, _ := e.st.UserByEmail(ctx, bob.email)
-	if err := e.st.AddSecurityKey(ctx, u.ID, store.SecurityKey{ID: "lost-key", Name: "Lost", PublicKey: []byte{1}, Alg: -7}); err != nil {
+	if err := e.st.AddSecurityKey(ctx, u.ID, "", store.SecurityKey{ID: "lost-key", Name: "Lost", PublicKey: []byte{1}, Alg: -7}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.AddUnlockKey(ctx, u.ID, store.UnlockKey{ID: "lost-unlock", Salt: "c2FsdA", Wrapped: "d3JhcA"}); err != nil {
@@ -125,7 +129,7 @@ func TestResetTwoFactorRemovesKeys(t *testing.T) {
 		t.Fatalf("after the reset: %d security keys, %d unlock keys", len(keys), len(unlock))
 	}
 	// a key that is there anyway (planted before) does not replace the setup
-	_ = e.st.AddSecurityKey(ctx, u.ID, store.SecurityKey{ID: "planted", Name: "Planted", PublicKey: []byte{1}, Alg: -7})
+	_ = e.st.AddSecurityKey(ctx, u.ID, "", store.SecurityKey{ID: "planted", Name: "Planted", PublicKey: []byte{1}, Alg: -7})
 	c := e.client()
 	a, _ := c.authKey(bob.email, bob.pw)
 	var lr loginResp

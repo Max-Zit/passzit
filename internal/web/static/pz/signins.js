@@ -152,12 +152,20 @@ function totpControls(value, p) {
   const sel = (label, list) => el("select", { "aria-label": label }, ...list.map(([v, text]) => el("option", { value: v, text })));
   const digits = sel(t("Digits"), [[6, "6"], [7, "7"], [8, "8"]]);
   const algorithm = sel(t("Algorithm"), [["SHA-1", "SHA-1"], ["SHA-256", "SHA-256"], ["SHA-512", "SHA-512"]]);
-  const period = el("input", { type: "number", min: 10, max: 300, value: 30, class: "narrow", "aria-label": t("Seconds per code") });
+  const period = el("input", { type: "number", step: "any", value: 30, class: "narrow", "aria-label": t("Seconds per code") });
   const more = el("details", { class: "vkeymore" }, el("summary", { text: t("More: digits, seconds, algorithm") }),
     el("div", { class: "grid3" }, el("label", null, t("Digits"), digits), el("label", null, t("Seconds per code"), period), el("label", null, t("Algorithm"), algorithm)),
     el("small", { text: t("Only when the website names other values than 6 digits and 30 seconds.") }));
-  // the key as it stands in the field, or null
-  const read = () => { try { return totpParse(input.value); } catch (e) { return null; } };
+  const isAddress = () => /^otpauth:/i.test(input.value.trim());
+  const usual = { digits: 6, period: 30, algorithm: "SHA-1" };
+  let opts = Object.assign({}, usual), mine = false; // mine: chosen by hand, for a key without an address
+  // the key as it stands in the fields, or null
+  const read = () => {
+    let c = null;
+    try { c = totpParse(input.value); } catch (e) { return null; }
+    return c && !isAddress() ? Object.assign(c, opts) : c;
+  };
+  const showOpts = () => { digits.value = String(opts.digits); period.value = String(opts.period); algorithm.value = opts.algorithm; };
   const show = async () => {
     const c = read();
     live.hidden = !c;
@@ -174,16 +182,19 @@ function totpControls(value, p) {
   const changed = () => {
     const c = read(), text = input.value.trim();
     note.textContent = !text || c ? "" : isCode(text) ? t("This looks like a code. Enter the key the website shows, usually under the QR code.") : t("The authenticator key is not valid.");
-    if (c) { digits.value = String(c.digits); period.value = String(c.period); algorithm.value = c.algorithm; tick(); } else live.hidden = true;
-  };
-  // other values are kept in the address form of the key
-  const set = () => {
-    const c = read(), n = Number(period.value);
-    if (!c || !Number.isInteger(n) || n < 10 || n > 300) return;
-    Object.assign(c, { digits: Number(digits.value), period: n, algorithm: algorithm.value });
-    const plain = !/^otpauth:/i.test(input.value.trim());
-    if (!(plain && c.digits === 6 && c.period === 30 && c.algorithm === "SHA-1")) input.value = totpAddress(c, "", "");
+    if (!c) { live.hidden = true; return; }
+    // an address brings its own values; a plain key has the usual ones unless
+    // others were chosen for it
+    if (isAddress()) { opts = { digits: c.digits, period: c.period, algorithm: c.algorithm }; mine = false; } else if (!mine) opts = Object.assign({}, usual);
+    showOpts();
     tick();
+  };
+  const set = () => {
+    const n = Number(period.value);
+    opts = { digits: Number(digits.value), period: Number.isInteger(n) && n >= 10 && n <= 300 ? n : opts.period, algorithm: algorithm.value };
+    showOpts();
+    if (isAddress()) { const c = read(); if (c) input.value = totpAddress(Object.assign(c, opts), "", ""); } else mine = true;
+    if (read()) tick();
   };
   for (const x of [digits, period, algorithm]) x.addEventListener("change", set);
   input.addEventListener("input", changed);
@@ -227,8 +238,12 @@ function totpControls(value, p) {
       p ? null : el("small", { text: t("The key a website shows when you set up two-factor sign-in, as text or as a QR code. PassZit then makes the codes.") })),
     value() {
       const v = input.value.trim();
-      if (v && !read()) throw new Error(isCode(v) ? t("This looks like a code. Enter the key the website shows, usually under the QR code.") : t("The authenticator key is not valid."));
-      return v;
+      const c = read();
+      // (a key PassZit cannot use, from an import, stays as it was)
+      if (v && !c && v !== String(value).trim()) throw new Error(isCode(v) ? t("This looks like a code. Enter the key the website shows, usually under the QR code.") : t("The authenticator key is not valid."));
+      // other values than the usual ones are kept in the address form
+      const other = c && (c.digits !== 6 || c.period !== 30 || c.algorithm !== "SHA-1");
+      return other && !isAddress() ? totpAddress(c, "", "") : v;
     },
   };
 }

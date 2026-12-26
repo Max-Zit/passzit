@@ -163,7 +163,7 @@ export async function credentialsFor(it, sign, again) {
   const now = S.items.get(it.id), nv = now && !now.deleted_at ? signInData(now.data, sign) : null;
   const from = find(S.items, ref);
   if (!nv || !sourceOf(nv) || targetOf(nv) !== targetOf(v) || !from || !fits(nv, from.data)) { toast(t("This item was changed in the meantime. Open it again and repeat the change."), true); return null; }
-  if (keep.checked) { try { await remember(now, sign, nv, ref); } catch (e) { toast(e.message, true); } }
+  if (keep.checked) { try { await remember(now, sign, nv, ref); if (C.chosen) C.chosen(); } catch (e) { toast(e.message, true); } }
   return { view: borrow(nv, from), from };
 }
 

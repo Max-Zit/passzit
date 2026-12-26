@@ -6,7 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -96,16 +96,14 @@ type createOptions struct {
 	Exclude   []credDesc `json:"exclude"`
 }
 
-// A new key is a second factor: adding one needs the master password
-// again, so a browser left open is not enough to plant one.
+// A new key is a second factor: adding one needs the master password and a
+// factor the account has already (confirmFactor), so neither a browser left
+// open nor the password alone can plant one. The challenge is the proof for
+// the second request.
 func (s *Server) apiKeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 	u, x := userFrom(r), sessionFrom(r)
-	if x.Kind != store.KindWeb {
-		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Add security keys in the web vault."))
-		return
-	}
-	var q verifyReq
-	if !readJSON(w, r, 1<<10, &q) || !s.checkCurrent(w, r, q.CurrentAuth) {
+	var q factorReq
+	if !readJSON(w, r, 64<<10, &q) || !s.confirmFactor(w, r, q, "adding a security key", true) {
 		return
 	}
 	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
@@ -153,7 +151,11 @@ func (s *Server) apiKeyRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k := store.SecurityKey{ID: webauthn.B64.EncodeToString(cred.ID), Name: q.Name, PublicKey: cred.PublicKey, Alg: cred.Alg, SignCount: cred.SignCount}
-	if err := s.store.AddSecurityKey(r.Context(), u.ID, k); err != nil {
+	if err := s.store.AddSecurityKey(r.Context(), u.ID, x.Hash, k); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "This took too long. Start again."))
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			apiError(w, http.StatusConflict, "exists", s.msg(r, "This security key is registered already."))
 			return
@@ -164,7 +166,7 @@ func (s *Server) apiKeyRegister(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "2fa.key.add", "user:"+u.Email, "security key %q registered", q.Name)
 	// the owner hears of it, in case it was not them
 	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "A security key was added to your account",
-		Lines: [][]any{{"The security key %q was added to your PassZit account as a second factor (from the address %s).", clip(orDefault(strings.TrimSpace(q.Name), "Security key"), 60), clientIP(r)},
+		Lines: [][]any{{"The security key %q was added to your PassZit account as a second factor (from the address %s).", orDefault(store.FactorName(q.Name), "Security key"), clientIP(r)},
 			{"If this was not you, remove it under My account → Two-factor sign-in, change your master password and tell your administrator."}}}, "/account#2fa")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -270,12 +272,38 @@ func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
 	apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The security key was not accepted."))
 }
 
-func (s *Server) handleKeyDelete(w http.ResponseWriter, r *http.Request) {
+type keyRemoveReq struct {
+	ID string `json:"id"`
+	factorReq
+}
+
+// apiKeyRemove removes a security key, with the same proof as adding one.
+func (s *Server) apiKeyRemove(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if err := s.store.DeleteSecurityKey(r.Context(), u.ID, r.FormValue("id")); err != nil {
-		s.redirectErr(w, r, "/account", "Not found.")
+	var q keyRemoveReq
+	if !readJSON(w, r, 64<<10, &q) {
 		return
 	}
-	s.audit(r, "2fa.key.remove", "user:"+u.Email, "security key removed")
-	s.redirect(w, r, "/account", "The security key is removed.")
+	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !slices.ContainsFunc(keys, func(k store.SecurityKey) bool { return k.ID == q.ID }) {
+		s.appError(w, r, store.ErrNotFound)
+		return
+	}
+	if !s.confirmFactor(w, r, q.factorReq, "removing a security key", true) {
+		return
+	}
+	name, err := s.store.DeleteSecurityKey(r.Context(), u.ID, q.ID)
+	if err != nil {
+		s.appError(w, r, err)
+		return
+	}
+	s.audit(r, "2fa.key.remove", "user:"+u.Email, "security key %q removed", name)
+	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "A security key was removed from your account",
+		Lines: [][]any{{"The security key %q no longer works for your PassZit account (removed from the address %s).", name, clientIP(r)},
+			{"If this was not you, change your master password and tell your administrator."}}}, "/account#2fa")
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

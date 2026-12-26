@@ -158,7 +158,10 @@ func TestOwnership(t *testing.T) {
 		{route: "DELETE /api/sends/{id}", run: call("DELETE", "/api/sends/"+send, nil)},
 		{route: "POST /api/unlock-keys/{id}/used", run: call("POST", "/api/unlock-keys/unlock-key-of-owner/used", nil)},
 		{route: "POST /account/unlock/delete", run: form("/account/unlock/delete", url.Values{"id": {"unlock-key-of-owner"}})},
-		{route: "POST /account/keys/delete", run: form("/account/keys/delete", url.Values{"id": {"key-of-owner"}})},
+		{route: "POST /api/account/keys/remove", run: func(c *client) int {
+			code, _ := c.do("POST", "/api/account/keys/remove", keyRemoveReq{ID: "key-of-owner", factorReq: c.proof(c.code())}, nil)
+			return code
+		}},
 		{route: "POST /account/apps/{id}/rename", run: form(fmt.Sprintf("/account/apps/%d/rename", app), url.Values{"name": {"Renamed"}})},
 		{route: "POST /api/account/apps/{id}/remove", run: func(c *client) int {
 			code, _ := c.do("POST", fmt.Sprintf("/api/account/apps/%d/remove", app), c.proof(c.code()), nil)

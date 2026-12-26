@@ -148,6 +148,7 @@ func (s *Server) handleAPITokenDelete(w http.ResponseWriter, r *http.Request) {
 // password just changed (also by recovery): whoever had the account before
 // must not keep a token made with it.
 func (s *Server) revokeTokensAfter(r *http.Request, userID int64, email string) {
+	s.guard.forgetCodes(email)
 	n, err := s.store.RevokeAdminTokensOf(r.Context(), userID)
 	if err != nil {
 		s.log.Error("revoking admin API tokens", "err", err)

@@ -157,8 +157,45 @@ try {
   type(digits, "8"); type(period, "60"); type(algorithm, "SHA-256");
   await sleep(200);
   step("other settings give another code", live.querySelector("code").textContent.length === 8, key.value);
+  // chosen before the key, and an address that brings its own
+  type(key, "otpauth://totp/A:b?secret=GEZDGNBVGY3TQOJQ&digits=7&period=45");
+  step("an address brings its values", digits.value === "7" && period.value === "45" && algorithm.value === "SHA-1");
+  type(key, "JBSWY3DPEHPK3PXP");
+  step("another plain key has the usual ones", digits.value === "6" && period.value === "30", key.value);
+  type(key, ""); type(digits, "8"); type(algorithm, "SHA-256"); type(period, "5");
+  step("a wrong number of seconds goes back", period.value === "30");
+  type(period, "60");
+  type(key, "JBSWY3DPEHPK3PXP");
+  await sleep(200);
+  step("values chosen before the key stay", digits.value === "8" && period.value === "60" && live.querySelector("code").textContent.length === 8 && key.value === "JBSWY3DPEHPK3PXP");
   await press("Save");
   await gone("saved");
+
+  // names in the address
+  const parse = totp.parse, addr = (k, n, u) => totp.address(parse(k), n, u);
+  step("a label with a prefix keeps it", addr("otpauth://totp/ACME:bob?secret=JBSWY3DPEHPK3PXP", "My server", "x").startsWith("otpauth://totp/ACME:bob?secret=JBSWY3DPEHPK3PXP&algorithm=SHA1"));
+  step("a plain key is named after the item", addr("JBSWY3DPEHPK3PXP", "My: server", "root").startsWith("otpauth://totp/My%20%20server:root?"), addr("JBSWY3DPEHPK3PXP", "My: server", "root"));
+  const long = addr("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "\u0428".repeat(200), "\u7528".repeat(200));
+  const drawn = await qr.drawQR(long);
+  step("a very long name gives a QR code too", !!drawn && long.length < 600, long.length);
+
+  // a key of an import that PassZit cannot use does not stop other changes
+  d = await edit("Imported Steam");
+  type(d.querySelector("[name=username]"), "changed");
+  await press("Save");
+  await gone("saved with the unusable key");
+
+  // personal credentials not chosen yet: the code is offered, the choice stays
+  nav("Team").click();
+  await until("the team", () => row("Mine"));
+  const n0 = copied.length;
+  step("the code of credentials not chosen yet", !!button("Mine", CODE));
+  button("Mine", CODE).click();
+  await until("the question", () => doc().querySelector("dialog[open].vcreddlg"));
+  pickRow("Domain admin").click();
+  await press("Use");
+  await until("the code of the chosen ones", () => copied.length > n0);
+  step("the code of the chosen ones", await isNow(cfg.two, copied.at(-1)));
   step("nothing failed in the vault", !errors.length, errors.join(" | "));
 
   // the authenticator apps of the account

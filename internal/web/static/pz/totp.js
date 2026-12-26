@@ -63,12 +63,16 @@ export async function code(cfg, now) {
 // type where the key belongs.
 export function isCode(text) { return /^\d[\d ]{4,9}\d$/.test(String(text || "").trim()) && /^\d{6,8}$/.test(String(text).replace(/\s/g, "")); }
 
-const NONAME = "PassZit"; // the name of a key that has none
-
 // address is the otpauth:// address of a key, as authenticator apps read it.
-export function address(cfg, issuer, account) {
-  const a = (cfg.issuer || issuer || "").replace(/:/g, " ").trim(), b = (account || "").replace(/:/g, " ").trim();
-  const label = cfg.label && (cfg.issuer || cfg.label !== NONAME) ? encodeURIComponent(cfg.label).replace(/%3A/gi, ":") : [a, b].filter(Boolean).map(encodeURIComponent).join(":") || NONAME;
-  return "otpauth://totp/" + label + "?secret=" + cfg.secret + (a ? "&issuer=" + encodeURIComponent(a) : "") +
+// The names are short: they are only labels, and long ones make a QR code
+// that phones cannot read.
+export function address(cfg, item, account) {
+  const short = (s) => encodeURIComponent([...String(s || "").replace(/:/g, " ").trim()].slice(0, 30).join(""));
+  const known = cfg.issuer || (cfg.label && cfg.label !== NONAME);
+  const at = known ? cfg.label.indexOf(":") : -1;
+  const by = short(at >= 0 ? cfg.label.slice(0, at) : cfg.issuer || item);
+  const who = short(known && cfg.label ? cfg.label.slice(at + 1) : account);
+  return "otpauth://totp/" + ([by, who].filter(Boolean).join(":") || NONAME) + "?secret=" + cfg.secret + (cfg.issuer ? "&issuer=" + short(cfg.issuer) : "") +
     "&algorithm=" + cfg.algorithm.replace("-", "") + "&digits=" + cfg.digits + "&period=" + cfg.period;
 }
+const NONAME = "PassZit"; // the name of a key that has none

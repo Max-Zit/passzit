@@ -402,14 +402,16 @@ func (s *Server) confirmCode(r *http.Request, u *store.User, code, what string) 
 	if !u.TOTPEnabled {
 		return "Set up two-factor sign-in with an authenticator app first.", http.StatusBadRequest
 	}
-	_, ok, err := s.useTOTP(r.Context(), u.ID, code)
+	res, _, err := s.checkApp(r, u, code, what)
 	if err != nil {
 		s.log.Error("two-factor state", "err", err)
 		return "The server had a problem. Try again.", http.StatusInternalServerError
 	}
-	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Email, what)
-		return "The code is wrong or was already used.", http.StatusBadRequest
+	if res == codeBlocked {
+		return res.text(), http.StatusTooManyRequests
+	}
+	if res != codeRight {
+		return res.text(), http.StatusBadRequest
 	}
 	return "", 0
 }
