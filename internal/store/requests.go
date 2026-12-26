@@ -130,6 +130,9 @@ func (s *Store) CreateAccessRequest(ctx context.Context, userID int64, n NewAcce
 	var id int64
 	err = tx.QueryRow(ctx, `INSERT INTO access_requests(user_id, vault_id, asked_id, rights, hours, reason, created_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
 		userID, vault, asked, n.Rights, n.Hours, n.Reason, s.now()).Scan(&id)
+	if err != nil && strings.Contains(err.Error(), "SQLSTATE 23503") {
+		return 0, ErrNotFound // the vault or the person was deleted meanwhile
+	}
 	if err != nil {
 		return 0, err
 	}
