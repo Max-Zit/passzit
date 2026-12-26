@@ -467,7 +467,7 @@ fieldset.plain.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap
 .vmove-notes:empty { display: none; }
 .vmove-notes .flash { margin: 0; }
 /* buttons of a list row: shown on the selected row, on hover and on touch screens */
-.vacts { display: flex; gap: 2px; margin-left: auto; opacity: 0; flex: none; }
+.vacts { display: flex; gap: 4px; margin-left: auto; opacity: 0; flex: none; }
 .vitems a:hover .vacts, .vitems a.on .vacts, .vitems a:focus-within .vacts { opacity: 1; }
 @media (hover: none) { .vacts { opacity: 1; } }
 /* with a mouse they lie over the end of the name, so it keeps its room */
@@ -519,7 +519,7 @@ fieldset.plain.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap
 .vfolder .vfname { flex: 1; }
 .vfolder:hover { background: var(--panel-2); }
 .vfolder.on { background: var(--accent-soft); }
-.vfacts { display: none; gap: 2px; position: absolute; right: 6px; background: var(--panel-2); border-radius: 8px; }
+.vfacts { display: none; gap: 4px; position: absolute; right: 6px; background: var(--panel-2); border-radius: 8px; }
 .vgroup:hover .vfacts, .vgroup:focus-within .vfacts, .vgroup:has(.vfolder.on) .vfacts { display: flex; }
 .searchfield > .iconbtn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
 .searchfield > .iconbtn .ic { position: static; transform: none; }
@@ -533,9 +533,9 @@ fieldset.plain.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap
 .vitems a:has([aria-expanded="true"]) .vacts { opacity: 1; }
 .vtitle { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .vtag { flex: none; padding: 0 7px; border-radius: 6px; font-size: 11px; line-height: 17px; font-weight: 600; color: var(--k); border: 1px solid color-mix(in srgb, var(--k) 45%, transparent); background: color-mix(in srgb, var(--k) 9%, transparent); }
-.vacts .iconbtn { grid-auto-flow: column; gap: 3px; }
+.vacts .iconbtn { width: 36px; height: 36px; grid-auto-flow: column; gap: 3px; }
 .vacts .iconbtn small { font-size: 11px; font-weight: 700; color: var(--text); }
-.vacts .iconbtn:has(small) { width: auto; min-width: 28px; padding: 0 5px; }
+.vacts .iconbtn:has(small) { width: auto; min-width: 36px; padding: 0 5px; }
 /* items and folders share one icon size */
 .vicon { width: 28px; height: 28px; display: grid; place-items: center; flex: none; }
 .vicon .ic { width: 28px; height: 28px; }
@@ -544,7 +544,10 @@ fieldset.plain.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap
 /* the two-tone pictures (art.js) bring their own colors */
 .ic.art { flex: none; }
 .iconbtn .ic.art { width: 19px; height: 19px; }
+.vacts .iconbtn .ic.art { width: 24px; height: 24px; }
 button.sm .ic.art { width: 19px; height: 19px; }
+.vfacts button.sm { width: 34px; height: 34px; padding: 0; justify-content: center; }
+.vfacts button.sm .ic.art { width: 23px; height: 23px; }
 /* the sign-ins of an item: blocks in the details and in the editor */
 .vtags { display: inline-flex; flex-wrap: wrap; gap: 5px; vertical-align: middle; }
 .vtag.more { --k: var(--muted); }
@@ -680,3 +683,26 @@ dialog.docdlg { width: min(980px, calc(100vw - 32px)); }
 code.fp { overflow-wrap: normal; word-break: normal; }
 .changes { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .changes del { color: var(--muted); }
+/* My account: the second factors */
+.factors { list-style: none; margin: 0 0 14px; padding: 0; }
+.factors li { display: flex; align-items: center; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+.factors li > .ic { width: 28px; height: 28px; flex: none; }
+.factors .who { flex: 1; min-width: 0; display: grid; }
+.factors .who b, .factors .who small { overflow-wrap: anywhere; }
+.factors form { margin: 0; }
+button > .ic.art { width: 19px; height: 19px; }
+.factors .iconbtn .ic.art { width: 21px; height: 21px; }
+#f-key > p { flex: 1 1 100%; margin: 0; }
+/* the authenticator key in the editor of an item */
+.vkey { display: grid; gap: 7px; font-size: 13px; }
+.vkey > .lbl { font-weight: 600; }
+.vkey > small { color: var(--muted); }
+.vkey small.vkeynote { color: var(--bad); }
+.vkey small.vkeynote:empty { display: none; }
+.vkeyways { gap: 6px; }
+.vkeycode { gap: 8px; }
+.vkeycode .totp { font-size: 17px; }
+.vkeymore summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.vkeymore .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 0 4px; }
+.vkeymore .grid3 input, .vkeymore .grid3 select { width: 100%; }
+@media (max-width: 480px) { .vkeymore .grid3 { grid-template-columns: 1fr; } }

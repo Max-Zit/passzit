@@ -293,6 +293,8 @@ type accountData struct {
 	CodesN   int
 	Policy   Policy
 	Keys     []store.SecurityKey
+	Apps     []store.Authenticator
+	MaxApps  int
 	Unlock   []store.UnlockKey
 }
 
@@ -308,9 +310,12 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 		return
 	}
 	d.Sessions, d.Current = list, sessionFrom(r).Hash
-	if tf, err := s.store.GetTwoFactor(r.Context(), u.ID); err == nil {
-		d.CodesN = len(tf.Codes)
+	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
 	}
+	d.CodesN, d.Apps, d.MaxApps = len(tf.Codes), tf.Apps, store.MaxAuthenticators
 	d.Policy = s.policy(r.Context())
 	if d.Keys, err = s.store.SecurityKeys(r.Context(), u.ID); err != nil {
 		s.serverError(w, r, err)
@@ -360,14 +365,10 @@ func (s *Server) handleAccountCodes(w http.ResponseWriter, r *http.Request) {
 		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, "Too many failed attempts. Try again later.")
 		return
 	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
+	_, ok, err := s.useTOTP(r.Context(), u.ID, r.FormValue("code"))
 	if err != nil {
 		s.serverError(w, r, err)
 		return
-	}
-	step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), tf.LastStep)
-	if ok {
-		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
 	}
 	if !ok {
 		s.guard.fail(r.Context(), clientIP(r), u.Email, "recovery codes")

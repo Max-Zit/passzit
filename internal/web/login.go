@@ -547,15 +547,11 @@ func (s *Server) mfaOver(w http.ResponseWriter, r *http.Request, x *store.Sessio
 func (s *Server) checkSecondFactor(ctx context.Context, u *store.User, code string) (bool, string, error) {
 	code = strings.TrimSpace(code)
 	if len(strings.ReplaceAll(code, " ", "")) == 6 {
-		tf, err := s.store.GetTwoFactor(ctx, u.ID)
-		if err != nil {
+		a, ok, err := s.useTOTP(ctx, u.ID, code)
+		if err != nil || !ok {
 			return false, "", err
 		}
-		if step, good := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep); good {
-			ok, err := s.store.UseTOTPStep(ctx, u.ID, step)
-			return ok, "authenticator code", err
-		}
-		return false, "", nil
+		return true, appLabel(a.Name) + " code", nil
 	}
 	if code == "" {
 		return false, "", nil

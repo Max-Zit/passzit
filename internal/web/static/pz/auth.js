@@ -2,6 +2,7 @@
 // never leaves this page: only the auth key derived from it is sent.
 import * as pz from "./crypto.js";
 import { api, t, el, loadTexts, showError, nextFrame, saveKeys, kdfAsk, kdfKeep, wireStrength, wireReveal, copy } from "./common.js";
+import { qrSVG } from "./qr.js";
 
 const root = document.getElementById("pz-auth");
 const errBox = document.getElementById("pz-error");
@@ -56,26 +57,8 @@ async function showEnroll() {
   const d = await api("GET", "/api/login/enroll");
   document.getElementById("enroll-secret").textContent = d.secret.replace(/(.{4})/g, "$1 ").trim();
   const box = document.getElementById("enroll-qr");
-  box.replaceChildren(qrSVG(d.qr));
+  box.replaceChildren(qrSVG(d.qr.Size, d.qr.Cells));
   step("enroll");
-}
-
-function qrSVG(q) {
-  const NS = "http://www.w3.org/2000/svg";
-  const s = document.createElementNS(NS, "svg");
-  s.setAttribute("class", "qr");
-  s.setAttribute("viewBox", "0 0 " + q.Size + " " + q.Size);
-  s.setAttribute("role", "img");
-  s.setAttribute("aria-label", "QR");
-  const bg = document.createElementNS(NS, "rect");
-  bg.setAttribute("width", q.Size); bg.setAttribute("height", q.Size); bg.setAttribute("fill", "#fff");
-  s.append(bg);
-  let d = "";
-  for (const c of q.Cells) d += "M" + c.X + " " + c.Y + "h1.02v1.02h-1.02z";
-  const p = document.createElementNS(NS, "path");
-  p.setAttribute("d", d); p.setAttribute("fill", "#000");
-  s.append(p);
-  return s;
 }
 
 async function finish() {

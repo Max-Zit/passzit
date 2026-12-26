@@ -436,6 +436,7 @@ function summary(it, how, url) {
   return { id: it.id, name: d.name || "", username: d.login && d.login.username || (c && d.connect.user) || "", type: d.type, match: how || "", label: d.label || "",
     creds: src ? { kind: src.kind, name: src.name || "", ask: r.state !== "ready" } : null,
     vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id),
+    kind: hasKey(d) ? "sshkey" : signKind(d) || "cred",
     site: (parse((d.login && d.login.urls || [])[0]) || {}).hostname || (c ? c.host : ""), hasPassword: !!(d.login && d.login.password), hasTotp: !!(d.login && d.login.totp), favorite: !!d.favorite, connect: c,
     // which one it is, for items with several
     sign: it.several ? signKind(d) : "", address: addressOf(d, url) };
@@ -1578,7 +1579,7 @@ const handlers = {
     if (!(await helperAllowed())) return { ok: false, error: "permission" };
     try { return await api.runtime.sendNativeMessage(HELPER, { v: 1, ping: true }); } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   },
-  async search(msg) { if (!S.keys) return { locked: true }; armLock(); return { items: search(msg.q) }; },
+  async search(msg) { if (!S.keys) return { locked: true }; armLock(); if (msg.fresh) await maybeSync(); return { items: search(msg.q) }; },
   // anyHost: the user confirmed in the popup a login of another host or
   // port of this site
   async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || ""), String(msg.target || "")); },

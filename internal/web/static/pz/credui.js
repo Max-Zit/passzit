@@ -64,8 +64,15 @@ export function sourceText(v) {
 
 // using is the name of what would be used without a question, or "".
 export function using(it, sign, v) {
+  const f = usedBy(it, sign, v, true);
+  return f ? credName(f) : "";
+}
+
+// usedBy is the entry a sign-in takes its credentials from: the chosen or
+// linked one. sure: only one that may be used without a question.
+export function usedBy(it, sign, v, sure) {
   const r = credentials(C.S.items, it, sign, v, choices);
-  return r.state === "ready" ? credName(r.from) : "";
+  return r.state === "ready" || !sure ? r.from || null : null;
 }
 
 function credName(f) {

@@ -125,15 +125,24 @@ function leave() {
   } catch (e) { /* locked */ }
 })();
 
+// Two-factor sign-in: the apps and keys of the account
+import "./factors.js";
+
 // Security keys and passkeys
 import("./keys.js").then(({ keysSupported, registerKey }) => {
   const f = document.getElementById("f-key");
   if (!f) return;
   if (!keysSupported()) {
-    f.hidden = true;
     document.getElementById("key-unsupported").hidden = false;
     return;
   }
+  const add = document.getElementById("key-add");
+  add.hidden = false;
+  add.addEventListener("click", () => {
+    f.hidden = !f.hidden;
+    add.setAttribute("aria-expanded", String(!f.hidden));
+    if (!f.hidden) f.name.focus();
+  });
   wire("f-key", async () => {
     // a new second factor needs the master password again
     const acct = await myAccount();

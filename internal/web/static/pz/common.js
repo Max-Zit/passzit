@@ -1,7 +1,7 @@
 // Shared helpers of the web vault pages: translations, API calls, small
 // DOM helpers, the clipboard and the locally kept (encrypted) keys.
 import * as pz from "./crypto.js";
-import { ART, folderArt, tileArt } from "./art.js";
+import { ART, SYMBOLS, folderArt, tileArt, picture } from "./art.js";
 
 // ---- translations: the server sends the texts of these scripts
 
@@ -113,6 +113,7 @@ export function el(tag, attrs, ...kids) {
 const NS = "http://www.w3.org/2000/svg";
 // Icon paths (24×24, stroke); several follow Feather Icons (MIT), see THIRD_PARTY_LICENSES.md.
 const ICONS = {
+  ...SYMBOLS,
   plus: ["M12 5v14M5 12h14"],
   search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", "m20 20-4-4"],
   copy: ["M11 9h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"],
@@ -122,8 +123,6 @@ const ICONS = {
   trash: ["M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"],
   star: ["m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9L12 3Z"],
   folder: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"],
-  key: ["M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "m10.8 12.2 9.2-9.2M17 6l3 3M14 9l2 2"],
-  note: ["M5 3h14v18H5z", "M9 8h6M9 12h6M9 16h4"],
   grid: ["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
   link: ["M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1", "M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"],
   dice: ["M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z", "M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01"],
@@ -135,20 +134,12 @@ const ICONS = {
   alert: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 8v5M12 16.5v.01"],
   check: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "m8 12 3 3 5-6"],
   external: ["M14 3h7v7M21 3l-9 9", "M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"],
-  user: ["M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"],
   download: ["M12 3v12M7 10l5 5 5-5M5 21h14"],
   upload: ["M12 21V9M7 14l5-5 5 5M5 3h14"],
   more: ["M5 12h.01M12 12h.01M19 12h.01"],
   checks: ["m3 6 1.7 1.7L8 4.5M3 13l1.7 1.7L8 11.5M3 19.5l1.7 1.7L8 18", "M12 6h9M12 13h9M12 20h9"],
   filter: ["M3 5h18l-7 8.5V20l-4-2v-4.5L3 5Z"],
-  card: ["M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M2 10h20M6 15h4"],
-  terminal: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "m7 9 3 3-3 3M13 15h4"],
-  monitor: ["M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z", "M8 20h8M12 16v4"],
-  router: ["M4 14h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z", "M7 17h.01M11 17h.01M12 14V9", "M8.5 7.5a5 5 0 0 1 7 0M6 5a8.5 8.5 0 0 1 12 0"],
-  globe: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"],
-  idcard: ["M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M9 13a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z", "M5.5 17a3.5 3.5 0 0 1 7 0M15 9h4M15 13h3"],
   folderplus: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z", "M12 10v6M9 13h6"],
-  folderopen: ["M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v1", "M3 7v10a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4l1.9-6A1.5 1.5 0 0 0 19.9 10H8.1a2 2 0 0 0-1.9 1.4L3 19"],
   briefcase: ["M4 7h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z", "M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 12h18"],
   pin: ["M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12Z", "M12 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"],
   building: ["M5 21V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v17M15 9h3a1 1 0 0 1 1 1v11M3 21h18", "M8 7h4M8 11h4M8 15h4"],
@@ -159,8 +150,6 @@ const ICONS = {
   chevr: ["m9 18 6-6-6-6"],
   chevd: ["m6 9 6 6 6-6"],
   chevl: ["m15 18-6-6 6-6"],
-  screens: ["M9 3h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-1", "M4 7h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z", "M6 21h7"],
-  plug: ["M9 3v5M15 3v5", "M6 8h12v3a6 6 0 0 1-12 0V8Z", "M12 17v4"],
   qr: ["M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z", "M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2h-2"],
   clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 7v5l3 2"],
   shield: ["M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z", "m9 12 2 2 4-4"],
@@ -195,27 +184,6 @@ export function icon(name) {
   for (const d of paths(name)) {
     const p = document.createElementNS(NS, "path");
     p.setAttribute("d", d);
-    s.append(p);
-  }
-  return s;
-}
-
-function picture(shapes) {
-  const s = document.createElementNS(NS, "svg");
-  s.setAttribute("class", "ic art");
-  s.setAttribute("viewBox", "0 0 24 24");
-  s.setAttribute("aria-hidden", "true");
-  for (const [d, fill, stroke, width, move] of shapes) {
-    const p = document.createElementNS(NS, "path");
-    p.setAttribute("d", d);
-    p.setAttribute("fill", fill || "none");
-    if (stroke) {
-      p.setAttribute("stroke", stroke);
-      p.setAttribute("stroke-width", String(width));
-      p.setAttribute("stroke-linecap", "round");
-      p.setAttribute("stroke-linejoin", "round");
-    }
-    if (move) p.setAttribute("transform", move);
     s.append(p);
   }
   return s;
@@ -304,12 +272,12 @@ async function clearClip() {
 window.addEventListener("focus", () => { if (clipSecret !== null && !clipTimer) clearClip(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && clipSecret !== null && !clipTimer) clearClip(); });
 
-export async function copy(text, secret) {
+export async function copy(text, secret, quiet) {
   try {
     await navigator.clipboard.writeText(text);
   } catch (e) {
     toast(t("The browser did not allow copying."), true);
-    return;
+    return false;
   }
   clearTimeout(clipTimer);
   clipTimer = 0;
@@ -321,8 +289,9 @@ export async function copy(text, secret) {
     clipTimer = setTimeout(() => { clipTimer = 0; clearClip(); }, secs * 1000);
     toast(t("Copied. The clipboard is cleared in %d seconds.", secs));
   } else {
-    toast(t("Copied."));
+    if (!quiet) toast(t("Copied."));
   }
+  return true;
 }
 
 // ---- password strength (an estimate for the meter, not a promise)

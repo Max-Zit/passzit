@@ -165,7 +165,7 @@ func (s *Server) apiKeyRegister(w http.ResponseWriter, r *http.Request) {
 	// the owner hears of it, in case it was not them
 	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "A security key was added to your account",
 		Lines: [][]any{{"The security key %q was added to your PassZit account as a second factor (from the address %s).", clip(orDefault(strings.TrimSpace(q.Name), "Security key"), 60), clientIP(r)},
-			{"If this was not you, remove it under My account → Security keys and passkeys, change your master password and tell your administrator."}}}, "/account#keys")
+			{"If this was not you, remove it under My account → Two-factor sign-in, change your master password and tell your administrator."}}}, "/account#2fa")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -189,6 +189,12 @@ func (s *Server) apiKeyLoginStart(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return
 	}
+	s.offerKeys(w, r, u, x, "login")
+}
+
+// offerKeys sends the browser what it needs to ask for one of the user's
+// security keys.
+func (s *Server) offerKeys(w http.ResponseWriter, r *http.Request, u *store.User, x *store.Session, purpose string) {
 	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -199,11 +205,33 @@ func (s *Server) apiKeyLoginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rp, _ := s.relyingParty(r)
-	o := getOptions{Challenge: webauthn.B64.EncodeToString(s.challenges.put(x.Hash, "login", s.now())), RPID: rp}
+	o := getOptions{Challenge: webauthn.B64.EncodeToString(s.challenges.put(x.Hash, purpose, s.now())), RPID: rp}
 	for _, k := range keys {
 		o.Allow = append(o.Allow, credDesc{Type: "public-key", ID: k.ID})
 	}
 	writeJSON(w, http.StatusOK, o)
+}
+
+// verifyKey checks the answer of a security key of the user (nil: refused).
+func (s *Server) verifyKey(r *http.Request, u *store.User, q webauthn.Assertion, ch []byte) (*store.SecurityKey, error) {
+	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
+	if err != nil {
+		return nil, err
+	}
+	rp, origins := s.relyingParty(r)
+	for i := range keys {
+		k := &keys[i]
+		if k.ID != q.ID {
+			continue
+		}
+		n, err := webauthn.VerifyAssertion(q, webauthn.Credential{PublicKey: k.PublicKey, Alg: k.Alg, SignCount: k.SignCount}, ch, rp, origins)
+		if err != nil {
+			s.log.Info("security key refused", "user", u.Email, "err", err)
+			return nil, nil
+		}
+		return k, s.store.UseSecurityKey(r.Context(), u.ID, k.ID, n)
+	}
+	return nil, nil
 }
 
 func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
@@ -226,25 +254,12 @@ func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch := s.challenges.take(x.Hash, "login", s.now())
-	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
+	k, err := s.verifyKey(r, u, q, ch)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	rp, origins := s.relyingParty(r)
-	for _, k := range keys {
-		if k.ID != q.ID {
-			continue
-		}
-		n, err := webauthn.VerifyAssertion(q, webauthn.Credential{PublicKey: k.PublicKey, Alg: k.Alg, SignCount: k.SignCount}, ch, rp, origins)
-		if err != nil {
-			s.log.Info("security key sign-in refused", "user", u.Email, "err", err)
-			break
-		}
-		if err := s.store.UseSecurityKey(r.Context(), u.ID, k.ID, n); err != nil {
-			s.serverError(w, r, err)
-			return
-		}
+	if k != nil {
 		if s.finishLogin(w, r, x, u, "security key "+k.Name) {
 			writeJSON(w, http.StatusOK, loginResp{Next: "done"})
 		}

@@ -2,8 +2,9 @@
 // connections, websites), the parts of the editor for a sign-in, further
 // sign-ins of an item, and "Merge into one item". The shape of the data is
 // in item.js.
-import { t, el, icon, button, toast, confirmBox, dropFile, unsure } from "./common.js";
-import { parse as totpParse } from "./totp.js";
+import { t, el, icon, button, toast, copy, confirmBox, dropFile, unsure } from "./common.js";
+import { KIND_ICONS, kindIcon } from "./art.js";
+import { parse as totpParse, code as totpCode, address as totpAddress, isCode } from "./totp.js";
 import { readQR, authenticatorKeys } from "./qr.js";
 import { signIns, signInData, hasKey, MAX_SIGNINS } from "./item.js";
 import { sourceOf, refOf } from "./creds.js";
@@ -16,9 +17,6 @@ let C = null; // S, render, sync, saveItem, itemOp, uploadFile, openFile, clearM
 export function initSignIns(ctx) { C = ctx; }
 
 // ---- what an item holds
-
-// KIND_ICONS are the icons of the kinds of items.
-export const KIND_ICONS = { web: "globe", cred: "idcard", rdp: "monitor", ssh: "terminal", winscp: "folderopen", winbox: "router", vnc: "screens", telnet: "plug", sshkey: "key", note: "note", card: "card", identity: "user" };
 
 // TOOL_NAMES name the programs of connections.
 export const TOOL_NAMES = { rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet" };
@@ -51,10 +49,10 @@ export function kindTag(k) {
 
 export function signInTags(v) { return kindsOfOne(v).map(kindTag); }
 
-export function kindIcon(k) { return own(KIND_ICONS, k) ? "tile:" + k + ":" + KIND_ICONS[k] : "tile::key"; }
-
 // toolName and toolIcon take what an item says its program is.
 export function toolName(tool) { return own(TOOL_NAMES, tool) ? TOOL_NAMES[tool] : String(tool); }
+export { KIND_ICONS, kindIcon };
+
 export function toolIcon(tool) { return own(KIND_ICONS, tool) ? KIND_ICONS[tool] : "terminal"; }
 
 // connectionsOf are the sign-ins with a connection.
@@ -126,36 +124,111 @@ export function loginControls(l, p) {
     urls.append(el("div", { class: "rowline" }, inp, el("button", { type: "button", class: "iconbtn", "aria-label": t("Remove"), title: t("Remove"), onclick: (ev) => ev.currentTarget.parentElement.remove() }, icon("x"))));
   };
   for (const u of l.urls || []) addURL(u);
-  const totp = el("input", { name: p + "totp", value: l.totp || "", autocomplete: "off", spellcheck: "false", class: "mono", placeholder: "otpauth://totp/… " + t("or the key") });
+  const key = totpControls(l.totp || "", p);
+  return {
+    user, pass, addURL,
+    userRow: el("label", null, t("User name"), user),
+    passRow: el("label", null, t("Password"), el("span", { class: "pwfield" }, pass, showBtn, genBtn)),
+    totpRow: key.node,
+    urlsPart: el("div", null, el("label", { text: t("Websites") }), urls, button(t("Add a website"), { class: "ghost sm", icon: "plus", onclick: () => addURL("") })),
+    urls: () => [...urls.querySelectorAll("input")].map((i) => i.value.trim()).filter(Boolean),
+    // value is the login of the sign-in; what this editor does not know stays
+    value(old) {
+      const out = Object.assign({}, old || {}, { username: user.value.trim(), password: pass.value, urls: this.urls(), totp: key.value() });
+      return out;
+    },
+  };
+}
+
+// totpControls are the field of the authenticator key: typed, from a QR
+// picture or from a pasted screenshot. The current code is shown at once,
+// because websites ask for it to finish the set-up.
+function totpControls(value, p) {
+  const input = el("input", { name: p + "totp", value, autocomplete: "off", autocapitalize: "none", spellcheck: "false", class: "mono", placeholder: "JBSW Y3DP EHPK 3PXP", "aria-label": t("Authenticator key (TOTP)") });
+  const note = el("small", { class: "vkeynote", "aria-live": "polite" });
+  const codeText = el("code", { class: "mono totp" }), left = el("small", { class: "muted" });
+  const live = el("div", { class: "row vkeycode", hidden: true }, icon("a-code"), codeText, left,
+    button(t("Copy"), { class: "ghost sm", icon: "copy", onclick: async () => { const c = read(); if (c) copy((await totpCode(c)).value, false); } }));
+  const sel = (label, list) => el("select", { "aria-label": label }, ...list.map(([v, text]) => el("option", { value: v, text })));
+  const digits = sel(t("Digits"), [[6, "6"], [7, "7"], [8, "8"]]);
+  const algorithm = sel(t("Algorithm"), [["SHA-1", "SHA-1"], ["SHA-256", "SHA-256"], ["SHA-512", "SHA-512"]]);
+  const period = el("input", { type: "number", min: 10, max: 300, value: 30, class: "narrow", "aria-label": t("Seconds per code") });
+  const more = el("details", { class: "vkeymore" }, el("summary", { text: t("More: digits, seconds, algorithm") }),
+    el("div", { class: "grid3" }, el("label", null, t("Digits"), digits), el("label", null, t("Seconds per code"), period), el("label", null, t("Algorithm"), algorithm)),
+    el("small", { text: t("Only when the website names other values than 6 digits and 30 seconds.") }));
+  // the key as it stands in the field, or null
+  const read = () => { try { return totpParse(input.value); } catch (e) { return null; } };
+  const show = async () => {
+    const c = read();
+    live.hidden = !c;
+    if (!c) return;
+    const now = await totpCode(c);
+    codeText.textContent = now.value.length === 6 ? now.value.slice(0, 3) + " " + now.value.slice(3) : now.value;
+    left.textContent = now.remaining + " s";
+  };
+  let timer = 0;
+  const tick = () => {
+    show();
+    if (!timer) timer = setInterval(() => { if (input.isConnected) show(); else { clearInterval(timer); timer = 0; } }, 1000);
+  };
+  const changed = () => {
+    const c = read(), text = input.value.trim();
+    note.textContent = !text || c ? "" : isCode(text) ? t("This looks like a code. Enter the key the website shows, usually under the QR code.") : t("The authenticator key is not valid.");
+    if (c) { digits.value = String(c.digits); period.value = String(c.period); algorithm.value = c.algorithm; tick(); } else live.hidden = true;
+  };
+  // other values are kept in the address form of the key
+  const set = () => {
+    const c = read(), n = Number(period.value);
+    if (!c || !Number.isInteger(n) || n < 10 || n > 300) return;
+    Object.assign(c, { digits: Number(digits.value), period: n, algorithm: algorithm.value });
+    const plain = !/^otpauth:/i.test(input.value.trim());
+    if (!(plain && c.digits === 6 && c.period === 30 && c.algorithm === "SHA-1")) input.value = totpAddress(c, "", "");
+    tick();
+  };
+  for (const x of [digits, period, algorithm]) x.addEventListener("change", set);
+  input.addEventListener("input", changed);
   // A QR code (a picture, a screenshot or a pasted image) is read here in
   // the browser.
   const takeQR = async (blob) => {
     try {
       const keys = authenticatorKeys(await readQR(blob));
       if (!keys.length) return toast(t("No authenticator QR code was found in the picture."), true);
-      totp.value = keys[0];
+      input.value = keys[0];
+      changed();
       toast(keys.length > 1 ? t("The picture has %d authenticator codes; the first one was taken.", keys.length) : t("The authenticator key was read."));
     } catch (e) { toast(t("The picture could not be read."), true); }
   };
-  const qrFile = el("input", { type: "file", accept: "image/*", hidden: true, onchange: () => { if (qrFile.files[0]) takeQR(qrFile.files[0]); qrFile.value = ""; } });
-  const qrBtn = el("button", { type: "button", class: "iconbtn", title: t("Read a QR code"), "aria-label": t("Read a QR code"), onclick: () => qrFile.click() }, icon("qr"));
-  totp.addEventListener("paste", (ev) => {
+  const file = el("input", { type: "file", accept: "image/*", hidden: true, onchange: () => { if (file.files[0]) takeQR(file.files[0]); file.value = ""; } });
+  input.addEventListener("paste", (ev) => {
     const f = [...(ev.clipboardData && ev.clipboardData.files || [])].find((x) => x.type.startsWith("image/"));
     if (f) { ev.preventDefault(); takeQR(f); }
   });
+  const paste = async () => {
+    try {
+      for (const x of await navigator.clipboard.read()) {
+        const type = x.types.find((y) => y.startsWith("image/"));
+        if (type) return void takeQR(await x.getType(type));
+      }
+      toast(t("The clipboard holds no picture."), true);
+    } catch (e) {
+      // not allowed, or a browser without it: the field takes the picture
+      input.focus();
+      toast(t("Press Ctrl+V in the field to paste the screenshot."));
+    }
+  };
+  if (value) changed();
   return {
-    user, pass, addURL,
-    userRow: el("label", null, t("User name"), user),
-    passRow: el("label", null, t("Password"), el("span", { class: "pwfield" }, pass, showBtn, genBtn)),
-    totpRow: el("label", null, t("Authenticator key (TOTP)"), el("span", { class: "pwfield" }, totp, qrBtn, qrFile),
-      p ? null : el("small", { text: t("The secret key or otpauth:// address a website shows when you set up two-factor sign-in, or its QR code: choose a picture or a screenshot, or paste it here. PassZit then shows the codes.") })),
-    urlsPart: el("div", null, el("label", { text: t("Websites") }), urls, button(t("Add a website"), { class: "ghost sm", icon: "plus", onclick: () => addURL("") })),
-    urls: () => [...urls.querySelectorAll("input")].map((i) => i.value.trim()).filter(Boolean),
-    // value is the login of the sign-in; what this editor does not know stays
-    value(old) {
-      const out = Object.assign({}, old || {}, { username: user.value.trim(), password: pass.value, urls: this.urls(), totp: totp.value.trim() });
-      if (out.totp) { try { totpParse(out.totp); } catch (x) { throw new Error(t("The authenticator key is not valid.")); } }
-      return out;
+    node: el("div", { class: "vkey" }, el("span", { class: "lbl", text: t("Authenticator key (TOTP)") }),
+      el("div", { class: "row vkeyways" },
+        button(t("Enter the key"), { class: "secondary sm", icon: "a-keyboard", onclick: () => input.focus() }),
+        button(t("QR picture"), { class: "secondary sm", icon: "a-qr", onclick: () => file.click() }),
+        button(t("Paste a screenshot"), { class: "secondary sm", icon: "a-shot", onclick: paste })),
+      input, file, note, live, more,
+      p ? null : el("small", { text: t("The key a website shows when you set up two-factor sign-in, as text or as a QR code. PassZit then makes the codes.") })),
+    value() {
+      const v = input.value.trim();
+      if (v && !read()) throw new Error(isCode(v) ? t("This looks like a code. Enter the key the website shows, usually under the QR code.") : t("The authenticator key is not valid."));
+      return v;
     },
   };
 }

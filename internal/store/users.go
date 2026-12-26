@@ -576,7 +576,7 @@ func (s *Store) RecoverMasterKeys(ctx context.Context, userID int64, k Keys, sta
 }
 
 // recoveryState is what a started recovery depends on.
-const recoveryState = `encode(sha256(convert_to(auth_hash||'|'||recovery_auth_hash||'|'||totp_enabled::text||'|'||totp_secret||'|'||disabled::text, 'UTF8')), 'hex')`
+const recoveryState = `encode(sha256(convert_to(auth_hash||'|'||recovery_auth_hash||'|'||totp_enabled::text||'|'||COALESCE((SELECT string_agg(a.secret, '|' ORDER BY a.id) FROM authenticators a WHERE a.user_id=users.id), '')||'|'||disabled::text, 'UTF8')), 'hex')`
 
 func (s *Store) setMasterKeys(ctx context.Context, userID int64, k Keys, keepSession string, same func(auth, recovery string) bool) error {
 	if err := k.Validate(); err != nil {
@@ -903,22 +903,21 @@ func (s *Store) MarkLogin(ctx context.Context, userID int64) error {
 
 // TwoFactor is a user's second factor state.
 type TwoFactor struct {
-	Enabled  bool
-	Secret   string // decrypted
-	LastStep int64
-	Codes    []string // hashes of unused recovery codes
+	Enabled bool
+	Apps    []Authenticator
+	Codes   []string // hashes of unused recovery codes
 }
 
 // GetTwoFactor loads and decrypts the TOTP state.
 func (s *Store) GetTwoFactor(ctx context.Context, userID int64) (TwoFactor, error) {
 	var t TwoFactor
-	var sealed string
-	err := s.db.QueryRow(ctx, `SELECT totp_enabled, totp_secret, totp_last_step, recovery_codes FROM users WHERE id=$1`, userID).
-		Scan(&t.Enabled, &sealed, &t.LastStep, &t.Codes)
+	err := s.db.QueryRow(ctx, `SELECT totp_enabled, recovery_codes FROM users WHERE id=$1`, userID).Scan(&t.Enabled, &t.Codes)
 	if err != nil {
 		return t, notFound(err)
 	}
-	t.Secret, err = s.box.open("users.totp_secret", sealed)
+	if t.Enabled {
+		t.Apps, err = s.authenticators(ctx, userID)
+	}
 	return t, err
 }
 
@@ -942,19 +941,26 @@ func (s *Store) PendingTOTP(ctx context.Context, sessionHash string, newSecret f
 // by a valid code, and stores the hashes of new recovery codes. It refuses to
 // replace an enabled factor (use ResetTwoFactor first).
 func (s *Store) EnableTOTP(ctx context.Context, userID int64, secret string, step int64, recoveryHashes []string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=true, totp_secret=$2, totp_last_step=$3, recovery_codes=$4 WHERE id=$1 AND NOT totp_enabled`,
-		userID, s.box.seal("users.totp_secret", secret), step, recoveryHashes)
-	if err == nil && tag.RowsAffected() == 0 {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=true, recovery_codes=$2 WHERE id=$1 AND NOT totp_enabled`, userID, recoveryHashes)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
 		return errors.New("two-factor sign-in is already set up")
 	}
-	return err
-}
-
-// UseTOTPStep records the last accepted step; it fails when another
-// request used the same or a later step in the meantime (no replay).
-func (s *Store) UseTOTPStep(ctx context.Context, userID, step int64) (bool, error) {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_last_step=$2 WHERE id=$1 AND totp_last_step<$2`, userID, step)
-	return err == nil && tag.RowsAffected() == 1, err
+	// (the reset removed the former apps; none may be left over)
+	if _, err := tx.Exec(ctx, `DELETE FROM authenticators WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
+	if err := s.insertApp(ctx, tx, userID, "", secret, step); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // UseRecoveryCode consumes a recovery code.
@@ -984,14 +990,14 @@ func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
 	if err := lockConnections(ctx, tx); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
+	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=false, recovery_codes='{}' WHERE id=$1`, userID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	for _, q := range []string{`DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`} {
+	for _, q := range []string{`DELETE FROM authenticators WHERE user_id=$1`, `DELETE FROM webauthn_credentials WHERE user_id=$1`, `DELETE FROM unlock_keys WHERE user_id=$1`, `DELETE FROM sessions WHERE user_id=$1`} {
 		if _, err := tx.Exec(ctx, q, userID); err != nil {
 			return err
 		}

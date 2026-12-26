@@ -38,6 +38,7 @@ export function parse(input) {
     try { cfg.label = decodeURIComponent(cfg.label); } catch (e) { /* a stray "%": the name as it is */ }
     if (![6, 7, 8].includes(cfg.digits) || !(cfg.period >= 10 && cfg.period <= 300)) throw new Error("bad parameters");
   }
+  cfg.secret = secret.toUpperCase().replace(/[\s=-]/g, "");
   cfg.key = base32(secret);
   if (cfg.key.length < 10) throw new Error("key too short");
   return cfg;
@@ -56,4 +57,18 @@ export async function code(cfg, now) {
   const bin = ((mac[off] & 0x7f) << 24) | (mac[off + 1] << 16) | (mac[off + 2] << 8) | mac[off + 3];
   const value = String(bin % 10 ** cfg.digits).padStart(cfg.digits, "0");
   return { value, remaining: cfg.period - (t % cfg.period), period: cfg.period };
+}
+
+// isCode tells whether a text is a code (six to eight digits), which people
+// type where the key belongs.
+export function isCode(text) { return /^\d[\d ]{4,9}\d$/.test(String(text || "").trim()) && /^\d{6,8}$/.test(String(text).replace(/\s/g, "")); }
+
+const NONAME = "PassZit"; // the name of a key that has none
+
+// address is the otpauth:// address of a key, as authenticator apps read it.
+export function address(cfg, issuer, account) {
+  const a = (cfg.issuer || issuer || "").replace(/:/g, " ").trim(), b = (account || "").replace(/:/g, " ").trim();
+  const label = cfg.label && (cfg.issuer || cfg.label !== NONAME) ? encodeURIComponent(cfg.label).replace(/%3A/gi, ":") : [a, b].filter(Boolean).map(encodeURIComponent).join(":") || NONAME;
+  return "otpauth://totp/" + label + "?secret=" + cfg.secret + (a ? "&issuer=" + encodeURIComponent(a) : "") +
+    "&algorithm=" + cfg.algorithm.replace("-", "") + "&digits=" + cfg.digits + "&period=" + cfg.period;
 }

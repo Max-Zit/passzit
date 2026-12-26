@@ -1,4 +1,4 @@
-// Package qrscan reads QR codes from an image, for authenticator keys that
+// Package qrscan reads QR codes from an image, and draws them, for authenticator keys that
 // websites show only as a QR code. It runs in the browser (tools/qrwasm), so
 // the key never leaves the user's computer.
 package qrscan
@@ -10,6 +10,8 @@ import (
 	"github.com/makiuchi-d/gozxing"
 	multiqr "github.com/makiuchi-d/gozxing/multi/qrcode"
 	"github.com/makiuchi-d/gozxing/qrcode"
+	"github.com/makiuchi-d/gozxing/qrcode/decoder"
+	"github.com/makiuchi-d/gozxing/qrcode/encoder"
 )
 
 // MaxPixels limits the image size (a 4K screen is about 8.3 million).
@@ -52,4 +54,24 @@ func Decode(img image.Image) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// Encode draws text as a QR code: its size in modules and the dark ones row
+// by row, without a quiet zone.
+func Encode(text string) (size int, dark []bool, err error) {
+	if text == "" || len(text) > 1000 {
+		return 0, nil, errors.New("unsupported text length")
+	}
+	c, err := encoder.Encoder_encode(text, decoder.ErrorCorrectionLevel_M, map[gozxing.EncodeHintType]interface{}{gozxing.EncodeHintType_CHARACTER_SET: "UTF-8"})
+	if err != nil {
+		return 0, nil, err
+	}
+	m := c.GetMatrix()
+	size = m.GetWidth()
+	for y := 0; y < m.GetHeight(); y++ {
+		for x := 0; x < size; x++ {
+			dark = append(dark, m.Get(x, y) == 1)
+		}
+	}
+	return size, dark, nil
 }

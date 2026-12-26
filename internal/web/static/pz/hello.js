@@ -5,12 +5,13 @@
 // sealed account key and the salt, never the secret.
 import * as pz from "./crypto.js";
 import { api, t } from "./common.js";
+import { namedHost } from "./keys.js";
 
 const INFO = "passzit/quick-unlock-key/v1";
 const b = (buf) => pz.b64u(new Uint8Array(buf));
 
 export function helloSupported() {
-  return !!(window.PublicKeyCredential && window.isSecureContext && navigator.credentials);
+  return namedHost() && !!(window.PublicKeyCredential && window.isSecureContext && navigator.credentials);
 }
 
 // helloLabel names the unlock the way the user knows it.

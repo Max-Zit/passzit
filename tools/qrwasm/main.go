@@ -1,9 +1,9 @@
 //go:build js && wasm
 
 // qrwasm reads QR codes in the browser clients (internal/qrscan compiled to
-// WebAssembly by tools/buildwasm). It exposes one function,
-// pzReadQR(rgba Uint8Array|Uint8ClampedArray, width, height) → [text, …],
-// and is loaded only when someone reads an authenticator QR code.
+// WebAssembly by tools/buildwasm). It exposes pzReadQR(rgba Uint8Array|Uint8ClampedArray, width, height) → [text, …],
+// and pzMakeQR(text), and is loaded only when someone reads an authenticator
+// QR code or shows one for another phone.
 package main
 
 import (
@@ -33,6 +33,25 @@ func main() {
 			out.Call("push", s)
 		}
 		return out
+	}))
+	// pzMakeQR(text) → { size, dark: Uint8Array of size*size } or null
+	js.Global().Set("pzMakeQR", js.FuncOf(func(_ js.Value, a []js.Value) any {
+		if len(a) != 1 || a[0].Type() != js.TypeString {
+			return js.Null()
+		}
+		n, dark, err := qrscan.Encode(a[0].String())
+		if err != nil {
+			return js.Null()
+		}
+		b := make([]byte, len(dark))
+		for i, d := range dark {
+			if d {
+				b[i] = 1
+			}
+		}
+		u := js.Global().Get("Uint8Array").New(len(b))
+		js.CopyBytesToJS(u, b)
+		return map[string]any{"size": n, "dark": u}
 	}))
 	select {}
 }

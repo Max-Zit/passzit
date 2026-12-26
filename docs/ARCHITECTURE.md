@@ -102,8 +102,10 @@ item         = JSON (name, URLs, user, password, notes, TOTP secret, custom fiel
 
 ## 3. Server security
 
-HTTPS only; argon2id; mandatory two-factor sign-in (TOTP, WebAuthn security
-keys and passkeys, recovery codes); login rate limits and lockouts,
+HTTPS only; argon2id; mandatory two-factor sign-in (up to five
+authenticator apps with a secret and replay guard each, WebAuthn security keys
+and passkeys, recovery codes; adding or removing an app needs the master
+password and an existing factor); login rate limits and lockouts,
 `--unblock-ip`; IP allow-list; roles; hash-chained audit log; sessions with
 lifetime, idle timeout and a device list (sign out a device); CSRF via
 Origin/Sec-Fetch-Site; strict CSP without inline scripts/styles;
@@ -216,7 +218,8 @@ logo variant C.
 
 Numbered migrations in `internal/store/migrations`: `users` (email, name,
 role, KDF params, salt, server hash of auth key, wrapped account key, public
-key, wrapped private key, recovery-wrapped account key, TOTP), `sessions`
+key, wrapped private key, recovery-wrapped account key), `authenticators`
+(TOTP apps of an account: name, sealed secret, last used step), `sessions`
 (web and extension devices), `vaults` (personal and shared), `vault_members`
 (user, vault, wrapped key, rights), `groups`, `group_members`, `vault_groups`,
 `items` (id, vault, encrypted blob, revision), `folders` (encrypted name),

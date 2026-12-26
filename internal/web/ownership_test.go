@@ -35,6 +35,8 @@ func TestOwnership(t *testing.T) {
 	contact := e.inviteUser(admin, "contact@example.com", "Contact-Master-Password-1")
 
 	// ---- what belongs to the owner
+	owner.addApp("Second")
+	app := owner.apps()[1].ID
 	vid, vkey := sharedVault(t, owner, "Team")
 	other, _ := sharedVault(t, owner, "Other")
 	readerID := addMember(t, owner, vid, vkey, reader.email, "view", nil)
@@ -157,6 +159,11 @@ func TestOwnership(t *testing.T) {
 		{route: "POST /api/unlock-keys/{id}/used", run: call("POST", "/api/unlock-keys/unlock-key-of-owner/used", nil)},
 		{route: "POST /account/unlock/delete", run: form("/account/unlock/delete", url.Values{"id": {"unlock-key-of-owner"}})},
 		{route: "POST /account/keys/delete", run: form("/account/keys/delete", url.Values{"id": {"key-of-owner"}})},
+		{route: "POST /account/apps/{id}/rename", run: form(fmt.Sprintf("/account/apps/%d/rename", app), url.Values{"name": {"Renamed"}})},
+		{route: "POST /api/account/apps/{id}/remove", run: func(c *client) int {
+			code, _ := c.do("POST", fmt.Sprintf("/api/account/apps/%d/remove", app), c.proof(c.code()), nil)
+			return code
+		}},
 		{route: "POST /account/sessions/{id}/signout", run: form("/account/sessions/"+session+"/signout", nil)},
 		{route: "PUT /api/emergency/{id}/key", run: call("PUT", fmt.Sprintf("/api/emergency/%d/key", emNew), map[string]string{"sealed_key": seal})},
 		{route: "POST /api/emergency/{id}/{action}", run: call("POST", fmt.Sprintf("/api/emergency/%d/request", emNew), nil), by: contact},

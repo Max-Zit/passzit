@@ -7,6 +7,7 @@ import { bg, signIn, secondFactor, unlock } from "./client.js";
 import { readQR, authenticatorKeys } from "./pz/qr.js";
 import { parse as totpParse } from "./pz/totp.js";
 import { FEW } from "./pz/creds.js";
+import { ART, SYMBOLS, tileArt, kindIcon, picture } from "./pz/art.js";
 const app = document.getElementById("app");
 let tab = ["site", "all", "gen"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "site";
 
@@ -26,21 +27,22 @@ function el(tag, attrs, ...kids) {
 }
 
 const PATHS = {
+  ...SYMBOLS,
   lock: ["M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z", "M8 11V7a4 4 0 0 1 8 0v4"],
   menu: ["M4 6h16M4 12h16M4 18h16"],
   copy: ["M11 9h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"],
-  user: ["M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"],
-  key: ["M8 19a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "m10.8 12.2 9.2-9.2M17 6l3 3M14 9l2 2"],
-  globe: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"],
   refresh: ["M21 12a9 9 0 1 1-3-6.7L21 8", "M21 3v5h-5"],
-  terminal: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "m7 9 3 3-3 3M13 15h4"],
   qr: ["M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z", "M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2h-2"],
   clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 7v5l3 2"],
   alert: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z", "M12 8v5M12 16.5v.01"],
-  card: ["M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M2 10h20M6 15h4"],
 };
 
+// icon draws the thin icons above, and the coloured pictures of the web vault
+// ("a-…" and "tile:kind:symbol", art.js).
 function icon(name) {
+  if (Object.hasOwn(ART, name)) return picture(ART[name]);
+  const [what, kind, symbol] = String(name).split(":");
+  if (what === "tile") return picture(tileArt(kind, Object.hasOwn(SYMBOLS, symbol) ? SYMBOLS[symbol] : []));
   const NS = "http://www.w3.org/2000/svg";
   const s = document.createElementNS(NS, "svg");
   for (const [k, v] of Object.entries({ class: "ic", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) s.setAttribute(k, v);
@@ -456,15 +458,15 @@ function itemList(items, canFill, emptyText, helper) {
   const same = twins(items, (m) => (m.name || m.site) + "\n" + rowText(m));
   if (!items.length) return el("p", { class: "empty", text: emptyText });
   return el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
-    el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
+    el("span", { class: "tile" }, icon(kindIcon(m.kind))),
     el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: rowText(m) + (same.has(m) && m.address ? " · " + m.address : "") })),
     el("span", { class: "acts" },
       m.connect && helper ? el("button", { type: "button", class: "iconbtn", title: t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool),
-        "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => withCreds(m, (pick) => doConnect(m, pick)) }, icon("terminal")) : null,
+        "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => withCreds(m, (pick) => doConnect(m, pick)) }, icon(kindIcon(m.connect.tool))) : null,
       m.creds && !m.creds.ask ? el("button", { type: "button", class: "iconbtn", title: t("Use others…"), "aria-label": t("Use others…"), onclick: () => askCreds(m).catch((e) => toast(e.message)) }, icon("refresh")) : null,
-      m.username || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the user name"), "aria-label": t("Copy the user name"), onclick: () => withCreds(m, (pick) => copySecret(m.id, "username", pick)) }, icon("user")) : null,
-      m.hasPassword || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the password"), "aria-label": t("Copy the password"), onclick: () => withCreds(m, (pick) => copySecret(m.id, "password", pick)) }, icon("key")) : null,
-      m.hasTotp ? el("button", { type: "button", class: "iconbtn", title: t("Copy the one-time code"), "aria-label": t("Copy the one-time code"), onclick: () => copySecret(m.id, "totp") }, icon("clock")) : null,
+      m.username || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the user name"), "aria-label": t("Copy the user name"), onclick: () => withCreds(m, (pick) => copySecret(m.id, "username", pick)) }, icon("a-user")) : null,
+      m.hasPassword || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the password"), "aria-label": t("Copy the password"), onclick: () => withCreds(m, (pick) => copySecret(m.id, "password", pick)) }, icon("a-key")) : null,
+      m.hasTotp ? el("button", { type: "button", class: "iconbtn", title: t("Copy the one-time code"), "aria-label": t("Copy the one-time code"), onclick: () => copySecret(m.id, "totp") }, icon("a-code")) : null,
       canFill ? el("button", { type: "button", class: "fill", onclick: () => withCreds(m, (pick) => doFill(m, pick)) }, t("Fill")) : null))));
 }
 
@@ -474,7 +476,7 @@ function itemList(items, canFill, emptyText, helper) {
 function formList(items) {
   return el("details", { class: "forms" }, el("summary", { text: t("Cards and addresses") + " (" + items.length + ")" }),
     el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
-      el("span", { class: "av" }, icon(m.type === "card" ? "card" : "user")),
+      el("span", { class: "tile" }, icon(kindIcon(m.type))),
       el("span", { class: "who" }, el("b", { text: m.name || m.hint }), el("small", { text: m.hint })),
       el("span", { class: "acts" }, el("button", { type: "button", class: "fill", onclick: () => doFillForm(m) }, t("Fill")))))));
 }
@@ -552,7 +554,7 @@ async function scanPage(p) {
     keys.length > 1 ? el("div", { class: "small muted", text: t("The page has %d authenticator codes; the first one is used.", keys.length) }) : null,
     el("p", { class: "small", text: t("Save it in a login of this site:") }),
     el("ul", { class: "list" }, ...p.matches.filter((m) => !m.creds).map((m) => el("li", { class: "row" },
-      el("span", { class: "av" }, (m.name || "?")[0].toUpperCase()),
+      el("span", { class: "tile" }, icon(kindIcon(m.kind))),
       el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: [m.username || m.site, signText(m), m.vault].filter(Boolean).join(" · ") })),
       el("span", { class: "acts" }, el("button", { type: "button", class: "fill", onclick: () => save(m) }, t("Save")))))),
     err,
@@ -615,15 +617,21 @@ function searchPane() {
   const box = el("div");
   const q = el("input", { type: "search", placeholder: t("Search the vault"), "aria-label": t("Search the vault") });
   const list = el("div");
+  let asked = 0, shown = 0;
   const run = async () => {
+    const my = ++asked;
     const r = await bg("search", { q: q.value });
     if (r.locked) return start();
+    if (my < shown) return; // (the answer to an earlier text)
+    shown = my;
     list.replaceChildren(itemList(r.items, false, t("Nothing found.")));
   };
   q.addEventListener("input", run);
   box.append(q, el("div", { style: "height:8px" }), list);
   setTimeout(() => q.focus(), 0);
   run();
+  // what was changed elsewhere since the last look, once it is here
+  bg("search", { q: "", fresh: true }).then(run).catch(() => {});
   return box;
 }
 

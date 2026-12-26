@@ -32,14 +32,15 @@ import (
 
 // Server serves the console and the vault API.
 type Server struct {
-	store      *store.Store
-	log        *slog.Logger
-	tmpl       map[string]*template.Template
-	now        func() time.Time
-	guard      *loginGuard
-	challenges challengeStore
-	sso        ssoCache
-	mux        *http.ServeMux
+	store       *store.Store
+	log         *slog.Logger
+	tmpl        map[string]*template.Template
+	now         func() time.Time
+	guard       *loginGuard
+	challenges  challengeStore
+	pendingApps pendingApps
+	sso         ssoCache
+	mux         *http.ServeMux
 
 	// Certs serves the console certificate (self-signed or trusted).
 	Certs *Certs
@@ -488,6 +489,7 @@ func (s *Server) Handler() http.Handler {
 	app("POST /account/codes", s.handleAccountCodes)
 	app("POST /account/sessions/signout", s.handleAccountSignout)
 	app("POST /account/keys/delete", s.handleKeyDelete)
+	app("POST /account/apps/{id}/rename", s.handleAppRename)
 	app("POST /account/unlock/delete", s.handleUnlockKeyDelete)
 	app("POST /account/sessions/{id}/signout", s.handleSessionSignout)
 	app("GET /docs", s.handleDocs)
@@ -517,6 +519,10 @@ func (s *Server) Handler() http.Handler {
 	api("DELETE /api/items/{id}", s.apiPurgeItem)
 	api("POST /api/account/keys/start", s.apiKeyRegisterStart)
 	api("POST /api/account/keys", s.apiKeyRegister)
+	api("POST /api/account/apps/key", s.apiFactorKeyStart)
+	api("POST /api/account/apps/start", s.apiAppStart)
+	api("POST /api/account/apps", s.apiAppFinish)
+	api("POST /api/account/apps/{id}/remove", s.apiAppRemove)
 	api("GET /api/unlock-keys", s.apiUnlockKeys)
 	api("POST /api/ext/link", s.apiExtLink)
 	api("POST /api/unlock-keys", s.apiAddUnlockKey)

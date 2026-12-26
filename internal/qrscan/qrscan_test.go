@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"strings"
 	"testing"
 
 	"rsc.io/qr"
@@ -45,5 +46,39 @@ func TestDecode(t *testing.T) {
 	}
 	if _, err := Decode(image.NewRGBA(image.Rect(0, 0, 0, 0))); err == nil {
 		t.Fatal("empty image accepted")
+	}
+}
+
+// What Encode draws, Decode reads.
+func TestEncodeRoundTrip(t *testing.T) {
+	for _, s := range []string{
+		"otpauth://totp/BackupZit:admin?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=BackupZit&algorithm=SHA1&digits=6&period=30",
+		"otpauth://totp/%C5%A0ifra%20%D0%BA%D1%83%D1%9B%D0%B0:" + strings.Repeat("x", 300) + "?secret=JBSWY3DPEHPK3PXP",
+	} {
+		n, dark, err := Encode(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const px, quiet = 4, 4
+		side := (n + 2*quiet) * px
+		img := image.NewGray(image.Rect(0, 0, side, side))
+		for y := 0; y < side; y++ {
+			for x := 0; x < side; x++ {
+				mx, my := x/px-quiet, y/px-quiet
+				v := uint8(255)
+				if mx >= 0 && my >= 0 && mx < n && my < n && dark[my*n+mx] {
+					v = 0
+				}
+				img.SetGray(x, y, color.Gray{Y: v})
+			}
+		}
+		if got, err := Decode(img); err != nil || len(got) != 1 || got[0] != s {
+			t.Fatalf("read back %q, %v", got, err)
+		}
+	}
+	for _, s := range []string{"", strings.Repeat("a", 1001)} {
+		if _, _, err := Encode(s); err == nil {
+			t.Fatalf("%d characters accepted", len(s))
+		}
 	}
 }

@@ -1,4 +1,4 @@
-// Reading QR codes in the browser (qr.wasm, built from internal/qrscan), for
+// Reading and drawing QR codes in the browser (qr.wasm, built from internal/qrscan), for
 // authenticator keys that a website shows only as a QR code. The image and
 // the key stay on this computer.
 
@@ -13,7 +13,7 @@ function load() {
       const resp = await fetch(base + "qr.wasm");
       if (!resp.ok) throw new Error("qr.wasm: " + resp.status);
       const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer(), go.importObject);
-      go.run(instance); // keeps running: it only exports pzReadQR
+      go.run(instance); // keeps running: it only exports pzReadQR and pzMakeQR
       if (typeof globalThis.pzReadQR !== "function") throw new Error("QR module did not start");
     })();
     ready.catch(() => { ready = null; });
@@ -43,4 +43,35 @@ export async function readQR(blob) {
 // authenticatorKeys keeps the otpauth://totp/ addresses of a QR code list.
 export function authenticatorKeys(texts) {
   return texts.filter((s) => /^otpauth:\/\/totp\//i.test(s));
+}
+
+// qrSVG draws a QR code: its size in modules (quiet zone included) and the
+// dark cells as [{ X, Y }].
+export function qrSVG(size, cells) {
+  const NS = "http://www.w3.org/2000/svg";
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("class", "qr");
+  s.setAttribute("viewBox", "0 0 " + size + " " + size);
+  s.setAttribute("role", "img");
+  s.setAttribute("aria-label", "QR");
+  const bg = document.createElementNS(NS, "rect");
+  bg.setAttribute("width", size); bg.setAttribute("height", size); bg.setAttribute("fill", "#fff");
+  s.append(bg);
+  let d = "";
+  for (const c of cells) d += "M" + c.X + " " + c.Y + "h1.02v1.02h-1.02z";
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("d", d); p.setAttribute("fill", "#000");
+  s.append(p);
+  return s;
+}
+
+// drawQR makes the QR code of a text on this computer.
+export async function drawQR(text) {
+  await load();
+  const m = globalThis.pzMakeQR(text);
+  if (!m) throw new Error("no QR code");
+  const cells = [], QUIET = 4;
+  m.dark.forEach((on, i) => { if (on) cells.push({ X: i % m.size + QUIET, Y: Math.floor(i / m.size) + QUIET }); });
+  m.dark.fill(0);
+  return qrSVG(m.size + 2 * QUIET, cells);
 }

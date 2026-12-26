@@ -3,10 +3,14 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,6 +56,9 @@ func uiTexts(t *testing.T) map[string]bool {
 		}
 	}
 	for _, k := range jsTexts {
+		out[k] = true
+	}
+	for _, k := range mailTexts(t) {
 		out[k] = true
 	}
 	// the browser extension takes its texts from the same catalogs
@@ -103,8 +110,6 @@ func uiTexts(t *testing.T) map[string]bool {
 		"Emergency access was approved", "%s approved your emergency access. You can open the vault now in the web vault under Emergency access.",
 		"Emergency access was rejected", "%s rejected your request for emergency access.",
 		"You are invited to PassZit", "%s invites you to the PassZit password manager of your team.",
-		"A security key was added to your account", "The security key %q was added to your PassZit account as a second factor (from the address %s).",
-		"If this was not you, remove it under My account → Security keys and passkeys, change your master password and tell your administrator.",
 		"Open the link below within %d days, choose your master password and set up two-factor sign-in. Only you know the master password; nobody can reset it for you.",
 		"Enter the SMTP server and the sender address.", "Invalid SMTP port.", "Choose how the connection to the SMTP server is protected.", "Invalid e-mail address.",
 		"Sign-in needs STARTTLS or TLS: the password must not travel unencrypted.",
@@ -177,4 +182,61 @@ func TestScriptLabels(t *testing.T) {
 			t.Errorf("%q is not sent to the page", k)
 		}
 	}
+}
+
+// mailTexts are the subjects and lines of every message in the source
+// (mailText{Subject: "…", Lines: [][]any{{"…", …}}}).
+func mailTexts(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	text := func(e ast.Expr) {
+		if l, ok := e.(*ast.BasicLit); ok && l.Kind == token.STRING {
+			if s, err := strconv.Unquote(l.Value); err == nil && s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := parser.ParseFile(token.NewFileSet(), f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(src, func(n ast.Node) bool {
+			c, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			if id, ok := c.Type.(*ast.Ident); !ok || id.Name != "mailText" {
+				return true
+			}
+			for _, e := range c.Elts {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				if k, _ := kv.Key.(*ast.Ident); k != nil && k.Name == "Subject" {
+					text(kv.Value)
+				}
+				if lines, ok := kv.Value.(*ast.CompositeLit); ok {
+					for _, l := range lines.Elts {
+						if row, ok := l.(*ast.CompositeLit); ok && len(row.Elts) > 0 {
+							text(row.Elts[0])
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	if len(out) < 20 {
+		t.Fatalf("only %d texts of messages found", len(out))
+	}
+	return out
 }

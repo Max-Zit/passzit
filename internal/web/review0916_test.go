@@ -218,7 +218,7 @@ func TestAuthenticatorSecretPerSignIn(t *testing.T) {
 	}
 	owner.totp = mine
 	owner.must("POST", "/api/login/enroll", codeReq{Code: owner.code()}, nil)
-	if tf, err := e.st.GetTwoFactor(ctx, u.ID); err != nil || !tf.Enabled || tf.Secret != mine {
+	if tf, err := e.st.GetTwoFactor(ctx, u.ID); err != nil || !tf.Enabled || len(tf.Apps) != 1 || tf.Apps[0].Secret != mine {
 		t.Fatalf("stored: %v %v", tf.Enabled, err)
 	}
 	owner.login()

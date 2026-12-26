@@ -9,7 +9,8 @@ import {
 import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
 import { authFor, strength, isFileID, fetchFile, dropFile, unsure } from "./common.js";
-import { parse as totpParse, code as totpCode } from "./totp.js";
+import { parse as totpParse, code as totpCode, address as totpAddress } from "./totp.js";
+import { drawQR } from "./qr.js";
 
 import { initSharing, loadKnown, completePending, createVault, openVault as openVaultDialog, rotateBanner, canEditVault, vaultLabel, openShareService } from "./sharing.js";
 import { initSends, openSends, itemText } from "./sends.js";
@@ -18,7 +19,7 @@ import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./item.js";
 import { sourceOf } from "./creds.js";
-import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, tieSources, linkedBy } from "./credui.js";
+import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, usedBy, tieSources, linkedBy } from "./credui.js";
 import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, keyControls, newPassword, keepsCode, moreSignIns } from "./signins.js";
 import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange, isPicking, pick, itemBox, folderBox, mark, canMove } from "./arrange.js";
 import { initBulk, cleanUp } from "./bulk.js";
@@ -1085,13 +1086,14 @@ function drawRow(it, depth, extra) {
     // a secret of an item with several sign-ins: which one is asked
     const all = signIns(d).filter((s) => s.data.login);
     const copyBtn = (ic, label, key, done) => {
-      const of = all.filter((s) => s.data.login[key] || sourceOf(s.data));
+      const of = all.filter((s) => s.data.login[key] || (key === "totp" ? codeFrom(it, s) : sourceOf(s.data)));
       if (!of.length) return;
       const one = of.length === 1 || (!of.some((s) => sourceOf(s.data)) && new Set(of.map((s) => s.data.login[key])).size === 1);
       acts.append(rowBtn(ic, label, one ? () => done(of[0]) : (btn) => popMenu(btn, label, choices(of, done)), !one));
     };
     copyBtn("a-user", t("Copy the user name"), "username", (s) => copyOf(it, s.id, "username"));
     copyBtn("a-key", t("Copy the password"), "password", (s) => copyOf(it, s.id, "password"));
+    copyBtn("a-code", t("Copy the one-time code"), "totp", (s) => copyCode(it, s.id));
     if (canEditItem(it)) acts.append(rowBtn("a-edit", t("Edit"), () => { S.selected = it.id; startEdit(it); }));
   }
   acts.append(rowBtn("a-more", t("Details"), () => showDetails(it)));
@@ -1310,6 +1312,30 @@ async function copyOf(it, sign, what) {
   copy(v[what], what === "password");
 }
 
+// codeFrom tells whether the credentials a sign-in takes from elsewhere come
+// with an authenticator key, as far as that is known before a question.
+function codeFrom(it, s) {
+  const src = sourceOf(s.data);
+  if (!src) return false;
+  const f = usedBy(it, s.id, s.data);
+  return !!(f && f.data.login && f.data.login.totp);
+}
+
+// copyCode copies the current one-time code of a sign-in.
+async function copyCode(it, sign) {
+  const c = await credentialsFor(it, sign);
+  if (!c) return;
+  const key = (c.view.login || {}).totp;
+  if (!key) { toast(t("These credentials have no authenticator key."), true); return; }
+  let cfg = null;
+  try { cfg = totpParse(key); } catch (e) { /* below */ }
+  if (!cfg) { toast(t("Invalid authenticator key"), true); return; }
+  const now = await totpCode(cfg);
+  reportUse(it, "copy");
+  if (c.from) reportUse(c.from.it, "copy");
+  if (await copy(now.value, false, true)) toast(t("The code is copied. It is valid for %d more seconds.", now.remaining));
+}
+
 // sourceField says where the credentials of a sign-in come from and which
 // ones the user took.
 function sourceField(it, s) {
@@ -1320,6 +1346,7 @@ function sourceField(it, s) {
       it.deleted_at ? null : el("span", { class: "vtools" },
         el("button", { type: "button", class: "iconbtn sm", title: t("Copy the user name"), "aria-label": t("Copy the user name"), onclick: () => copyOf(it, s.id, "username") }, icon("user")),
         el("button", { type: "button", class: "iconbtn sm", title: t("Copy the password"), "aria-label": t("Copy the password"), onclick: () => copyOf(it, s.id, "password") }, icon("copy")),
+        codeFrom(it, s) ? el("button", { type: "button", class: "iconbtn sm", title: t("Copy the one-time code"), "aria-label": t("Copy the one-time code"), onclick: () => copyCode(it, s.id) }, icon("clock")) : null,
         linked && linked.data && !linked.deleted_at ? el("button", { type: "button", class: "iconbtn sm", title: t("Open these credentials"), "aria-label": t("Open these credentials"), onclick: () => showDetails(linked) }, icon("external")) : null,
         button(t("Use others…"), { class: "ghost sm", onclick: async () => { if (await credentialsFor(it, s.id, true)) render(); } }))));
 }
@@ -1331,7 +1358,7 @@ function signInFields(v) {
   if (l.username) rows.push(field(t("User name"), l.username, { copy: true }));
   if (l.password) rows.push(field(t("Password"), l.password, { copy: true, secret: true, mono: true }));
   for (const u of l.urls || []) rows.push(urlField(u));
-  if (l.totp) rows.push(totpField(l.totp));
+  if (l.totp) rows.push(totpField(l.totp, l.username));
   return rows;
 }
 
@@ -1468,14 +1495,15 @@ function urlField(u) {
 
 // totpField shows the current one-time code; one timer refreshes all shown codes.
 let totpTimer = 0;
-function totpField(secret) {
+function totpField(secret, user) {
   const item = curItem;
   let cfg = null;
   try { cfg = totpParse(secret); } catch (e) { /* shown as invalid */ }
   const v = el("code", { class: "vvalue mono totp", text: cfg ? "······" : t("Invalid authenticator key") });
   const left = el("small", { class: "muted" });
   const box = el("div", { class: "vfield" }, el("label", { text: t("One-time code") }), el("div", { class: "vline" }, v, left,
-    el("span", { class: "vtools" }, el("button", { type: "button", class: "iconbtn sm", title: t("Copy"), "aria-label": t("Copy"), onclick: async () => { if (cfg) { reportUse(item, "copy"); copy((await totpCode(cfg)).value, false); } } }, icon("copy")))));
+    el("span", { class: "vtools" }, el("button", { type: "button", class: "iconbtn sm", title: t("Copy"), "aria-label": t("Copy"), onclick: async () => { if (cfg) { reportUse(item, "copy"); copy((await totpCode(cfg)).value, false); } } }, icon("copy")),
+      cfg && !noShow && item && !item.deleted_at ? el("button", { type: "button", class: "iconbtn sm", title: t("Add to another phone"), "aria-label": t("Add to another phone"), onclick: () => showKeyQR(item, cfg, user) }, icon("qr")) : null)));
   if (cfg) {
     box.pzTotp = async () => {
       const c = await totpCode(cfg);
@@ -1493,6 +1521,24 @@ function totpField(secret) {
     }
   }
   return box;
+}
+
+// showKeyQR shows the authenticator key as a QR code, so that another phone
+// can make the same codes. It is the secret itself: for those who may see it.
+async function showKeyQR(it, cfg, user) {
+  const box = el("div", { class: "enroll-qr" }, el("p", { class: "muted", text: t("Loading…") }));
+  const d = el("dialog", { class: "dlg" },
+    el("div", { class: "row spread" }, el("h2", { text: t("Add to another phone") }), el("button", { type: "button", class: "iconbtn", title: t("Close"), "aria-label": t("Close"), onclick: () => d.close() }, icon("x"))),
+    el("p", { class: "muted", text: t("Scan this with the authenticator app of the other phone. Both then show the same codes. Whoever sees this picture can make the codes too.") }),
+    el("div", { class: "enroll" }, box,
+      el("div", null, el("p", { class: "small muted", text: t("Or enter this key by hand:") }), el("p", null, el("code", { class: "secret", text: cfg.secret.replace(/(.{4})/g, "$1 ").trim() })),
+        button(t("Copy the key"), { class: "secondary sm", icon: "copy", onclick: () => { reportUse(it, "copy"); copy(cfg.secret, true); } }))),
+    cfg.digits !== 6 || cfg.period !== 30 || cfg.algorithm !== "SHA-1" ? el("p", { class: "small muted", text: t("%d digits, a new code every %d seconds, %s", cfg.digits, cfg.period, cfg.algorithm) }) : null);
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+  reportUse(it, "show");
+  try { box.replaceChildren(await drawQR(totpAddress(cfg, itemName(it), user))); } catch (e) { box.replaceChildren(el("p", { class: "small muted", text: t("The QR code could not be made. Enter the key by hand.") })); }
 }
 
 // ---- editor

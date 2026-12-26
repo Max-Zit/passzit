@@ -23,7 +23,6 @@ import (
 
 	"golang.org/x/net/idna"
 
-	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/store"
 	"github.com/max-zit/passzit/internal/vaultcrypto"
 )
@@ -403,14 +402,10 @@ func (s *Server) confirmCode(r *http.Request, u *store.User, code, what string) 
 	if !u.TOTPEnabled {
 		return "Set up two-factor sign-in with an authenticator app first.", http.StatusBadRequest
 	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
+	_, ok, err := s.useTOTP(r.Context(), u.ID, code)
 	if err != nil {
 		s.log.Error("two-factor state", "err", err)
 		return "The server had a problem. Try again.", http.StatusInternalServerError
-	}
-	step, ok := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep)
-	if ok {
-		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
 	}
 	if !ok {
 		s.guard.fail(r.Context(), clientIP(r), u.Email, what)
