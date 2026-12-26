@@ -953,9 +953,12 @@ func (s *Store) EnableTOTP(ctx context.Context, userID int64, secret string, ste
 	if tag.RowsAffected() == 0 {
 		return errors.New("two-factor sign-in is already set up")
 	}
-	// (the reset removed the former apps; none may be left over)
-	if _, err := tx.Exec(ctx, `DELETE FROM authenticators WHERE user_id=$1`, userID); err != nil {
-		return err
+	// the second factor starts with this app alone: nothing added while the
+	// account had none (with the password only) becomes a way in
+	for _, q := range []string{`DELETE FROM authenticators WHERE user_id=$1`, `DELETE FROM webauthn_credentials WHERE user_id=$1`} {
+		if _, err := tx.Exec(ctx, q, userID); err != nil {
+			return err
+		}
 	}
 	if err := s.insertApp(ctx, tx, userID, "", secret, step); err != nil {
 		return err

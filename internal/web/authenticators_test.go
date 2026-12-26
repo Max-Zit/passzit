@@ -467,3 +467,72 @@ func TestFactorName(t *testing.T) {
 		t.Fatalf("%d characters", len([]rune(n)))
 	}
 }
+
+// The owner hears of wrong codes once a day while they go on, and when the
+// apps are closed.
+func TestWrongCodeWarnings(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	g := newLoginGuard(nil, func() time.Time { return now })
+	warned := map[int]bool{}
+	for i := 1; i <= maxWrongCodes+3; i++ {
+		now = now.Add(time.Minute)
+		if _, w := g.wrongCode("A@example.com"); w {
+			warned[i] = true
+		}
+	}
+	if len(warned) != 2 || !warned[warnWrongCodes] || !warned[maxWrongCodes] || !g.codesOver("a@example.com") {
+		t.Fatalf("warned at %v", warned)
+	}
+	now = now.Add(25 * time.Hour)
+	if g.codesOver("a@example.com") {
+		t.Fatal("still closed a day later")
+	}
+	n := 0
+	for i := 0; i < 60; i++ { // one every two hours, for five days
+		now = now.Add(2 * time.Hour)
+		if _, w := g.wrongCode("a@example.com"); w {
+			n++
+		}
+	}
+	if n < 4 || n > 6 {
+		t.Fatalf("%d mails in five days", n)
+	}
+}
+
+// Without an app a key is of no use; one that is there anyway does not
+// become a way in with the first app.
+func TestKeysNeedAnApp(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	admin := e.setupAdmin()
+	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
+	for i := 0; i < store.MaxSecurityKeys; i++ {
+		if err := e.st.AddSecurityKey(ctx, 1, "", store.SecurityKey{ID: fmt.Sprint("k", i), PublicKey: []byte{1}, Alg: -7}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st, _ := admin.do("POST", "/api/account/keys/start", admin.proof(admin.code()), nil); st != http.StatusConflict {
+		t.Fatalf("one key too many: %d", st)
+	}
+	u, _ := e.st.UserByEmail(ctx, bob.email)
+	if err := e.st.ResetTwoFactor(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddSecurityKey(ctx, u.ID, "", store.SecurityKey{ID: "planted", PublicKey: []byte{1}, Alg: -7}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.DevNo2FA = true
+	c := e.client()
+	c.email, c.pw = bob.email, bob.pw
+	c.login()
+	cur, _ := c.authKey(c.email, c.pw)
+	if st, _ := c.do("POST", "/api/account/keys/start", factorReq{CurrentAuth: cur}, nil); st != http.StatusConflict {
+		t.Fatalf("a key without an app: %d", st)
+	}
+	if err := e.st.EnableTOTP(ctx, u.ID, "JBSWY3DPEHPK3PXP", 1, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := e.st.SecurityKeys(ctx, u.ID); len(keys) != 0 {
+		t.Fatal("the planted key is a second factor now")
+	}
+}

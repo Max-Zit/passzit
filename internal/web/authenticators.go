@@ -28,6 +28,7 @@ const (
 	codeUsed               // right, but used before: not a guess, so not counted
 	codeBlocked            // too many wrong ones from the address or for the account
 	codeCapped             // authenticator codes are closed for the account today (maxWrongCodes)
+	codeClosed             // the same where only these codes are taken
 )
 
 func (c codeResult) text() string {
@@ -36,6 +37,8 @@ func (c codeResult) text() string {
 		return "This code was used already. Wait for the next one."
 	case codeBlocked:
 		return "Too many failed attempts. Try again later."
+	case codeClosed:
+		return "Too many wrong codes. Try again tomorrow, or after changing your master password."
 	case codeCapped:
 		return "Too many wrong codes. Use a recovery code or a security key, or try again tomorrow."
 	}
@@ -66,8 +69,12 @@ func (s *Server) tryCode(r *http.Request, u *store.User, code, what string, appO
 		return codeBlocked, "", nil
 	}
 	code = strings.TrimSpace(code)
-	if appOnly || len(strings.ReplaceAll(code, " ", "")) == 6 {
+	app := appOnly || len(strings.ReplaceAll(code, " ", "")) == 6
+	if app {
 		if s.guard.codesOver(u.Email) {
+			if appOnly {
+				return codeClosed, "", nil
+			}
 			return codeCapped, "", nil
 		}
 		a, res, err := s.useTOTP(ctx, u.ID, code)
@@ -87,7 +94,10 @@ func (s *Server) tryCode(r *http.Request, u *store.User, code, what string, appO
 		}
 	}
 	s.guard.fail(ctx, clientIP(r), u.Email, what)
-	if n := s.guard.wrongCode(u.Email); n == warnWrongCodes {
+	if !app {
+		return codeWrong, "", nil
+	}
+	if n, warn := s.guard.wrongCode(u.Email); warn {
 		// whoever gets this far has the password already
 		s.notifyUser(ctx, u.Email, u.Lang, mailText{Subject: "Wrong sign-in codes for your PassZit account",
 			Lines: [][]any{{"%d wrong two-factor codes were entered for your PassZit account (the last one from the address %s).", n, clientIP(r)},

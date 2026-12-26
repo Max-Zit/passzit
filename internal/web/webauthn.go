@@ -103,12 +103,20 @@ type createOptions struct {
 func (s *Server) apiKeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 	u, x := userFrom(r), sessionFrom(r)
 	var q factorReq
-	if !readJSON(w, r, 64<<10, &q) || !s.confirmFactor(w, r, q, "adding a security key", true) {
+	if !readJSON(w, r, 64<<10, &q) {
 		return
 	}
 	keys, err := s.store.SecurityKeys(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)
+		return
+	}
+	if len(keys) >= store.MaxSecurityKeys { // (before a recovery code is used up)
+		apiError(w, http.StatusConflict, "limit", s.msg(r, "at most 10 security keys"))
+		return
+	}
+	// (a key stands in for the code of an app: without an app it is of no use)
+	if !s.confirmFactor(w, r, q, "adding a security key", false) {
 		return
 	}
 	rp, _ := s.relyingParty(r)

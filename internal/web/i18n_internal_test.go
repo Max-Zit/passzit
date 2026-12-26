@@ -58,6 +58,9 @@ func uiTexts(t *testing.T) map[string]bool {
 	for _, k := range jsTexts {
 		out[k] = true
 	}
+	for c := codeWrong; c <= codeClosed; c++ {
+		out[c.text()] = true
+	}
 	for _, k := range mailTexts(t) {
 		out[k] = true
 	}

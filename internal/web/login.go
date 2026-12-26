@@ -938,10 +938,11 @@ type loginGuard struct {
 	now   func() time.Time
 	cfg   func(ctx context.Context) SecuritySettings
 
-	mu    sync.Mutex
-	ips   map[string][]time.Time
-	users map[string][]time.Time
-	codes map[string][]time.Time // wrong second factors, see wrongCode
+	mu     sync.Mutex
+	ips    map[string][]time.Time
+	users  map[string][]time.Time
+	codes  map[string][]time.Time // wrong second factors, see wrongCode
+	warned map[string]time.Time   // the last mail about them
 }
 
 const maxBlock = 7 * 24 * time.Hour
@@ -950,7 +951,7 @@ const maxBlock = 7 * 24 * time.Hour
 const maxTracked = 20000
 
 func newLoginGuard(st *store.Store, now func() time.Time) *loginGuard {
-	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{}, codes: map[string][]time.Time{}}
+	return &loginGuard{store: st, now: now, ips: map[string][]time.Time{}, users: map[string][]time.Time{}, codes: map[string][]time.Time{}, warned: map[string]time.Time{}}
 }
 
 func (g *loginGuard) settings(ctx context.Context) SecuritySettings {
@@ -1095,15 +1096,25 @@ const (
 	warnWrongCodes = 5 // the user hears of it
 )
 
-// wrongCode counts a wrong second factor and returns how many there were in
-// the last 24 hours. A sign-in that works does not clear them.
-func (g *loginGuard) wrongCode(username string) int {
-	k, since := strings.ToLower(username), g.now().Add(-24*time.Hour)
+// wrongCode counts a wrong authenticator code and returns how many there were
+// in the last 24 hours, and whether the user should hear of it: once a day
+// from the fifth on, and when the apps are closed. A sign-in that works does
+// not clear them.
+func (g *loginGuard) wrongCode(username string) (n int, warn bool) {
+	k, now := strings.ToLower(username), g.now()
+	since := now.Add(-24 * time.Hour)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	trim(g.codes, since)
-	g.codes[k] = append(prune(g.codes[k], since), g.now())
-	return len(g.codes[k])
+	g.codes[k] = append(prune(g.codes[k], since), now)
+	n = len(g.codes[k])
+	if warn = n == maxWrongCodes || n >= warnWrongCodes && !g.warned[k].After(since); warn {
+		if len(g.warned) >= maxTracked {
+			clear(g.warned)
+		}
+		g.warned[k] = now
+	}
+	return n, warn
 }
 
 func (g *loginGuard) codesOver(username string) bool {
@@ -1118,6 +1129,7 @@ func (g *loginGuard) forgetCodes(username string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.codes, strings.ToLower(username))
+	delete(g.warned, strings.ToLower(username))
 }
 
 // success clears the failures of the account that signed in. The count of

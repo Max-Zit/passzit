@@ -19,14 +19,19 @@ function box(title, ...parts) {
   const d = el("dialog", { class: "dlg" }, el("h2", { text: title }), err, form);
   d.addEventListener("close", () => d.remove());
   form.addEventListener("submit", (ev) => ev.preventDefault());
+  // what runs is not cancelled half-way: Escape waits like the buttons
+  let busy = false;
+  d.addEventListener("cancel", (ev) => { if (busy) ev.preventDefault(); });
   document.body.append(d);
   d.showModal();
   const run = async (work) => {
     showError(err, "");
     const all = [...form.querySelectorAll("button")];
+    busy = true;
     for (const b of all) b.disabled = true;
     await nextFrame();
-    try { await work(); } catch (e) { showError(err, e.message); } finally { for (const b of all) b.disabled = false; }
+    if (!d.open) return;
+    try { await work(); } catch (e) { showError(err, e.message); } finally { busy = false; for (const b of all) b.disabled = false; }
   };
   return { d, form, run };
 }
@@ -99,8 +104,8 @@ for (const b of apps) {
   }));
 }
 
-if (keysSupported()) {
-  addKey.hidden = false;
+if (totp && keysSupported()) {
+  addKey.hidden = Number(keys) >= 10;
   addKey.addEventListener("click", () => {
     const name = el("input", { name: "name", maxlength: 60, autocomplete: "off", placeholder: t("Name, e.g. YubiKey") });
     prove(t("Add a security key"), t("A security key (YubiKey, Titan …) or a passkey of this device (Windows Hello, Touch ID, Android) can replace the code of the authenticator app at sign-in. The authenticator app stays as a fallback."),
@@ -113,7 +118,7 @@ if (keysSupported()) {
         done();
       }, el("label", null, t("Name"), name));
   });
-} else document.getElementById("key-unsupported").hidden = false;
+} else if (totp) document.getElementById("key-unsupported").hidden = false;
 
 for (const b of document.querySelectorAll("[data-key-remove]")) {
   b.hidden = false;
