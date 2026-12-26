@@ -35,12 +35,10 @@ func extraDirs() []string {
 // with them; breaking away keeps the connection open). A console program
 // gets a window of its own.
 func startDetached(c *exec.Cmd, console bool) (*exec.Cmd, error) {
-	flags := uint32(windows.CREATE_NEW_PROCESS_GROUP)
 	if console {
-		flags |= windows.CREATE_NEW_CONSOLE
-	} else {
-		flags |= windows.DETACHED_PROCESS
+		return c, startConsole(c)
 	}
+	flags := uint32(windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS)
 	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags | windows.CREATE_BREAKAWAY_FROM_JOB}
 	if err := c.Start(); err == nil {
 		return c, nil
@@ -50,6 +48,37 @@ func startDetached(c *exec.Cmd, console bool) (*exec.Cmd, error) {
 	c2.Stdin = c.Stdin
 	c2.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
 	return c2, c2.Start()
+}
+
+// startConsole starts a console program in a window of its own. os/exec
+// always hands its child standard handles (NUL when none are set), and the
+// window then stays black: ssh neither shows anything nor takes a key. So
+// the process is created here without any, and Windows connects it to its
+// new console.
+func startConsole(c *exec.Cmd) error {
+	if c.Err != nil {
+		return c.Err
+	}
+	app, err := windows.UTF16PtrFromString(c.Path)
+	if err != nil {
+		return err
+	}
+	line := windows.ComposeCommandLine(append([]string{c.Path}, c.Args[1:]...))
+	for _, extra := range []uint32{windows.CREATE_BREAKAWAY_FROM_JOB, 0} { // a job may not allow breaking away
+		var cl *uint16 // CreateProcess may write to it: a fresh one each time
+		if cl, err = windows.UTF16PtrFromString(line); err != nil {
+			return err
+		}
+		si := windows.StartupInfo{}
+		si.Cb = uint32(unsafe.Sizeof(si))
+		var pi windows.ProcessInformation
+		if err = windows.CreateProcess(app, cl, nil, nil, false, windows.CREATE_NEW_CONSOLE|extra, nil, nil, &si, &pi); err == nil {
+			_ = windows.CloseHandle(pi.Thread)
+			_ = windows.CloseHandle(pi.Process)
+			return nil
+		}
+	}
+	return err
 }
 
 var (
