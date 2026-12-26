@@ -7,7 +7,8 @@
 // changes them to the vault key on this page, after a look at the person.
 import * as pz from "./crypto.js";
 import { t, api, el, icon, button, toast, confirmBox, copy, loadKeys, isFileID, safeFileType } from "./common.js";
-import { tidyItem, signIns } from "./item.js";
+import { tidyItem, signIns, hasKey } from "./item.js";
+import { sourceText } from "./credui.js";
 import { docPage, getFile } from "./docs.js";
 import { parse as totpParse, code as totpCode } from "./totp.js";
 import { loadKnown, keyCheck, remember } from "./sharing.js";
@@ -209,15 +210,23 @@ function grantedRows(d, from) {
   const connection = (c) => {
     if (c && c.tool) add(t("Remote connection"), c.tool.toUpperCase() + " · " + (c.user ? c.user + "@" : "") + (c.host || "") + (c.port ? ":" + c.port : ""));
   };
+  const sshRows = (k) => {
+    add(t("Public key"), k.publicKey);
+    add(t("Fingerprint"), k.fingerprint);
+    add(t("Private key"), k.privateKey, true);
+    add(t("Passphrase of the key"), k.passphrase, true);
+  };
   if (d.type === "login") {
     const signs = signIns(d);
     for (const s of signs) {
       const l = s.data.login || {}, c = s.data.connect;
-      if (signs.length > 1) out.push(el("h4", { text: l.username || (c && c.host) || t("(no user name)") }));
+      if (signs.length > 1) out.push(el("h4", { text: s.data.label || l.username || (c && c.host) || t("(no user name)") }));
+      add(t("Credentials"), sourceText(s.data));
       add(t("User name"), l.username);
       add(t("Password"), l.password, true);
       for (const u of l.urls || []) add(t("Website"), u);
       if (l.totp) out.push(codeRow(l.totp));
+      if (hasKey(s.data)) sshRows(s.data.ssh);
       connection(c);
     }
   }
@@ -237,13 +246,7 @@ function grantedRows(d, from) {
     add(t("User name"), p.username);
     add(t("Address"), [p.address1, p.address2, [p.postal, p.city].filter(Boolean).join(" "), p.state, p.country].filter(Boolean).join(", "));
   }
-  if (d.type === "sshkey" && d.ssh) {
-    const k = d.ssh;
-    add(t("Public key"), k.publicKey);
-    add(t("Fingerprint"), k.fingerprint);
-    add(t("Private key"), k.privateKey, true);
-    add(t("Passphrase of the key"), k.passphrase, true);
-  }
+  if (d.type === "sshkey" && d.ssh) sshRows(d.ssh);
   for (const f of d.fields || []) add(f.name || t("Field"), f.value, f.hidden);
   if (d.passkey) add(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · "));
   if (d.type !== "login") connection(d.connect);

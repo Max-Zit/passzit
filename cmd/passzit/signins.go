@@ -20,7 +20,7 @@ import (
 
 var (
 	ofLogin  = []string{"username", "password", "totp", "urls"}
-	ofSignIn = []string{"connect", "rotation", "history", "passwordChanged", "passwordChangedBy"}
+	ofSignIn = []string{"label", "connect", "ssh", "source", "rotation", "history", "passwordChanged", "passwordChangedBy"}
 	signInID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 )
 
@@ -193,7 +193,12 @@ func (r rawItem) holds() bool {
 	if _, ok := r.Data["passkey"].(map[string]any); ok {
 		return true
 	}
-	return len(r.urls()) > 0
+	return len(r.urls()) > 0 || r.Data["source"] != nil || r.hasKey()
+}
+
+// hasKey: it signs in with an SSH key.
+func (r rawItem) hasKey() bool {
+	return r.str("ssh", "privateKey") != "" || r.str("ssh", "publicKey") != ""
 }
 
 func (r rawItem) urls() (out []string) {
@@ -339,6 +344,9 @@ func (it *item) readSignIns(plain []byte) {
 	if json.Unmarshal(plain, &d) != nil {
 		return
 	}
+	if d["type"] == "login" {
+		it.From = sourceName(d)
+	}
 	all := rawItem{Data: d}.signIns()
 	if len(all) < 2 && all[0].Sign == "" {
 		return
@@ -353,9 +361,26 @@ func (it *item) readSignIns(plain []byte) {
 				x.Data.Connect = &connectData{Tool: r.str("connect", "tool"), Host: r.str("connect", "host")}
 				x.Data.Connect.Port, _ = strconv.Atoi(r.str("connect", "port"))
 			}
+			x.From = sourceName(r.Data)
 		}
 		it.Signs = append(it.Signs, x)
 	}
+}
+
+// sourceName says where the credentials of a sign-in are when it holds none:
+// each user takes their own, or those of another item ("source", creds.js).
+func sourceName(d map[string]any) string {
+	s, ok := d["source"].(map[string]any)
+	if d["source"] == nil {
+		return ""
+	}
+	if ok && s["kind"] == "item" {
+		if n, _ := s["name"].(string); n != "" {
+			return n
+		}
+		return "credentials of another item"
+	}
+	return "personal credentials"
 }
 
 // signIns are the item once for each of its sign-ins (at least one).

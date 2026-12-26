@@ -79,3 +79,6 @@ details.bypw > summary { cursor: pointer; font-size: 12px; color: var(--muted); 
 .forms { margin: 10px 0 4px; }
 .forms > summary { cursor: pointer; font-weight: 600; margin: 0 2px 8px; }
 .forms .av .ic { width: 16px; height: 16px; }
+.pick { max-height: 240px; margin-top: 6px; }
+.pick .check { flex: 1; min-width: 0; font-weight: 400; cursor: pointer; }
+.pick input[type=radio] { width: auto; flex: none; accent-color: var(--accent); }

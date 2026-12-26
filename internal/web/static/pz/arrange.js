@@ -3,7 +3,7 @@
 // "Move to…". Nothing moves without the question of the move dialog.
 import { t, el, icon, button, toast } from "./common.js";
 import { canEditVault, vaultLabel } from "./sharing.js";
-import { mergeDialog } from "./signins.js";
+import { bulkBar } from "./bulk.js";
 
 let C = null; // S, render, sync, saveItem, moveItem, and helpers of vault.js
 export function initArrange(ctx) { C = ctx; }
@@ -114,40 +114,87 @@ export function vaultGrid(root, nav, list) {
   applyLayout(root);
 }
 
-// ---- several items at once (Ctrl or Shift and a click)
+// ---- several items at once: with "Select" and the boxes, or Ctrl or Shift
+// and a click
 
 const marked = new Set();
 let anchor = "";
+let picking = false; // the boxes are shown
 
-// marks are the ids of the marked items that are still there.
-function marks() {
+export function isPicking() { return picking; }
+
+// pick shows the boxes or puts them away (with what is marked).
+export function pick(on) {
+  picking = on;
+  if (!on) marked.clear();
+  C.render();
+}
+
+// marks are the ids of the marked items that are still there: in the trash
+// those in the trash, elsewhere the others.
+export function marks() {
   for (const id of [...marked]) {
     const it = C.S.items.get(id);
-    if (!it || it.deleted_at || !it.data) marked.delete(id);
+    if (!it || !!it.deleted_at !== (C.S.view === "trash") || C.isFolder(it)) marked.delete(id);
   }
   return [...marked];
 }
 
 export function clearMarks() { marked.clear(); showMarks(); }
 
+// mark marks exactly these items.
+export function mark(ids) { marked.clear(); for (const id of ids) marked.add(id); showMarks(); }
+
+const shownRows = () => [...document.querySelectorAll("#vlist-items li[data-item]")];
+
+function box(state, label, onclick) {
+  return el("span", { class: "vbox" + (state === "true" || state === "mixed" ? " on" : ""), role: "checkbox", tabindex: "0", "aria-checked": state, "aria-label": label,
+    onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); onclick(ev); }, ondblclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+    onkeydown: (ev) => { if (ev.key === " " || ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); onclick(ev); } } });
+}
+const stateOf = (ids) => { const n = ids.filter((id) => marked.has(id)).length; return !n ? "false" : n === ids.length ? "true" : "mixed"; };
+const setBox = (b, ids) => { const s = stateOf(ids); b.setAttribute("aria-checked", s); b.classList.toggle("on", s !== "false"); };
+
+// itemBox is the box of an item's row, folderBox the one of a folder: it
+// marks everything in it.
+export function itemBox(it) {
+  return picking ? box(marked.has(it.id) ? "true" : "false", t("Select %s", C.itemName(it)), (ev) => clickItem({ ctrlKey: !ev.shiftKey, shiftKey: !!ev.shiftKey, box: true }, it.id)) : null;
+}
+const inFolder = (id) => tree(id).filter((x) => !C.isFolder(x)).map((x) => x.id);
+export function folderBox(f) {
+  if (!picking) return null;
+  const ids = inFolder(f.id);
+  return box(stateOf(ids), t("Select everything in %s", f.data.name || "?"), () => {
+    const now = inFolder(f.id), all = now.length > 0 && now.every((id) => marked.has(id));
+    for (const id of now) { if (all) marked.delete(id); else marked.add(id); }
+    showMarks();
+  });
+}
+
 function showMarks() {
-  const n = marks().length;
-  for (const li of document.querySelectorAll("#vlist-items li[data-item]")) li.classList.toggle("marked", marked.has(li.dataset.item));
+  const ids = marks(), rows = shownRows();
+  for (const li of rows) {
+    li.classList.toggle("marked", marked.has(li.dataset.item));
+    const b = li.querySelector(".vbox");
+    if (b) setBox(b, [li.dataset.item]);
+  }
+  for (const li of document.querySelectorAll("#vlist-items li[data-folder]")) { const b = li.querySelector(".vbox"); if (b) setBox(b, inFolder(li.dataset.folder)); }
   const bar = document.getElementById("vmarks");
   if (!bar) return;
-  bar.hidden = !n;
-  if (!n) { bar.replaceChildren(); return; }
-  const may = marks().some((id) => canMove(C.S.items.get(id)));
-  const merge = n > 1 && marks().every((id) => canMove(C.S.items.get(id)) && C.S.items.get(id).data.type === "login");
-  bar.replaceChildren(...[el("b", { text: t("%d selected", n) }),
-    may ? button(t("Move to…"), { class: "secondary sm", icon: "move", onclick: () => moveDialog({ items: marks() }) }) : null,
-    merge ? button(t("Merge into one item"), { class: "secondary sm", icon: "layers", onclick: () => mergeDialog(marks()) }) : null,
-    button(t("Clear the selection"), { class: "ghost sm", icon: "x", onclick: clearMarks })].filter(Boolean));
+  bar.hidden = !ids.length && !picking;
+  if (bar.hidden) { bar.replaceChildren(); return; }
+  const here = rows.map((li) => li.dataset.item), seen = new Set(here), away = ids.filter((id) => !seen.has(id)).length;
+  const all = box(here.length ? stateOf(here) : "false", t("Select all shown items"), () => {
+    const every = here.length > 0 && here.every((id) => marked.has(id));
+    for (const id of here) { if (every) marked.delete(id); else marked.add(id); }
+    showMarks();
+  });
+  bulkBar(bar, all, ids, here.length, away);
 }
 
 // markBar is the line above the list with what is marked.
 export function markBar() {
-  const bar = el("div", { class: "vmarks", id: "vmarks", role: "status", hidden: true });
+  const bar = el("div", { class: "vmarks", id: "vmarks", role: "toolbar", "aria-label": t("Selected items"), hidden: true });
   queueMicrotask(showMarks);
   return bar;
 }
@@ -157,20 +204,20 @@ export function refreshMarks() { showMarks(); }
 // clickItem marks with Ctrl (Cmd) or Shift and reports whether the click
 // was that; a plain click ends the marking.
 export function clickItem(ev, id) {
-  if (!(ev.ctrlKey || ev.metaKey || ev.shiftKey)) {
+  // while the boxes are shown a plain click marks, and Shift adds
+  if (!(ev.ctrlKey || ev.metaKey || ev.shiftKey || picking)) {
     anchor = id;
     if (marked.size) clearMarks();
     return false;
   }
-  if (C.S.view === "trash") return true;
-  const rows = [...document.querySelectorAll("#vlist-items li[data-item]")].map((li) => li.dataset.item);
+  const rows = shownRows().map((li) => li.dataset.item);
   const a = rows.indexOf(anchor), b = rows.indexOf(id);
   if (ev.shiftKey && a >= 0 && b >= 0) {
-    if (!ev.ctrlKey && !ev.metaKey) marked.clear();
+    if (!ev.ctrlKey && !ev.metaKey && !picking) marked.clear();
     for (const x of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) marked.add(x);
   } else {
     // the item clicked before counts too: that is what "one more" means
-    if (ev.type === "click" && !marked.size && a >= 0 && anchor !== id) marked.add(anchor);
+    if (ev.type === "click" && !picking && !marked.size && a >= 0 && anchor !== id) marked.add(anchor);
     if (marked.has(id)) marked.delete(id); else marked.add(id);
     anchor = id;
   }
@@ -178,7 +225,7 @@ export function clickItem(ev, id) {
   return true;
 }
 
-document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && marked.size && !document.querySelector("dialog[open]")) clearMarks(); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && (marked.size || picking) && !menu && C.S.keys && !document.querySelector("dialog[open]")) { if (marked.size) clearMarks(); else pick(false); } });
 
 // ---- dragging
 
@@ -188,7 +235,7 @@ let late = false;   // a render waits for the end of the drag
 // holdRender keeps the list as it is while something is dragged over it.
 export function holdRender() { if (dragged) late = true; return !!dragged; }
 
-function canMove(it) { return !!(it && it.data && !it.deleted_at && C.canEditItem(it)); }
+export function canMove(it) { return !!(it && it.data && !it.deleted_at && C.canEditItem(it)); }
 
 function dropMarks() { for (const x of document.querySelectorAll(".vdrop")) x.classList.remove("vdrop"); }
 
@@ -426,6 +473,7 @@ export function moveDialog(what, toVault, toFolder) {
 // leaveArrange forgets what is marked, dragged and open (the vault locks).
 export function leaveArrange() {
   marked.clear();
+  picking = false;
   anchor = "";
   dragged = null;
   late = false;
@@ -452,7 +500,7 @@ export function popMenu(btn, head, entries) {
   const box = el("div", { class: "vmenu", role: "menu", "aria-label": head }, el("p", { class: "vmenu-head", role: "presentation", text: head }), ...entries.map((l) => el("a", l.href
     ? { role: "menuitem", href: l.href, target: "_blank", rel: "noopener noreferrer", title: l.href, onclick: () => setTimeout(closeMenu, 0) }
     : { role: "menuitem", href: "#", onclick: (ev) => { ev.preventDefault(); closeMenu(); btn.focus(); l.onclick(); } },
-    l.href ? icon("globe") : null, ...(l.tags || []), el("span", { text: l.text }), l.sub ? el("small", { text: l.sub }) : null)));
+    l.href ? icon("globe") : l.icon ? icon(l.icon) : null, ...(l.tags || []), el("span", { text: l.text }), l.sub ? el("small", { text: l.sub }) : null)));
   box.addEventListener("keydown", (ev) => {
     const as = [...box.querySelectorAll("a")], i = as.indexOf(document.activeElement);
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); as[(i + (ev.key === "ArrowDown" ? 1 : as.length - 1)) % as.length].focus(); }

@@ -47,6 +47,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/max-zit/passzit"
 	"github.com/max-zit/passzit/internal/vaultcrypto"
 )
 
@@ -65,6 +66,7 @@ const usage = `PassZit command line client %s
   passzit rotate --accept-vaults                   choose the shared vaults rotate --due may work in (asked once per vault)
   passzit status                                   server, account, locked or not
   passzit logout                                   sign this computer out
+  passzit licenses                                 the license of PassZit and of its libraries
 
 --login picks one of several sign-ins of an item by its user name; kind and
 address can be added to it (ssh:admin, web:admin@10.0.0.1:8443).
@@ -97,6 +99,8 @@ func main() {
 		err = cmdStatus()
 	case "logout":
 		err = cmdLogout()
+	case "licenses", "--licenses":
+		fmt.Println(passzit.Notices())
 	case "version", "--version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -522,6 +526,7 @@ type item struct {
 	Personal  bool   // in the own personal vault
 	Signs     []item // with several sign-ins: the item as each of them
 	Sign      string // the id of that sign-in ("": the main one)
+	From      string // it holds no credentials; where they are (sourceName)
 }
 
 type itemData struct {
@@ -613,6 +618,9 @@ func (it item) where() string {
 }
 
 func (it item) user() string {
+	if it.From != "" {
+		return "(" + it.From + ")"
+	}
 	if it.Data.Login != nil {
 		return it.Data.Login.Username
 	}
@@ -759,6 +767,9 @@ func cmdGet(args []string) error {
 		return err
 	}
 	l := it.Data.Login
+	if it.From != "" && (what == "password" || what == "username" || what == "totp") {
+		return fmt.Errorf("this sign-in holds no credentials of its own (%s); get them from their own item", safe(it.From, false))
+	}
 	// "use" rights: fill and copy (password, user name, code, address), as
 	// in the web vault; notes and the whole item are not shown
 	hidden := errors.New("you may use this item, not read it: your rights in its vault are \"Connect and fill\"")

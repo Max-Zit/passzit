@@ -34,6 +34,9 @@ EV=$(tr -d "[:space:]" < extension/VERSION)
 go run ./tools/extpack -version "$EV" >/dev/null
 # Licenses of everything linked into the programs (fails on an unknown license).
 go run ./tools/licenses -out THIRD_PARTY_LICENSES.md "dist/passzit-server-$V-linux-amd64" "dist/passzit-server-$V-linux-arm64" "dist/passzit-server-$V-windows-amd64.exe" "dist/passzit-helper-$V-windows-amd64.exe" "dist/passzit-cli-$V-linux-amd64" "dist/passzit-cli-$V-windows-amd64.exe" ./tools/argon2wasm ./tools/qrwasm
+# the programs carry this file themselves (licenses.go): it must be the one
+# they were built with
+git diff --quiet HEAD -- THIRD_PARTY_LICENSES.md || { echo "THIRD_PARTY_LICENSES.md changed: commit it and build again" >&2; exit 1; }
 cp THIRD_PARTY_LICENSES.md "dist/THIRD_PARTY_LICENSES-$V.md"
 
 # The MaxZit Launcher comes from the newest WatchZit release (built there);

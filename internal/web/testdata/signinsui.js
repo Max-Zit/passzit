@@ -137,6 +137,7 @@ try {
   await gone("closed");
   d = await edit("One");
   await press("Add another sign-in");
+  (await menu()).querySelectorAll("a")[1].click();
   box = await until("the new sign-in", () => d.querySelector(".vsignbox"));
   step("the address is taken over", box.querySelector("[name=s_connect_host]").value === "10.0.0.2" && box.querySelector("[name=s_kind]").value === "ssh", box.querySelector("[name=s_connect_host]").value);
   type(box.querySelector("[name=s_username]"), "sshuser");
@@ -148,8 +149,9 @@ try {
   type(box.querySelector("[name=s_connect_host]"), "10.0.0.2");
   // one added and left empty is not kept
   await press("Add another sign-in");
+  (await menu()).querySelectorAll("a")[3].click();
   const last = [...d.querySelectorAll(".vsignbox")].pop();
-  type(last.querySelector("[name=s_kind]"), "cred");
+  step("credentials without an address", last.querySelector("[name=s_kind]").value === "cred" && !shown(last.querySelector("[name=s_connect_host]")));
   await press("Save");
   await gone("saved");
   step("the tag of the new one", tags("One") === "SSH,Web", tags("One"));

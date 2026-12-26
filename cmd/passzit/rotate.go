@@ -83,7 +83,9 @@ func (r rawItem) str(path ...string) string {
 
 func (r rawItem) rotation() *rotation {
 	m, ok := r.Data["rotation"].(map[string]any)
-	if !ok {
+	// no password of its own to change: it belongs to another item, or the
+	// sign-in is with a key
+	if !ok || r.Data["source"] != nil || r.hasKey() {
 		return nil
 	}
 	b, _ := json.Marshal(m)

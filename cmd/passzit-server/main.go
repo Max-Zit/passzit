@@ -27,6 +27,7 @@ import (
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/max-zit/passzit"
 	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/backup"
 	"github.com/max-zit/passzit/internal/helper"
@@ -78,6 +79,7 @@ func run() error {
 	certCmd := flag.String("certificate", "", "info: show the console certificate; self: use the self-signed one again (e.g. after a broken upload); then exit")
 	unblock := flag.String("unblock-ip", "", "lift the sign-in block of an address (or \"all\") and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	showLicenses := flag.Bool("licenses", false, "print the license and the licenses of the built-in libraries and exit")
 	runHelper := flag.Bool("helper", false, "root helper: handle a request of the console (updates, time zone, network) and exit; started by passzit-helper.service")
 	restoreFile := flag.String("restore", "", "restore this backup file (database and data files) and exit; stop the server first")
 	restorePass := flag.String("restore-passphrase-file", "", "file with the passphrase of the backup (or set PASSZIT_BACKUP_PASSPHRASE)")
@@ -88,6 +90,10 @@ func run() error {
 
 	if *showVersion {
 		fmt.Println("passzit-server", version)
+		return nil
+	}
+	if *showLicenses {
+		fmt.Println(passzit.Notices())
 		return nil
 	}
 	if *healthcheck {

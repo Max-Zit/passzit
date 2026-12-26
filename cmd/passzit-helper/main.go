@@ -5,6 +5,7 @@
 //
 //	passzit-helper install --chrome-id <id> [--chrome-id <id>] [--firefox]
 //	passzit-helper uninstall
+//	passzit-helper licenses
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/max-zit/passzit"
 	"github.com/max-zit/passzit/internal/connect"
 )
 
@@ -36,6 +38,9 @@ func main() {
 			return
 		case "-version", "--version", "version":
 			fmt.Println("passzit-helper", version)
+			return
+		case "licenses", "-licenses", "--licenses":
+			fmt.Println(passzit.Notices())
 			return
 		}
 	}

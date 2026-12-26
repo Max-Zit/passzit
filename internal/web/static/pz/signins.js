@@ -2,10 +2,14 @@
 // connections, websites), the parts of the editor for a sign-in, further
 // sign-ins of an item, and "Merge into one item". The shape of the data is
 // in item.js.
-import { t, el, icon, button, toast, dropFile, unsure } from "./common.js";
+import { t, el, icon, button, toast, confirmBox, dropFile, unsure } from "./common.js";
 import { parse as totpParse } from "./totp.js";
 import { readQR, authenticatorKeys } from "./qr.js";
-import { signIns, signInData, MAX_SIGNINS } from "./item.js";
+import { signIns, signInData, hasKey, MAX_SIGNINS } from "./item.js";
+import { sourceOf } from "./creds.js";
+import { sourceControls, sourceText } from "./credui.js";
+import { popMenu } from "./arrange.js";
+import { generate as sshGenerate, fingerprint as sshFingerprint } from "./sshkey.js";
 import { vaultLabel } from "./sharing.js";
 
 let C = null; // S, render, sync, saveItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, avatar, safeHref, hostOf
@@ -20,7 +24,8 @@ export const KIND_ICONS = { web: "globe", cred: "idcard", rdp: "monitor", ssh: "
 export const TOOL_NAMES = { rdp: "RDP", ssh: "SSH", winscp: "WinSCP", winbox: "WinBox", vnc: "VNC", telnet: "Telnet" };
 
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-const toolOf = (d) => (d.connect && own(TOOL_NAMES, d.connect.tool) ? d.connect.tool : "");
+// (a sign-in with a key is named by the key)
+const toolOf = (d) => (hasKey(d) ? "sshkey" : d.connect && own(TOOL_NAMES, d.connect.tool) ? d.connect.tool : "");
 const hasSite = (d) => !!(d.login && (d.login.urls || []).some(Boolean));
 
 // kindsOf lists the kinds of an item (KIND_ICONS keys) by what is filled
@@ -40,7 +45,7 @@ function kindsOfOne(v) { return kindsOf(v.logins ? Object.assign({}, v, { logins
 
 // kindTag is the short word for a kind next to a name.
 export function kindTag(k) {
-  const word = own(TOOL_NAMES, k) ? TOOL_NAMES[k] : { web: "Web", cred: t("Login"), sshkey: t("SSH key"), note: t("Secure note"), card: t("Card"), identity: t("Identity") }[k];
+  const word = own(TOOL_NAMES, k) ? TOOL_NAMES[k] : { web: "Web", cred: t("Credentials"), sshkey: t("SSH key"), note: t("Secure note"), card: t("Card"), identity: t("Identity") }[k];
   return word ? el("span", { class: "vtag", dataset: { kind: k }, text: word }) : null;
 }
 
@@ -70,29 +75,32 @@ export function sitesOf(d) {
   return out;
 }
 
-// usersOf are the user names of an item, each once.
-export function usersOf(d) { return d && d.type === "login" ? [...new Set(signIns(d).map((s) => (s.data.login || {}).username).filter(Boolean))] : []; }
+// usersOf are the user names of an item, each once; for a sign-in without
+// credentials of its own, where they come from.
+export function usersOf(d) { return d && d.type === "login" ? [...new Set(signIns(d).map((s) => sourceText(s.data) || (s.data.login || {}).username).filter(Boolean))] : []; }
 
 // searchText is what the search looks through, in lower case.
 export function searchText(d) {
   const parts = [d.name, d.notes];
   for (const s of signIns(d)) {
     const l = s.data.login || {}, c = s.data.connect || {};
-    parts.push(l.username, ...(l.urls || []), c.host, c.user);
+    parts.push(l.username, ...(l.urls || []), c.host, c.user, s.data.label, (sourceOf(s.data) || {}).name);
   }
   return parts.filter(Boolean).join("\n").toLowerCase();
 }
 
-// signInName tells the sign-ins of an item apart: the user name, else where
-// it goes.
-export function signInName(v) {
+// signInName tells the sign-ins of an item apart: its own name, the user
+// name, else where it goes.
+export function signInName(v) { return v.label || userName(v); }
+
+function userName(v) {
   const l = v.login || {};
-  return l.username || (v.connect && v.connect.host) || C.hostOf((l.urls || [])[0]) || t("(no user name)");
+  return sourceText(v) || l.username || (v.connect && (v.connect.user || v.connect.host)) || C.hostOf((l.urls || [])[0]) || t("(no user name)");
 }
 
 // choices are the entries of a menu with one line for each sign-in.
 export function choices(list, act) {
-  const names = list.map((s) => signInName(s.data));
+  const names = list.map((s) => (s.data.label ? s.data.label + " · " : "") + userName(s.data));
   return list.map((s, i) => {
     const again = names.indexOf(names[i]) !== names.lastIndexOf(names[i]);
     const where = (s.data.connect && s.data.connect.host) || C.hostOf(((s.data.login || {}).urls || [])[0]);
@@ -197,73 +205,136 @@ function newID() {
   return Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const PARTS = ["label", "connect", "ssh", "source", "rotation", "history", "passwordChanged", "passwordChangedBy"];
+
 function entryOf(id, v) {
   const l = v.login || {};
   const e = { id, username: l.username || "", password: l.password || "", totp: l.totp || "", urls: (l.urls || []).slice() };
-  for (const k of ["connect", "rotation", "history", "passwordChanged", "passwordChangedBy"]) if (v[k] !== undefined && v[k] !== null) e[k] = v[k];
+  for (const k of PARTS) if (v[k] !== undefined && v[k] !== null && v[k] !== "") e[k] = v[k];
   return e;
 }
 
-const filled = (v) => { const l = v.login || {}; return !!(l.username || l.password || l.totp || (l.urls || []).some(Boolean) || (v.connect && v.connect.tool)); };
+// setMain makes v the main sign-in of the data d.
+function setMain(d, v) {
+  d.login = v.login || { username: "", password: "", totp: "", urls: [] };
+  for (const k of PARTS) { if (v[k] === undefined || v[k] === null) delete d[k]; else d[k] = v[k]; }
+  if (!d.history) d.history = [];
+}
+
+const filled = (v) => { const l = v.login || {}; return !!(l.username || l.password || l.totp || (l.urls || []).some(Boolean) || (v.connect && v.connect.tool) || hasKey(v)); };
+
+// asLogin is an SSH key item as an item with sign-ins: the key becomes the
+// first of its list, where programs that do not know keys in the list leave
+// it alone, and its main sign-in stays empty. Other items as they are.
+export function asLogin(d) {
+  if (d.type !== "sshkey") return d;
+  const out = Object.assign({}, d, { type: "login" });
+  delete out.ssh;
+  const c = d.connect ? Object.assign({}, d.connect) : null;
+  if (c) delete c.user;
+  setMain(out, { history: [] });
+  out.logins = [entryOf(newID(), { login: { username: (d.connect || {}).user || "" }, connect: c, ssh: d.ssh })];
+  return out;
+}
+
+// keyControls are the fields of an SSH key pair.
+export function keyControls(k, name) {
+  const priv = el("textarea", { name: "privateKey", rows: 5, class: "mono", spellcheck: "false" }, k.privateKey || "");
+  const pub = el("textarea", { name: "publicKey", rows: 2, class: "mono", spellcheck: "false" }, k.publicKey || "");
+  const pass = el("input", { name: "passphrase", value: k.passphrase || "", type: "password", autocomplete: "off", spellcheck: "false" });
+  const fp = el("small", { class: "muted mono", text: k.fingerprint || "" });
+  pub.addEventListener("input", async () => { fp.textContent = await sshFingerprint(pub.value); });
+  return {
+    node: el("div", { class: "stack" },
+      button(t("Generate an Ed25519 key"), { class: "secondary sm", icon: "key", onclick: async () => {
+        if ((priv.value || pub.value) && !(await confirmBox(t("Replace the key in this item with a new one?"), t("Generate"), true))) return;
+        const g = await sshGenerate(name() || "passzit");
+        priv.value = g.privateKey; pub.value = g.publicKey; fp.textContent = g.fingerprint;
+      } }),
+      el("label", null, t("Private key"), priv), el("label", null, t("Public key"), pub, fp), el("label", null, t("Passphrase of the key"), pass)),
+    value: async () => ({ privateKey: priv.value.trim() ? priv.value.trim() + "\n" : "", publicKey: pub.value.trim(), passphrase: pass.value, fingerprint: await sshFingerprint(pub.value) }),
+  };
+}
 
 // moreSignIns is the part of the editor with the further sign-ins of an
 // item. main() tells the websites and the address of the main one, for a
-// new sign-in to the same device.
+// new sign-in to the same device, and the item and vault it is edited for.
 export function moreSignIns(d, main, onChange) {
   const box = el("div", { class: "signins" });
   const blocks = [];
-  const add = button(t("Add another sign-in"), { class: "secondary sm vaddsign", icon: "plus", onclick: () => {
+  const NEW = [["web", t("Website login")], ["ssh", t("SSH with a password")], ["sshkey", t("SSH key")], ["cred", t("Credentials")], ...TOOLS.filter(([v]) => v !== "ssh")];
+  const addKind = (kind) => {
     if (blocks.length + 1 >= MAX_SIGNINS) { toast(t("An item holds at most %d sign-ins.", MAX_SIGNINS), true); return; }
-    const m = main();
-    const host = m.host || C.hostOf(m.urls[0]).replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
-    const site = !!m.tool && !m.urls.length;
-    const b = block({ id: "", urls: site ? [host ? "https://" + (host.includes(":") ? "[" + host + "]" : host) : ""] : [], connect: site ? null : { tool: "ssh", host, port: 0 } }, true);
+    // the address of the others: the same device
+    const m = main(), at = [m, ...blocks.map((b) => b.address())];
+    const host = at.map((x) => x.host || C.hostOf(x.urls[0]).replace(/:\d+$/, "").replace(/^\[|\]$/g, "")).find(Boolean) || "";
+    const b = block({ id: "", urls: kind === "web" ? [host ? "https://" + (host.includes(":") ? "[" + host + "]" : host) : ""] : [],
+      connect: kind === "web" || kind === "cred" ? null : { tool: kind === "sshkey" ? "ssh" : kind, host, port: 0 } }, kind);
     b.box.scrollIntoView({ block: "nearest" });
-    b.login.user.focus();
-  } });
+    b.login.user.focus({ preventScroll: true });
+  };
+  const add = button(t("Add another sign-in"), { class: "secondary sm vaddsign", icon: "plus",
+    onclick: () => popMenu(add, t("Add another sign-in"), NEW.map(([k, label]) => ({ icon: kindIcon(k), text: label, onclick: () => addKind(k) }))) });
+  add.setAttribute("aria-haspopup", "menu");
   const count = () => {
-    blocks.forEach((b, i) => { b.title.textContent = t("Sign-in %d", i + 2); });
-    onChange(blocks.length);
+    const first = onChange(blocks.length) ? 2 : 1; // the main one is the first when it is shown
+    blocks.forEach((b, i) => { b.title.textContent = t("Sign-in %d", i + first); });
   };
   const block = (e, isNew) => {
     const cn = e.connect || {}, guess = isNew ? (e.urls || [])[0] || "" : "";
-    const kind = el("select", { name: "s_kind", onchange: () => show() }, el("option", { value: "web" }, t("Website login")), ...TOOLS.map(([v, l]) => el("option", { value: v, selected: cn.tool === v }, l)),
-      el("option", { value: "cred", selected: !cn.tool && !(e.urls || []).length }, t("Credentials")));
-    const login = loginControls(Object.assign({}, e, { urls: !cn.tool && !(e.urls || []).length ? [""] : e.urls }), "s_");
+    const is = isNew || (hasKey(e) ? "sshkey" : own(TOOL_NAMES, cn.tool) ? cn.tool : (e.urls || []).some(Boolean) ? "web" : "cred");
+    const kind = el("select", { name: "s_kind", onchange: () => show() }, ...[["web", t("Website login")], ...TOOLS, ["sshkey", t("SSH key")], ["cred", t("Credentials")]].map(([v, l]) => el("option", { value: v, selected: is === v }, l)));
+    const label = el("input", { name: "s_label", value: e.label || "", maxlength: 100, autocomplete: "off", placeholder: t("for example Hypervisor console") });
+    const login = loginControls(Object.assign({}, e, { urls: is === "web" && !(e.urls || []).length ? [""] : e.urls }), "s_");
     const con = connectControls(cn, e.rotation || {}, "s_");
+    const key = keyControls(e.ssh || {}, () => main().name);
+    const source = sourceControls(e, "s_", () => { const m = main(); return { it: m.it, sign: e.id, vault: m.vault, view: { connect: { tool: toolNow() } } }; }, () => show());
+    const toolNow = () => (kind.value === "sshkey" ? "ssh" : own(TOOL_NAMES, kind.value) ? kind.value : "");
     const title = el("b");
     const tags = el("span", { class: "row vtags" });
     const address = el("div", { class: "grid2" }, el("label", null, t("Address"), con.host), el("label", null, t("Port"), con.port));
     const rot = el("div", { class: "stack" }, con.rotationRow, con.last);
+    const names = el("div", { class: "grid2" }, login.userRow, login.passRow);
     const b = {
       login, title,
+      address: () => ({ host: toolNow() ? con.host.value.trim() : "", urls: kind.value === "web" ? login.urls() : [] }),
       box: el("fieldset", { class: "box vsignbox" }, el("div", { class: "row vsignhead" }, tags, title,
         el("button", { type: "button", class: "iconbtn sm", title: t("Remove this sign-in"), "aria-label": t("Remove this sign-in"), onclick: () => { blocks.splice(blocks.indexOf(b), 1); b.box.remove(); count(); } }, icon("a-trash"))),
-      el("label", null, t("Kind"), kind), address, el("div", { class: "grid2" }, login.userRow, login.passRow), login.urlsPart, login.totpRow, rot),
+      el("div", { class: "grid2" }, el("label", null, t("Kind"), kind), el("label", null, t("Name (optional)"), label)), address, source.node, names, login.urlsPart, login.totpRow, key.node, rot),
       // value is the entry for the item, null for one with nothing in it
-      value(old) {
+      async value(old) {
         const was = e.id ? signInData(old, e.id) : null;
-        const v = { login: login.value(was && was.login) };
-        const tool = own(TOOL_NAMES, kind.value) ? kind.value : "";
-        if (tool) {
+        const v = { login: login.value(was && was.login) }, isKey = kind.value === "sshkey";
+        const tool = toolNow(), src = isKey ? null : source.value();
+        // a hidden field keeps nothing: what the user does not see is gone
+        // (the password goes into the history)
+        if (isKey) { Object.assign(v.login, { password: "", totp: "" }); v.ssh = await key.value(); }
+        if (src) { Object.assign(v.login, { username: "", password: "", totp: "" }); v.source = src; }
+        if (tool && (!isKey || con.host.value.trim())) {
           v.connect = con.connect(tool);
-          const r = con.rotation();
+          const r = isKey || src ? null : con.rotation();
           if (r) v.rotation = r;
         }
+        if (label.value.trim()) v.label = label.value.trim();
         if (!filled(v)) return null;
         if (was) { v.passwordChanged = was.passwordChanged; v.passwordChangedBy = was.passwordChangedBy; }
         const changed = newPassword(was, v);
         // what a later version keeps in it stays
         const before = e.id ? (old.logins || []).find((x) => x.id === e.id) || {} : {};
         const entry = Object.assign({}, before, entryOf(e.id || newID(), v));
-        if (!v.connect) delete entry.connect;
-        if (!v.rotation) delete entry.rotation;
+        for (const k of ["label", "connect", "ssh", "source", "rotation"]) if (!v[k]) delete entry[k];
         return { entry, changed };
       },
     };
     const show = () => {
-      const tool = own(TOOL_NAMES, kind.value);
-      address.hidden = rot.hidden = !tool;
+      const tool = !!toolNow(), isKey = kind.value === "sshkey", mine = isKey || source.own();
+      address.hidden = !tool;
+      rot.hidden = !tool || isKey || !mine;
+      source.node.hidden = isKey;
+      key.node.hidden = !isKey;
+      names.hidden = !mine;
+      login.passRow.hidden = isKey;
+      login.totpRow.hidden = isKey || names.hidden;
       // a device login keeps the websites it has; the guess of a new one goes
       if (kind.value !== "web" && guess && login.urls().join() === guess) login.urlsPart.querySelector(".rows").replaceChildren();
       login.urlsPart.hidden = kind.value !== "web" && !login.urls().length;
@@ -276,21 +347,33 @@ export function moreSignIns(d, main, onChange) {
     if (isNew) count();
     return b;
   };
-  for (const e of Array.isArray(d.logins) ? d.logins : []) block(e, false);
+  for (const e of Array.isArray(d.logins) ? d.logins : []) block(e, "");
   count();
   return {
     node: el("div", { class: "stack" }, box, el("div", null, add)),
+    count: () => blocks.length,
     // into puts the sign-ins into the item to save (its main one is filled
     // in already) and reports whether a password was replaced
-    into(out, old) {
-      const made = blocks.map((b) => b.value(old || {})).filter(Boolean);
-      const list = made.map((x) => x.entry);
-      // an empty main sign-in gives its place to the first of the others
+    async into(out, old) {
+      const made = [];
+      for (const b of blocks) { const x = await b.value(old || {}); if (x) made.push(x); }
+      let list = made.map((x) => x.entry);
+      if (out.type === "sshkey") {
+        // a key item with a further sign-in: the key moves into the list
+        if (!list.length) return false;
+        const as = asLogin(out);
+        for (const k of Object.keys(out)) delete out[k];
+        Object.assign(out, as);
+        list = as.logins.concat(list);
+      }
+      // an empty main sign-in gives its place to the first of the others;
+      // with a key among them they all stay in the list, in their order
       if (list.length && !filled(out) && !out.passkey) {
-        const v = signInData({ type: "login", logins: list }, list[0].id);
-        for (const k of ["login", "connect", "rotation", "history", "passwordChanged", "passwordChangedBy"]) { if (v[k] === undefined) delete out[k]; else out[k] = v[k]; }
-        if (!out.history) out.history = [];
-        list.shift();
+        if (list.some(hasKey)) setMain(out, {});
+        else {
+          setMain(out, signInData({ type: "login", logins: list }, list[0].id));
+          list.shift();
+        }
       }
       if (list.length) out.logins = list; else delete out.logins;
       return made.some((x) => x.changed);
@@ -318,27 +401,27 @@ function mergedName(names) {
 // sign-ins, notes, fields and files.
 export function mergePlan(items) {
   if (items.length < 2) return { error: "" };
-  if (items.some((i) => i.data.type !== "login")) return { error: t("Only logins can be merged.") };
+  if (items.some((i) => i.data.type !== "login" && i.data.type !== "sshkey")) return { error: t("Only logins and SSH keys can be merged.") };
   if (new Set(items.map((i) => i.vault_id)).size > 1) return { error: t("The items are in different vaults. Move them into one vault first.") };
   if (items.filter((i) => i.data.passkey).length > 1) return { error: t("More than one of the items has a passkey; an item can hold only one.") };
   if (items.filter((i) => i.data.doc).length > 1) return { error: t("More than one of the items has documentation; an item can hold only one.") };
   const keep = items.find((i) => i.data.doc) || items.find((i) => i.data.passkey) || items.find((i) => hasSite(i.data)) || items[0];
-  const data = JSON.parse(JSON.stringify(keep.data));
+  const data = asLogin(JSON.parse(JSON.stringify(keep.data)));
   const list = signIns(data).map((s) => s.data).map((v) => ({ id: "", v: Object.assign({}, v, { logins: undefined }) }));
   const ids = signIns(data).map((s) => s.id);
   list.forEach((x, i) => { x.id = ids[i]; });
   const notes = [data.notes || ""], fields = (data.fields || []).slice(), files = [];
   const rest = items.filter((i) => i !== keep);
   for (const it of rest) {
-    const d = JSON.parse(JSON.stringify(it.data));
+    const d = asLogin(JSON.parse(JSON.stringify(it.data)));
     for (const s of signIns(d)) {
       if (!filled(s.data)) continue;
       const l = s.data.login || {};
       // the same user name and password: one sign-in with both, unless
       // each has a connection or another code of its own
-      const same = list.find((x) => {
+      const same = hasKey(s.data) || s.data.source ? null : list.find((x) => {
         const m = x.v.login || {};
-        return (m.username || "") === (l.username || "") && (m.password || "") === (l.password || "") && (l.username || l.password) &&
+        return !hasKey(x.v) && !x.v.source && !(x.v.label && s.data.label && x.v.label !== s.data.label) && (m.username || "") === (l.username || "") && (m.password || "") === (l.password || "") && (l.username || l.password) &&
           !(x.v.connect && x.v.connect.tool && s.data.connect && s.data.connect.tool && JSON.stringify(x.v.connect) !== JSON.stringify(s.data.connect)) &&
           !(m.totp && l.totp && m.totp !== l.totp);
       });
@@ -346,6 +429,7 @@ export function mergePlan(items) {
       const m = same.v.login;
       m.urls = [...new Set([...(m.urls || []), ...(l.urls || [])])].filter(Boolean);
       m.totp = m.totp || l.totp || "";
+      if (!same.v.label && s.data.label) same.v.label = s.data.label;
       if (!(same.v.connect && same.v.connect.tool) && s.data.connect && s.data.connect.tool) { same.v.connect = s.data.connect; }
       if (!same.v.rotation && s.data.rotation && same.v.connect) same.v.rotation = s.data.rotation;
       const hist = [...(same.v.history || []), ...(s.data.history || [])];
@@ -361,10 +445,10 @@ export function mergePlan(items) {
   // others becomes the main sign-in
   if (list.length > 1 && !filled(list[0].v) && !data.passkey) list.shift();
   if (list.length > MAX_SIGNINS) return { error: t("An item holds at most %d sign-ins.", MAX_SIGNINS) };
-  // the first one is the main one (when the main one was empty, too)
-  const main = list[0].v;
-  for (const k of ["login", "connect", "rotation", "history", "passwordChanged", "passwordChangedBy"]) { if (main[k] === undefined || main[k] === null) delete data[k]; else data[k] = main[k]; }
-  if (list.length > 1) data.logins = list.slice(1).map((x) => entryOf(x.id || newID(), x.v)); else delete data.logins;
+  // the first one is the main one (when the main one was empty, too), but a
+  // key stays in the list and what follows it as well
+  if (list[0].id && list.some((x) => hasKey(x.v))) setMain(data, {}); else setMain(data, list.shift().v);
+  if (list.length) data.logins = list.map((x) => entryOf(x.id || newID(), x.v)); else delete data.logins;
   data.notes = notes.filter(Boolean).join("\n\n");
   data.fields = fields;
   data.name = mergedName([keep, ...rest].map((i) => i.data.name || "").filter(Boolean));

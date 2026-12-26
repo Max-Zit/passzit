@@ -132,6 +132,8 @@ const ICONS = {
   download: ["M12 3v12M7 10l5 5 5-5M5 21h14"],
   upload: ["M12 21V9M7 14l5-5 5 5M5 3h14"],
   more: ["M5 12h.01M12 12h.01M19 12h.01"],
+  checks: ["m3 6 1.7 1.7L8 4.5M3 13l1.7 1.7L8 11.5M3 19.5l1.7 1.7L8 18", "M12 6h9M12 13h9M12 20h9"],
+  filter: ["M3 5h18l-7 8.5V20l-4-2v-4.5L3 5Z"],
   card: ["M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z", "M2 10h20M6 15h4"],
   terminal: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "m7 9 3 3-3 3M13 15h4"],
   monitor: ["M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z", "M8 20h8M12 16v4"],
@@ -228,12 +230,15 @@ export function showError(box, msg) {
 }
 
 // toast shows a short message at the bottom of the page.
-export function toast(msg, bad) {
+// toast shows a line for a moment; act ({ text, icon, onclick }) puts a
+// button into it, then it stays longer.
+export function toast(msg, bad, act) {
   let box = document.getElementById("pz-toasts");
   if (!box) { box = el("div", { id: "pz-toasts", class: "toasts", role: "status", "aria-live": "polite" }); document.body.append(box); }
   const n = el("div", { class: "toast" + (bad ? " bad" : "") }, icon(bad ? "alert" : "check"), el("span", { text: msg }));
+  if (act) n.append(button(act.text, { class: "secondary sm", icon: act.icon, onclick: () => { n.remove(); act.onclick(); } }));
   box.append(n);
-  setTimeout(() => n.remove(), 3500);
+  setTimeout(() => n.remove(), act ? 15000 : 3500);
 }
 
 // confirmBox asks a yes/no question in a dialog; resolves true for yes.

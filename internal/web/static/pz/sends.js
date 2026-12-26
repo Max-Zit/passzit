@@ -3,7 +3,8 @@
 import { t, api, el, icon, button, toast, copy, confirmBox } from "./common.js";
 import { sealSend } from "./sendlink.js";
 import * as pz from "./crypto.js";
-import { signIns } from "./item.js";
+import { signIns, hasKey } from "./item.js";
+import { sourceText } from "./credui.js";
 
 let C = null; // { dialog, fmtDate }
 
@@ -19,8 +20,11 @@ export function itemText(d) {
     const l = data.login, c = data.connect;
     if (!l) continue;
     // of several sign-ins each one says where it belongs
-    if (signs.length > 1) lines.push("", ...(c && c.tool ? [t("Remote connection") + ": " + String(c.tool).toUpperCase() + " " + (c.host || "") + (c.port ? ":" + c.port : "")] : []));
+    if (signs.length > 1) lines.push("", ...(data.label ? [data.label] : []), ...(c && c.tool ? [t("Remote connection") + ": " + String(c.tool).toUpperCase() + " " + (c.host || "") + (c.port ? ":" + c.port : "")] : []));
+    // credentials from elsewhere are named, never looked up
+    if (sourceText(data)) lines.push(t("Credentials") + ": " + sourceText(data));
     if (l.username) lines.push(t("User name") + ": " + l.username);
+    if (hasKey(data)) lines.push(t("SSH key") + ": " + (data.ssh.fingerprint || data.ssh.publicKey || "?"));
     if (l.password) lines.push(t("Password") + ": " + l.password);
     for (const u of l.urls || []) lines.push(t("Website") + ": " + u);
   }

@@ -61,7 +61,7 @@ try {
 
   // icons, tags and the websites of devices
   const tag = (n) => (row(n).querySelector(".vtag") || {}).textContent;
-  step("tags", tag("Proxmox") === "SSH" && tag("Shop") === "Web" && tag("Multi") === "Login", [tag("Proxmox"), tag("Shop"), tag("Multi")]);
+  step("tags", tag("Proxmox") === "SSH" && tag("Shop") === "Web" && tag("Multi") === "Credentials", [tag("Proxmox"), tag("Shop"), tag("Multi")]);
   const color = (n) => row(n).querySelector(".vicon svg.art path").getAttribute("fill");
   step("kinds have their own color", color("Proxmox") !== color("Shop") && color("Shop") !== color("Multi"), color("Proxmox") + " " + color("Shop"));
   const opened = [];

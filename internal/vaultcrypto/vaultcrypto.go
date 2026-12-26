@@ -141,6 +141,7 @@ func AADExport() string                  { return "passzit/export/v1" }
 func AADFile(fileID string) string       { return "passzit/file/v1|" + fileID }
 func AADVaultName(vaultID string) string { return "passzit/vault/v1|" + vaultID }
 func AADKnownKeys() string               { return "passzit/known-keys/v1" }
+func AADCredChoices() string             { return "passzit/cred-choices/v1" }
 
 // Random returns n random bytes.
 func Random(n int) []byte {

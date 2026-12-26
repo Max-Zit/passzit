@@ -11,8 +11,9 @@
 (() => {
   const api = globalThis.browser || globalThis.chrome;
   const say = (msg) => window.postMessage(msg, location.origin);
-  // signIns: it knows items with several sign-ins (pz-connect-signin)
-  const here = { type: "pz-ext-here", signIns: true };
+  // signIns: it knows items with several sign-ins (pz-connect-signin); creds:
+  // also keys among them, and credentials from elsewhere (use)
+  const here = { type: "pz-ext-here", signIns: true, creds: true };
   window.addEventListener("message", (e) => {
     if (e.source !== window || e.origin !== location.origin || !e.data) return;
     const m = e.data;
@@ -49,9 +50,9 @@
     }
     // the same for one of several sign-ins of an item. A message of its own:
     // an older extension would open the main one instead
-    if (m.type === "pz-connect-signin" && typeof m.id === "string" && m.id.length <= 64 && typeof m.sign === "string" && m.sign.length <= 40) {
+    if (m.type === "pz-connect-signin" && typeof m.id === "string" && m.id.length <= 64 && typeof m.sign === "string" && m.sign.length <= 40 && (m.use === undefined || (typeof m.use === "string" && m.use.length <= 110))) {
       const to = { type: "pz-connect-result", id: m.id, sign: m.sign };
-      api.runtime.sendMessage({ type: "pageConnect", id: m.id, sign: m.sign }).then(
+      api.runtime.sendMessage({ type: "pageConnect", id: m.id, sign: m.sign, use: m.use || "" }).then(
         (r) => say(Object.assign({}, r && r.ok ? r.data : {}, to, { ok: !!(r && r.ok), error: r && r.error })),
         (err) => say(Object.assign({}, to, { ok: false, error: String(err && err.message || err) })));
     }

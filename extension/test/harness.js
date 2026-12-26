@@ -285,6 +285,66 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
     step("vault page: changed while asked (" + what + "): not opened", asked && got && got.ok === false && !(await sent()).host, JSON.stringify(got));
     if (set) await sshChange({ connect: ssh, username: "bzadmin" }); else { await device({ trash: "restore" }); await bg("sync"); }
   }
+  // credentials from elsewhere: the sign-in holds none (what is still stored
+  // in it is not used), PassZit asks which ones and where they go
+  const probeRef = probeDev.id + "#", personal = { kind: "personal" };
+  const noPw = (m) => JSON.stringify(Object.assign({}, m, m.password ? { password: "…" } : {}, m.key ? { key: "…" } : {}));
+  const denied = (p) => p.then((r) => "answered " + JSON.stringify(r).length, (e) => String(e.status || e.message));
+  const signIn3 = (id, sign, use) => new Promise((res) => {
+    addEventListener("message", (e) => { if (e.data && e.data.type === "pz-connect-result" && e.data.id === id && e.data.sign === sign) res(e.data); });
+    postMessage({ type: "pz-connect-signin", id, sign, use }, location.origin);
+    setTimeout(() => res("timeout"), 15000);
+  });
+  await sshChange({ source: personal });
+  const cs = (await bg("search", { q: "Backup server" })).items.find((x) => x.id === sshAdmin.id);
+  step("personal credentials: listed without any", cs && cs.creds && cs.creds.ask === true && cs.creds.kind === "personal", JSON.stringify(cs));
+  step("personal credentials: nothing without a choice", (await denied(bg("connect", { id: sshAdmin.id }))) === "424" && (await denied(bg("secret", { id: sshAdmin.id, field: "password" }))) === "424");
+  const noUse = await inPage(signIn3, [webAdmin.id, "ssh1", ""]);
+  step("vault page: without a choice nothing opens", noUse && noUse.ok === false && !(await sent()).host, JSON.stringify(noUse));
+  const pg = inPage(signIn3, [webAdmin.id, "ssh1", probe]);
+  const pq = await answerAsk("pageConnect", true);
+  const py = await pg, pm = await sent();
+  step("vault page: the window names the credentials and the address", pq && pq.info.host === "10.20.30.50" && pq.info.user === "root" && /Probe server/.test(pq.info.creds), JSON.stringify(pq && pq.info));
+  step("vault page: they go to the item's address", pm.host === "10.20.30.50" && pm.port === 2222 && pm.user === "root" && pm.password === "Device-Pass-1" && !JSON.stringify(py).includes("Device-Pass-1"), noPw(pm));
+  const cl = await bg("credList", { id: sshAdmin.id });
+  step("the choice shows what fits and where it goes", cl.where.host === "10.20.30.50" && cl.list.some((x) => x.ref === probe) && !cl.list.some((x) => x.ref === sshAdmin.id) && !JSON.stringify(cl).includes("Pass-1"), JSON.stringify(cl.where));
+  step("a choice for another address than shown is refused", /^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: probe, remember: false, target: cl.target }))) && !/^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: probe, remember: true, target: "x" }))) && !/^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: "nope#", remember: true, target: cl.target }))));
+  await attempt("the choice is remembered", () => bg("credChoose", { id: sshAdmin.id, use: probe, remember: true, target: cl.target }).then(() => "yes"));
+  await bg("connect", { id: sshAdmin.id }).catch((e) => step("connect with remembered credentials", false, e.message));
+  const rm = await sent();
+  step("then they are used at once", rm.host === "10.20.30.50" && rm.password === "Device-Pass-1", noPw(rm));
+  step("and copied", (await bg("secret", { id: sshAdmin.id, field: "password" })).value === "Device-Pass-1");
+  await bg("sync");
+  step("the server keeps the choice", ((await bg("search", { q: "Backup server" })).items.find((x) => x.id === sshAdmin.id).creds || {}).ask === false);
+  await sshChange({ connect: { ...ssh, host: "10.66.66.66" } });
+  step("another address: asked again", (await denied(bg("connect", { id: sshAdmin.id }))) === "424" && !(await sent()).host);
+  await sshChange({ connect: ssh, source: { kind: "item", item: probeDev.id, sign: "", vault: "x", name: "Probe" } });
+  await bg("connect", { id: sshAdmin.id }).catch((e) => step("connect with linked credentials", false, e.message));
+  const lm = await sent();
+  step("a link in the same vault is used at once", lm.password === "Device-Pass-1" && lm.host === "10.20.30.50", noPw(lm));
+  // a key among several sign-ins
+  await sshChange({ source: null, ssh: { privateKey: "KEY-1", passphrase: "pp-1" } });
+  await bg("connect", { id: sshAdmin.id }).catch((e) => step("connect with a key", false, e.message));
+  const km = await sent();
+  step("a key goes out without the password beside it", km.key === "KEY-1" && km.passphrase === "pp-1" && !("password" in km) && km.user === "bzadmin", noPw(km));
+  // use= on a sign-in with credentials of its own changes nothing
+  await sshChange({ ssh: null });
+  const pg2 = inPage(signIn3, [webAdmin.id, "ssh1", probe]);
+  await answerAsk("pageConnect", true);
+  await pg2;
+  const um = await sent();
+  step("a page cannot swap credentials", um.user === "bzadmin" && um.password === "Ssh-Bzadmin-1", noPw(um));
+  // a website with personal credentials: filled only after the choice
+  await device({ sign: "web2", set: { source: personal } });
+  await bg("sync");
+  const wTab = await openTab(other);
+  step("a website is not filled without the choice", (await denied(bg("fill", { id: webReport.id, tabId: wTab.id }))) === "424" && !(await valuesIn(wTab.id)).includes("pass=Web"));
+  await bg("fill", { id: webReport.id, tabId: wTab.id, use: probe }).catch((e) => step("fill the chosen credentials", false, e.message));
+  const wv = await valuesIn(wTab.id);
+  step("then it gets them", wv.includes("user=root") && wv.includes("pass=Device-Pass-1"), wv.replace(/pass=[^&]*/, "pass=…"));
+  await api.tabs.remove(wTab.id).catch(() => {});
+  await device({ sign: "web2", set: { source: null } });
+  await bg("sync");
   // an item with very many sign-ins, as a member of a shared vault could
   // write one: the search stays quick, and a save keeps them all
   await device({ many: 20000 });

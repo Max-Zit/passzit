@@ -555,6 +555,8 @@ func (s *Server) Handler() http.Handler {
 	api("POST /api/items/{id}/move", s.apiMoveItem)
 	api("GET /api/account/known-keys", s.apiKnownKeys)
 	api("PUT /api/account/known-keys", s.apiSetKnownKeys)
+	api("GET /api/account/choices", s.apiCredChoices)
+	api("PUT /api/account/choices", s.apiSetCredChoices)
 	api("PUT /api/folders/{id}", s.apiPutFolder)
 	api("DELETE /api/folders/{id}", s.apiDeleteFolder)
 

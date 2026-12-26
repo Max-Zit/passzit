@@ -7,7 +7,8 @@ import { api, settings, saveSettings, call, loadTexts, t, sameServer, deviceName
 import { match, exact, parse, localNet } from "./domain.js";
 import { newPasskey, sign as passkeySign, rpCheck } from "./passkeys.js";
 import { parse as totpParse, code as totpCode } from "./pz/totp.js";
-import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn } from "./pz/item.js";
+import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./pz/item.js";
+import { sourceOf, targetOf, credentials, borrow, choose, tidyChoices, offered, refOf } from "./pz/creds.js";
 
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
@@ -22,6 +23,8 @@ const S = {
   clipSeconds: 30,
   pending: [],       // save offers: { url, site, username, password, update: id|"" }
   personal: "",      // id of the own vault (new items go there)
+  choices: {},       // which credentials the user takes for sign-ins without any (creds.js)
+  choicesRev: 0,
   loaded: false,
 };
 
@@ -37,7 +40,7 @@ async function persist() {
     names: [...S.vaultNames.entries()],
     versions: [...S.vaultVersions.entries()],
     older: [...S.older.entries()],
-    items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal,
+    items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal, choices: S.choices, choicesRev: S.choicesRev,
   } });
 }
 
@@ -65,6 +68,8 @@ async function restoreOnce() {
   S.clipSeconds = st.clip;
   S.pending = (st.pending || []).map((p) => (p.updates ? p : Object.assign(p, { updates: p.update ? [p.update] : [] })));
   S.personal = st.personal || "";
+  S.choices = tidyChoices({ list: st.choices });
+  S.choicesRev = st.choicesRev || 0;
   S.items.clear();
   for (const it of st.items) {
     const d = await decryptItem(it);
@@ -147,6 +152,7 @@ async function sync(full) {
   for (const it of d.items) S.items.set(it.id, await decryptItem({ id: it.id, vault_id: it.vault_id, revision: it.revision, deleted_at: it.deleted_at, raw: it.data }));
   // a full sync replaced everything: what was known beyond it is gone
   S.revision = whole ? d.revision : Math.max(S.revision, d.revision);
+  if (whole) await loadChoices().catch(() => {}); // read again when a question comes up
   recheckPending();
   await persist();
   badge().catch(() => {});
@@ -272,6 +278,8 @@ async function lock() {
   S.vaultVersions.clear();
   S.older.clear();
   S.items.clear();
+  S.choices = {};
+  S.choicesRev = 0;
   S.revision = 0;
   await api.alarms.clear("pz-lock");
   await api.alarms.clear("pz-sync");
@@ -325,7 +333,73 @@ function saveSignIn(it, data) { return saveItem(it.base, withSignIn(it.base.data
 // holds only while this is still the same.
 function connectionOf(it) {
   const c = it && !it.deleted_at && it.data.connect;
-  return c && c.tool ? JSON.stringify([it.id, it.vault_id, c.tool, c.host || "", c.port || 0, (it.data.login && it.data.login.username) || c.user || ""]) : "";
+  return c && c.tool ? JSON.stringify([it.id, it.vault_id, c.tool, c.host || "", c.port || 0, userOf(it.data), it.from ? it.from.ref : ""]) : "";
+}
+
+const userOf = (d) => (d.login && d.login.username) || (d.connect && d.connect.user) || "";
+
+// ---- credentials from elsewhere (creds.js): a sign-in may hold none and
+// take those the user chose for it, on this or another device
+
+async function loadChoices() {
+  const s = await server();
+  let r;
+  try { r = await call(s.server, s.token, "GET", "/api/account/choices"); } catch (e) {
+    if (e.status !== 404) throw e; // a server before 0.9.19 keeps none
+    S.choices = {}; S.choicesRev = -1;
+    return;
+  }
+  let d = null;
+  if (r.data) { try { d = await pz.openJSON(S.keys.accountKey, r.data, pz.AAD.choices()); } catch (e) { /* damaged: asked again */ } }
+  S.choices = tidyChoices(d);
+  S.choicesRev = r.revision;
+}
+
+// remember notes for an item which credentials the user takes.
+async function remember(it, ref) {
+  for (let i = 0; S.choicesRev >= 0; i++) {
+    const next = choose(S.choices, it.base, it.sign, it.data, ref, new Date().toISOString());
+    try {
+      const s = await server();
+      const r = await call(s.server, s.token, "PUT", "/api/account/choices", { data: await pz.sealJSON(S.keys.accountKey, { v: 1, list: next }, pz.AAD.choices()), revision: S.choicesRev });
+      S.choices = next;
+      S.choicesRev = r.revision;
+      await persist();
+      return;
+    } catch (e) {
+      if (i >= 3 || e.status !== 409) throw e;
+      await loadChoices();
+    }
+  }
+}
+
+// lookup is what to use for a sign-in now, without a question (creds.js).
+function lookup(it, use) { return credentials(S.items, it.base, it.sign, it.data, S.choices, use); }
+
+// withCreds is the sign-in with the credentials it uses: its own, or those
+// chosen before or just now (use, a reference). Otherwise the error has the
+// status 424: the caller asks the user which ones.
+async function withCreds(it, use) {
+  if (!sourceOf(it.data)) return it;
+  let r = lookup(it, use);
+  if (r.state !== "ready" && !use) { await loadChoices().catch(() => {}); r = lookup(it); }
+  if (r.state !== "ready") throw Object.assign(new Error(use ? t("Not found.") : t("Choose the credentials.")), { status: 424 });
+  return Object.assign({}, it, { data: borrow(it.data, r.from), from: r.from });
+}
+
+const credName = (f) => (f.it.data.name || "?") + (userOf(f.data) ? " (" + userOf(f.data) + ")" : "");
+
+// credList is what the user can choose for a sign-in, for the popup.
+function credList(it) {
+  const r = lookup(it);
+  return { pre: r.from ? r.from.ref : "", gone: r.state === "gone" ? r.name || "?" : "",
+    name: it.data.name || "", shared: it.vault_id !== S.personal, where: whereTo(it.data),
+    list: offered(S.items, it.base, it.sign, it.data, signIns).slice(0, 2000).map((x) => ({ ref: x.ref, name: x.it.data.name || "", user: userOf(x.data), label: x.data.label || "", key: hasKey(x.data), first: x.first, vault: vaultName(x.it.vault_id) })) };
+}
+
+function whereTo(d) {
+  if (d.connect && d.connect.tool) return { tool: d.connect.tool, host: d.connect.host || "", port: d.connect.port || 0 };
+  return { host: [...new Set((d.login && d.login.urls || []).map((u) => (parse(u) || {}).host).filter(Boolean))].join(", ") };
 }
 
 // ---- matching
@@ -357,9 +431,12 @@ function addressOf(d, url) {
 }
 
 function summary(it, how, url) {
-  const d = it.data;
+  // credentials from elsewhere: those chosen before, else it has to be asked
+  const src = sourceOf(it.data), r = src ? lookup(it) : null;
+  const d = r && r.state === "ready" ? borrow(it.data, r.from) : it.data;
   const c = d.connect && d.connect.tool ? { tool: d.connect.tool, host: d.connect.host || "", port: d.connect.port || 0 } : null;
-  return { id: it.id, name: d.name || "", username: d.login && d.login.username || (c && d.connect.user) || "", type: d.type, match: how || "",
+  return { id: it.id, name: d.name || "", username: d.login && d.login.username || (c && d.connect.user) || "", type: d.type, match: how || "", label: d.label || "",
+    creds: src ? { kind: src.kind, name: src.name || "", ask: r.state !== "ready" } : null,
     vault: it.vault_id === S.personal ? "" : vaultName(it.vault_id),
     site: (parse((d.login && d.login.urls || [])[0]) || {}).hostname || (c ? c.host : ""), hasPassword: !!(d.login && d.login.password), hasTotp: !!(d.login && d.login.totp), favorite: !!d.favorite, connect: c,
     // which one it is, for items with several
@@ -411,14 +488,17 @@ async function helperAllowed() {
   try { return await api.permissions.contains({ permissions: ["nativeMessaging"] }); } catch (e) { return false; }
 }
 
-async function connectItem(id, via) {
-  const it = S.keys ? signIn(id) : null;
-  if (!it || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
+async function connectItem(id, via, use) {
+  const own = S.keys ? signIn(id) : null;
+  if (!own || !own.data.connect || own.deleted_at) throw new Error(t("Not found."));
   if (!(await helperAllowed())) throw new Error(t("Switch on \"Open connections\" in the settings first."));
   armLock();
+  const it = await withCreds(own, use);
   const d = it.data, c = d.connect;
-  const msg = { v: 1, tool: c.tool, host: c.host, port: c.port || 0, user: (d.login && d.login.username) || c.user || "" };
-  if (d.type === "sshkey" && d.ssh) { msg.key = d.ssh.privateKey || ""; msg.passphrase = d.ssh.passphrase || ""; } else if (d.login) msg.password = d.login.password || "";
+  const msg = { v: 1, tool: c.tool, host: c.host, port: c.port || 0, user: userOf(d) };
+  // a key or a password, never both: of an item with both each has a
+  // sign-in of its own
+  if (hasKey(d)) { msg.key = d.ssh.privateKey || ""; msg.passphrase = d.ssh.passphrase || ""; } else if (d.login) msg.password = d.login.password || "";
   let res;
   try {
     res = await api.runtime.sendNativeMessage(HELPER, msg);
@@ -427,6 +507,7 @@ async function connectItem(id, via) {
   }
   if (!res || !res.ok) throw new Error((res && res.error) || t("The connection could not be opened."));
   reportUse(it.base.id, "connect", via);
+  if (it.from) reportUse(it.from.it.id, "connect", via);
   if (res.copy === "password" || res.copy === "passphrase") {
     const value = res.copy === "password" ? msg.password : msg.passphrase;
     await copied(value);
@@ -460,7 +541,7 @@ function search(q) {
   const out = [];
   for (const it of allSignIns()) {
     const d = it.data;
-    const hay = [d.name, d.login && d.login.username, ...(d.login && d.login.urls || []), d.connect && d.connect.host].join("\n").toLowerCase();
+    const hay = [d.name, d.label, (sourceOf(d) || {}).name, d.login && d.login.username, ...(d.login && d.login.urls || []), d.connect && d.connect.host].join("\n").toLowerCase();
     if (!f || hay.includes(f)) out.push(summary(it));
   }
   return out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).slice(0, 200);
@@ -555,8 +636,8 @@ async function currentCode(it) {
 // fill puts a login into the page. Without "anyHost" (the user confirmed
 // in the popup that this login of another host or port of the site goes
 // here) only a login saved for this very host and port is filled.
-async function fill(id, tabId, anyHost) {
-  const it = S.keys ? signIn(id) : null;
+async function fill(id, tabId, anyHost, use) {
+  let it = S.keys ? signIn(id) : null;
   if (!it || !it.data.login) throw new Error(t("Not found."));
   const tab = tabId ? await api.tabs.get(tabId) : await activeTab();
   const url = await tabURL(tab);
@@ -565,6 +646,7 @@ async function fill(id, tabId, anyHost) {
   const urls = it.data.login.urls || [];
   if (!urls.some((u) => match(u, url))) throw new Error(t("This login does not belong to this website."));
   if (!anyHost && !urls.some((u) => exact(u, url))) throw new Error(t("This login was saved for another address of this website. Fill it from the PassZit window."));
+  it = await withCreds(it, use);
   const [res] = await api.scripting.executeScript({
     target: { tabId: tab.id, frameIds: [0] },
     func: pzFill,
@@ -576,6 +658,7 @@ async function fill(id, tabId, anyHost) {
   // Uses of items in shared vaults are logged for their managers (the
   // server ignores personal items).
   reportUse(it.base.id, "fill");
+  if (it.from) reportUse(it.from.it.id, "fill");
   return r;
 }
 
@@ -905,10 +988,10 @@ function pendingOpenLive(id) {
 // consoleConnect opens the connection of a console's "Open with"; a
 // password the launcher cannot pass on goes to the clipboard (cleared by
 // pz-clip, which connectItem arms).
-async function consoleConnect(itemId, tabId) {
+async function consoleConnect(itemId, tabId, use) {
   const tell = (msg) => { if (tabId) api.tabs.sendMessage(tabId, msg, { frameId: 0 }).catch(() => {}); };
   try {
-    const r = await connectItem(itemId, "console");
+    const r = await connectItem(itemId, "console", use);
     if (r && r.copy) {
       const ok = await writeClipboard(r.value || "");
       const secs = Math.max(S.clipSeconds, 30);
@@ -924,23 +1007,33 @@ async function consoleConnect(itemId, tabId) {
 // a yes in PassZit's window (which shows the login), or at once when the
 // user chose "Do not ask again" for this device.
 async function offerConsoleOpen(req, origin, device, tab) {
-  const it = consoleLogin(req);
-  if (!it) return false;
-  const user = (it.data.login && it.data.login.username) || it.data.connect.user || "", port = it.data.connect.port || 0;
+  const own = consoleLogin(req);
+  if (!own) return false;
+  // credentials from elsewhere: those chosen before; without any the
+  // question also asks which ones
+  const it = await withCreds(own).catch(() => own), pick = sourceOf(it.data) ? credList(it) : null;
+  const user = userOf(it.data), port = it.data.connect.port || 0;
   // the answer holds for this login as it is: with another user or port the
   // user is asked again
-  const key = origin + " " + req.tool + (req.tool === "custom" ? "/" + it.data.connect.tool : "") + " " + req.host.toLowerCase() + " " + it.id + " " + port + " " + user;
-  const shown = connectionOf(it);
-  const open = () => { if (connectionOf(consoleLogin(req)) === shown) consoleConnect(it.id, tab); };
-  if ((await settings()).openAllowed.includes(key)) { open(); return true; }
+  const key = origin + " " + req.tool + (req.tool === "custom" ? "/" + it.data.connect.tool : "") + " " + req.host.toLowerCase() + " " + it.id + " " + port + " " + user + (it.from ? " " + it.from.ref : "");
+  // the device as the user saw it, or nothing
+  const shown = connectionOf(own);
+  const open = (use) => { if (connectionOf(consoleLogin(req)) === shown) consoleConnect(it.id, tab, use); };
+  if (!pick && (await settings()).openAllowed.includes(key)) { open(it.from && it.from.ref); return true; }
   askUser("consoleOpen", { origin, device, host: req.host, tool: req.tool, name: it.data.name || "",
-    user, port, vault: vaultName(it.vault_id) }, tab).then(async (r) => {
+    user, port, vault: vaultName(it.vault_id), creds: it.from ? credName(it.from) + " · " + vaultName(it.from.it.vault_id) : "", pick }, tab).then(async (r) => {
     if (!r.ok || !S.keys) return;
+    if (pick) {
+      if (!r.use || connectionOf(consoleLogin(req)) !== shown) return;
+      if (r.remember) await remember(own, r.use).catch(() => {});
+      open(r.use);
+      return;
+    }
     if (r.remember) {
       const cur = await settings();
       if (!cur.openAllowed.includes(key)) await saveSettings({ openAllowed: cur.openAllowed.concat(key).slice(-200) });
     }
-    open(); // the login the user saw, or nothing
+    open(it.from && it.from.ref); // the login the user saw, or nothing
   }).catch(() => {});
   return true;
 }
@@ -1110,7 +1203,7 @@ function consoleLogin(req) {
     if (req.tool !== "custom" && d.connect.tool !== req.tool) continue;
     found.push(it);
   }
-  const user = (it) => ((it.data.login && it.data.login.username) || it.data.connect.user || "").toLowerCase();
+  const user = (it) => { const r = sourceOf(it.data) ? lookup(it) : null; return userOf(r && r.state === "ready" ? r.from.data : it.data).toLowerCase(); };
   const port = (it) => it.data.connect.port || TOOL_PORTS[it.data.connect.tool] || 0;
   found.sort((a, b) => (req.user ? (user(b) === req.user.toLowerCase()) - (user(a) === req.user.toLowerCase()) : 0) ||
     (req.port ? (port(b) === req.port) - (port(a) === req.port) : 0) ||
@@ -1144,6 +1237,12 @@ function savedAs(url, username, password, page) {
   for (const m of matchesFor(url)) {
     if (m.match !== "host") continue;
     const it = signIn(m.id);
+    if (sourceOf(it.data)) {
+      // credentials from elsewhere: a change is not saved into this item
+      const r = lookup(it), l = r.state === "ready" ? r.from.data.login || {} : null;
+      if (l && (l.username || "") === username && l.password === password) return true;
+      continue;
+    }
     if ((it.data.login.username || "") !== username) continue;
     if (it.data.login.password === password) return true;
     ids.push(it);
@@ -1156,7 +1255,7 @@ function savedAs(url, username, password, page) {
 // takesOffer tells whether a login still is what a save offer can update: the
 // item may have changed since the offer was made.
 function takesOffer(it, p) {
-  return !!(it && !it.deleted_at && it.data.login && (it.data.login.username || "") === p.username && (it.data.login.urls || []).some((u) => match(u, p.url) === "host"));
+  return !!(it && !it.deleted_at && it.data.login && !sourceOf(it.data) && (it.data.login.username || "") === p.username && (it.data.login.urls || []).some((u) => match(u, p.url) === "host"));
 }
 
 // updateTargets are the logins a save offer can update, for the popup.
@@ -1411,7 +1510,7 @@ const handlers = {
     const a = asks.get(id);
     if (!a) throw new Error(t("This request is no longer open."));
     asks.delete(id);
-    a.resolve({ ok: msg.ok === true, remember: msg.remember === true });
+    a.resolve({ ok: msg.ok === true, remember: msg.remember === true, use: String(msg.use || "") });
     return { ok: true };
   },
   async page() {
@@ -1436,7 +1535,24 @@ const handlers = {
         return { i, id: x.id || "", host: x.host, username: x.username, update: targets.length > 0, targets };
       })) };
   },
-  async connect(msg) { return await connectItem(msg.id); },
+  async connect(msg) { return await connectItem(msg.id, "", String(msg.use || "")); },
+  // which credentials the user can take for a sign-in that holds none, and
+  // what they chose (only after the popup showed the address)
+  async credList(msg) {
+    const it = S.keys ? signIn(msg.id) : null;
+    if (!it || !sourceOf(it.data)) throw new Error(t("Not found."));
+    armLock();
+    await loadChoices().catch(() => {});
+    return Object.assign(credList(it), { target: targetOf(it.data) });
+  },
+  async credChoose(msg) {
+    const it = S.keys ? signIn(msg.id) : null;
+    // what the user saw: the item may have changed since
+    if (!it || !sourceOf(it.data) || targetOf(it.data) !== msg.target) throw new Error(t("This item was changed in the meantime. Open it again and repeat the change."));
+    if (lookup(it, String(msg.use || "")).state !== "ready") throw new Error(t("Not found."));
+    if (msg.remember === true) await remember(it, String(msg.use));
+    return { ok: true };
+  },
   // the popup allows the console of the current tab (after the browser's
   // own permission prompt); the console script starts there at once
   // remembered before the permission prompt: Firefox closes the popup when
@@ -1467,12 +1583,13 @@ const handlers = {
   async search(msg) { if (!S.keys) return { locked: true }; armLock(); return { items: search(msg.q) }; },
   // anyHost: the user confirmed in the popup a login of another host or
   // port of this site
-  async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true); },
+  async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || "")); },
   async fillForm(msg) { return await fillForm(String(msg.id || ""), msg.tabId); },
   async secret(msg) {
-    const it = S.keys ? signIn(msg.id) : null;
+    let it = S.keys ? signIn(msg.id) : null;
     if (!it) throw new Error(t("Not found."));
     armLock();
+    it = await withCreds(it, String(msg.use || ""));
     const d = it.data;
     let v = msg.field === "username" ? (d.login && d.login.username) : msg.field === "password" ? (d.login && d.login.password) : "";
     if (msg.field === "totp") {
@@ -1484,6 +1601,7 @@ const handlers = {
     if (msg.field === "password" || msg.field === "totp") {
       await copied(v || "");
       reportUse(it.base.id, "copy");
+      if (it.from) reportUse(it.from.it.id, "copy");
     }
     return { value: v || "", clip: S.clipSeconds };
   },
@@ -1497,7 +1615,7 @@ const handlers = {
     armLock();
     if (msg.id) {
       const it = signIn(msg.id);
-      if (!it || !it.data.login) throw new Error(t("Not found."));
+      if (!it || !it.data.login || sourceOf(it.data)) throw new Error(t("Not found."));
       if (msg.accept === true) await acceptVault(it.vault_id);
       const d = JSON.parse(JSON.stringify(it.data));
       d.login.totp = msg.uri;
@@ -1608,16 +1726,22 @@ const handlers = {
     // sign: one of several sign-ins of the item ("": the main one)
     const sign = String(msg.sign || "");
     if (!/^[A-Za-z0-9-]{1,64}$/.test(String(msg.id || "")) || !/^[A-Za-z0-9_-]{0,40}$/.test(sign)) throw new Error(t("Not found."));
+    // use: the credentials chosen in the web vault, for one that holds none.
+    // The window names them and where they go; the page is not trusted with
+    // that choice.
+    const use = String(msg.use || "");
+    if (use && !/^[A-Za-z0-9-]{1,64}#[A-Za-z0-9_-]{0,40}$/.test(use)) throw new Error(t("Not found."));
     const id = msg.id + (sign ? "#" + sign : "");
-    const it = signIn(id);
-    if (!it || !it.data.connect || it.deleted_at) throw new Error(t("Not found."));
+    const now = async () => { const x = signIn(id); return x && x.data.connect && !x.deleted_at ? withCreds(x, use) : null; };
+    const it = await now();
+    if (!it) throw new Error(t("Not found."));
     const c = it.data.connect, shown = connectionOf(it);
     const r = await askUser("pageConnect", { origin: senderPage(sender).origin, name: it.data.name || "", host: c.host || "", tool: c.tool || "",
-      user: (it.data.login && it.data.login.username) || c.user || "", port: c.port || 0, vault: vaultName(it.vault_id) }, sender.tab.id);
+      user: userOf(it.data), port: c.port || 0, vault: vaultName(it.vault_id), creds: it.from ? credName(it.from) + " · " + vaultName(it.from.it.vault_id) : "" }, sender.tab.id);
     if (!r.ok || !S.keys) throw new Error(t("Not opened: this was not confirmed in the PassZit window."));
     // the item may have changed while the question was open
-    if (connectionOf(signIn(id)) !== shown) throw new Error(t("This item was changed in the meantime. Open it again and repeat the change."));
-    const res = await connectItem(id);
+    if (connectionOf(await now().catch(() => null)) !== shown) throw new Error(t("This item was changed in the meantime. Open it again and repeat the change."));
+    const res = await connectItem(id, "", it.from ? it.from.ref : "");
     if (!res.copy) return { ok: true };
     const copiedOK = await writeClipboard(res.value || "");
     // not under "copy": a web vault of 0.9.12 or older would copy the
@@ -1800,7 +1924,7 @@ api.commands.onCommand.addListener(async (cmd) => {
   // filled without asking only when exactly one login is saved for this
   // very host and port; anything else opens the popup
   const m = (url ? matchesFor(url) : []).filter((x) => x.exact);
-  if (m.length === 1) await fill(m[0].id, tab.id).catch(() => {});
+  if (m.length === 1 && !(m[0].creds && m[0].creds.ask)) await fill(m[0].id, tab.id).catch(() => {});
   else await api.action.openPopup().catch(() => {});
 });
 

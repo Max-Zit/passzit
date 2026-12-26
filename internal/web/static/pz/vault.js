@@ -10,15 +10,18 @@ import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
 import { authFor, strength, isFileID, fetchFile, dropFile, unsure } from "./common.js";
 import { parse as totpParse, code as totpCode } from "./totp.js";
-import { generate as sshGenerate, fingerprint as sshFingerprint } from "./sshkey.js";
+
 import { initSharing, loadKnown, completePending, createVault, openVault as openVaultDialog, rotateBanner, canEditVault, vaultLabel, openShareService } from "./sharing.js";
 import { initSends, openSends, itemText } from "./sends.js";
 import { initRequests, openRequests, refreshCount as refreshRequests } from "./requests.js";
 import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
-import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn } from "./item.js";
-import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, newPassword, moreSignIns } from "./signins.js";
-import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange } from "./arrange.js";
+import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./item.js";
+import { sourceOf } from "./creds.js";
+import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, tieSources, acceptOwn, linkedBy } from "./credui.js";
+import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, keyControls, newPassword, moreSignIns } from "./signins.js";
+import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange, isPicking, pick, itemBox, folderBox, mark, canMove } from "./arrange.js";
+import { initBulk, cleanUp } from "./bulk.js";
 
 // The largest sealed item the server takes (store.MaxItemData).
 const MAX_ITEM_DATA = 96 << 10;
@@ -43,6 +46,7 @@ const S = {
   q: "",
   selected: "",
   editing: null,      // a draft while the editor is open
+  only: null,         // { ids, title }: just these items are shown (Clean up)
 };
 
 const TYPES = {
@@ -61,6 +65,9 @@ async function start() {
   initRequests({ S, render, sync, dialog, fmtDate });
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
   initArrange({ S, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
+  initCreds({ S, itemName, hostOf });
+  initBulk({ S, sync, render, saveItem, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
+    exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
   initSignIns({ S, sync, render, saveItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
   await loadTexts();
   wireLogout();
@@ -265,6 +272,8 @@ function wipeScreen() {
   S.editing = null; S.showing = false; S.selected = "";
   curItem = null; detailDlg = null; editDlg = null;
   leaveArrange();
+  forgetChoices();
+  S.only = null;
   for (const d of document.querySelectorAll("dialog")) d.remove();
   root.replaceChildren();
 }
@@ -340,6 +349,7 @@ async function openVault() {
   render();
   shareKeys();
   // Shared vaults: confirmed keys, then access that groups give.
+  loadChoices().catch((e) => console.warn("choices", e)); // asked for again when they are needed
   if (!(await loadKnown())) toast(t("The list of confirmed keys could not be loaded, so no key is sealed now. Reload the page and try again."), true);
   if (await completePending(true)) { await sync(S.revision); render(); }
   // folders of earlier versions move into the vaults
@@ -533,6 +543,7 @@ async function saveItem(item, data) {
   const vaultID = item.vault_id || personalVault();
   const v = S.vaults.get(vaultID);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
+  data = tieSources(data, vaultID);
   // opened with another key than the vault has now: it goes to nobody
   // who did not have it
   if (item.id && item.key !== v.key) throw new Error(t("This was changed on another device in the meantime. Reload and try again."));
@@ -551,6 +562,7 @@ async function saveItem(item, data) {
 async function moveItem(item, toVault, data) {
   const v = S.vaults.get(toVault);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
+  data = tieSources(data, toVault);
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(toVault, item.id));
   const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision, key_version: v.keyVersion });
   const saved = Object.assign({}, item, { vault_id: toVault, revision: res.revision, updated_at: new Date().toISOString(), data, key: v.key });
@@ -718,7 +730,14 @@ function itemName(it) { return it.data ? it.data.name || t("(no name)") : t("(ca
 
 // searching reports whether the list shows search or kind results (a flat
 // list) instead of the vault's folder tree.
-function searching() { return !!(S.q.trim() || S.kind); }
+function searching() { return !!(S.q.trim() || S.kind || S.only); }
+
+// showOnly shows just these items of a vault (what "Clean up" found).
+function showOnly(vault, ids, title) {
+  clearMarks();
+  Object.assign(S, { view: "vault", vault, kind: "", q: "", cwd: "", selected: "", only: { ids: new Set(ids), title } });
+  render();
+}
 
 function visibleItems() {
   const q = S.q.trim().toLowerCase();
@@ -730,6 +749,7 @@ function visibleItems() {
     const trashed = !!it.deleted_at;
     if (S.view === "trash" ? !trashed : trashed) continue;
     if (S.view === "vault" && !everywhere && it.vault_id !== S.vault) continue;
+    if (S.only && S.view === "vault" && !S.only.ids.has(it.id)) continue;
     if (d) {
       if (S.kind === "fav" ? !d.favorite : S.kind && !kindsOf(d).includes(S.kind)) continue;
       if (q && !searchText(d).includes(q)) continue;
@@ -781,10 +801,11 @@ function showDetails(it) { S.selected = it.id; S.showing = true; render(); }
 
 let extHere = false;
 let extSignIns = false; // the extension opens the further sign-ins of an item (0.9.10)
+let extCreds = false; // … with credentials from elsewhere, and keys among them (0.9.11)
 const extWaits = new Map();
 window.addEventListener("message", (e) => {
   if (e.source !== window || e.origin !== location.origin || !e.data) return;
-  if (e.data.type === "pz-ext-here") { extHere = true; extSignIns = e.data.signIns === true; }
+  if (e.data.type === "pz-ext-here") { extHere = true; extSignIns = e.data.signIns === true; extCreds = e.data.creds === true; }
   const wait = e.data.sign ? e.data.id + "#" + e.data.sign : e.data.id;
   if (e.data.type === "pz-connect-result" && extWaits.has(wait)) {
     const done = extWaits.get(wait);
@@ -796,23 +817,33 @@ window.postMessage({ type: "pz-ext-ping" }, location.origin);
 
 // connectItem opens a connection of an item: the one of its sign-in sign
 // ("": the main one).
-async function connectItem(it, sign) {
-  const d = signInData(it.data, sign) || {};
+async function connectItem(it, sign, again) {
+  let d = signInData(it.data, sign) || {};
   if (!extHere) {
     toast(t("To open connections from here, install the PassZit extension and the launcher (Launcher in the menu)."), true);
     return;
   }
   // an older extension knows the main sign-in only, and must not open the
   // device with that
-  if (sign && !extSignIns) {
-    toast(t("This sign-in needs the PassZit extension 0.9.10 or later. Update the extension; until then copy the password from here."), true);
+  // (and 0.9.10 neither a key among several sign-ins nor credentials from
+  // elsewhere)
+  const newer = sourceOf(d) || (sign && hasKey(d));
+  if (newer ? !extCreds : sign && !extSignIns) {
+    toast(t("This sign-in needs the PassZit extension %s or later. Update the extension; until then copy the password from here.", newer ? "0.9.11" : "0.9.10"), true);
     return;
+  }
+  let use = "", creds = null;
+  if (sourceOf(d)) {
+    creds = await credentialsFor(it, sign, again);
+    if (!creds) return;
+    d = creds.view;
+    use = creds.from.ref;
   }
   const wait = sign ? it.id + "#" + sign : it.id;
   // the extension asks the user in its own window first (up to two minutes)
   const r = await new Promise((resolve) => {
     extWaits.set(wait, resolve);
-    window.postMessage(sign ? { type: "pz-connect-signin", id: it.id, sign } : { type: "pz-connect", id: it.id }, location.origin);
+    window.postMessage(sign || use ? { type: "pz-connect-signin", id: it.id, sign, use } : { type: "pz-connect", id: it.id }, location.origin);
     setTimeout(() => { if (extWaits.delete(wait)) resolve({ ok: false, error: t("The PassZit extension does not answer. Is it unlocked?") }); }, 130000);
   });
   if (!r.ok) { toast(r.error || t("The connection could not be opened."), true); return; }
@@ -880,7 +911,7 @@ function renderFilters() {
   const link = (view, label, ic, vaultID) => {
     const on = S.view === view && (view !== "vault" || S.vault === vaultID);
     return el("a", { href: "#", class: on ? "on" : "", title: label, onclick: (ev) => {
-      ev.preventDefault(); clearMarks(); S.view = view; if (vaultID) S.vault = vaultID; S.kind = ""; S.cwd = ""; S.selected = ""; S.editing = null; render();
+      ev.preventDefault(); clearMarks(); S.only = null; S.view = view; if (vaultID) S.vault = vaultID; S.kind = ""; S.cwd = ""; S.selected = ""; S.editing = null; render();
     } }, icon(ic), el("span", { text: label }), el("small", { text: String(count(view, vaultID)) }));
   };
   const nav = el("nav", { class: "vfilters", "aria-label": t("Filters") });
@@ -908,6 +939,7 @@ function renderFilters() {
     el("a", { href: "#", title: t("Access requests"), onclick: (ev) => { ev.preventDefault(); openRequests(""); } }, icon("a-requests"), el("span", { text: t("Access requests") }),
       S.requestsWaiting ? el("small", { class: "badge warn", title: t("Waiting for your decision"), text: String(S.requestsWaiting) }) : null),
     S.acct.no_sends ? null : el("a", { href: "#", title: t("Secret links"), onclick: (ev) => { ev.preventDefault(); openSends(""); } }, icon("a-link"), el("span", { text: t("Secret links") })),
+    el("a", { href: "#", title: t("Clean up"), onclick: (ev) => { ev.preventDefault(); cleanUp(); } }, icon("a-clean"), el("span", { text: t("Clean up") })),
     el("a", { href: "#", title: t("Import"), onclick: (ev) => { ev.preventDefault(); openImport(); } }, icon("a-import"), el("span", { text: t("Import") })),
     S.acct.no_export ? null : el("a", { href: "#", title: t("Export"), onclick: (ev) => { ev.preventDefault(); openExport(); } }, icon("a-export"), el("span", { text: t("Export") }))].filter(Boolean));
   return nav;
@@ -958,6 +990,10 @@ function renderList() {
       v.rights !== "manage" ? button("", { class: "ghost sm", icon: "key", aria: t("Ask for more rights"), title: t("Ask for more rights"), onclick: () => openRequests(S.vault) }) : null,
       button("", { class: "ghost sm", icon: "sliders", aria: t("Members and settings"), title: t("Members and settings"), onclick: () => openVaultDialog(S.vault) })].filter(Boolean));
   }
+  if (S.view === "trash" || editable) {
+    actions.append(button(t("Select"), { class: "sm " + (isPicking() ? "primary" : "ghost"), icon: "checks", title: t("Select several items"), onclick: () => pick(!isPicking()) }));
+    actions.lastChild.setAttribute("aria-pressed", String(isPicking()));
+  }
   tools.append(actions);
   if (S.view === "trash") tools.append(el("small", { class: "muted", text: t("Items in the trash are deleted after %d days.", S.acct.trash_days || 30) }));
   const banner = S.view === "vault" ? olderBanner(S.vault) || rotateBanner(S.vault) : null;
@@ -973,7 +1009,8 @@ function renderList() {
     return { vault: S.vault, folder, mark: row || ul };
   });
   if (S.view === "vault") dropPlace(tools, () => ({ vault: S.vault, folder: "", mark: tools }));
-  return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), markBar(), ul);
+  const only = S.only && S.view === "vault" ? el("div", { class: "vonly" }, icon("filter"), el("span", { text: t("Shown: %s", S.only.title) }), button(t("Show everything"), { class: "ghost sm", icon: "x", onclick: () => { S.only = null; clearMarks(); render(); } })) : null;
+  return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), only, markBar(), ul);
 }
 
 // kindOf is the kind that gives an item its icon.
@@ -1048,32 +1085,33 @@ function drawRow(it, depth, extra) {
     // a secret of an item with several sign-ins: which one is asked
     const all = signIns(d).filter((s) => s.data.login);
     const copyBtn = (ic, label, key, done) => {
-      const of = all.filter((s) => s.data.login[key]);
+      const of = all.filter((s) => s.data.login[key] || sourceOf(s.data));
       if (!of.length) return;
-      const one = new Set(of.map((s) => s.data.login[key])).size === 1;
+      const one = of.length === 1 || (!of.some((s) => sourceOf(s.data)) && new Set(of.map((s) => s.data.login[key])).size === 1);
       acts.append(rowBtn(ic, label, one ? () => done(of[0]) : (btn) => popMenu(btn, label, choices(of, done)), !one));
     };
-    copyBtn("a-user", t("Copy the user name"), "username", (s) => copy(s.data.login.username, false));
-    copyBtn("a-key", t("Copy the password"), "password", (s) => { reportUse(it, "copy"); copy(s.data.login.password, true); });
+    copyBtn("a-user", t("Copy the user name"), "username", (s) => copyOf(it, s.id, "username"));
+    copyBtn("a-key", t("Copy the password"), "password", (s) => copyOf(it, s.id, "password"));
     if (canEditItem(it)) acts.append(rowBtn("a-edit", t("Edit"), () => { S.selected = it.id; startEdit(it); }));
   }
   acts.append(rowBtn("a-more", t("Details"), () => showDetails(it)));
   const a = el("a", { href: "#", class: it.id === S.selected ? "on" : "", title: t("Double-click to open"),
     onclick: (ev) => {
       ev.preventDefault();
+      if (ev.target.closest(".vbox")) return;
       if (clickItem(ev, it.id)) return;
       // select without rebuilding the list, so a double click stays on this row
       S.selected = it.id; S.cwd = d.folder || "";
       for (const x of document.querySelectorAll("#vlist-items a.on")) x.classList.remove("on");
       ev.currentTarget.classList.add("on");
     },
-    ondblclick: (ev) => { ev.preventDefault(); if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) openItem(it); },
+    ondblclick: (ev) => { ev.preventDefault(); if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !isPicking()) openItem(it); },
     onkeydown: (ev) => {
       if (ev.target !== ev.currentTarget) return; // a button of the row
       if (ev.key === "Enter") { ev.preventDefault(); openItem(it); }
       if (ev.key === " ") { ev.preventDefault(); clickItem({ ctrlKey: true }, it.id); }
     } },
-    avatar(it, ""),
+    itemBox(it), avatar(it, ""),
     el("span", { class: "vname" }, el("span", { class: "vtitle" }, el("b", { text: itemName(it), title: itemName(it) }), ...tagsOf(d),
       d.favorite ? el("span", { class: "vfav", title: t("Favorite") }, icon("star")) : null), el("small", { text: sub })),
     acts);
@@ -1140,7 +1178,7 @@ function listRows() {
       };
       // not a <button>: Firefox does not drag those
       const btn = el("div", { role: "button", tabindex: "0", class: "vfolder" + (S.cwd === f.id ? " on" : ""), "aria-expanded": String(!closed), onclick: open,
-        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderIcon(f))), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, folderBox(f), icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderIcon(f))), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
       if (depth) btn.style.setProperty("--depth", String(depth));
       dragFolder(btn, f, folderIcon(f));
       const acts = editable ? el("span", { class: "vfacts" },
@@ -1159,7 +1197,7 @@ function listRows() {
 
 // subtitle is the second line of an item in the list.
 function subtitle(d) {
-  if (d.type === "login") return usersOf(d).join(", ") || (connectionsOf(d)[0] || { data: { connect: {} } }).data.connect.host || hostOf((sitesOf(d)[0] || {}).text);
+  if (d.type === "login") return usersOf(d).join(", ") || signIns(d).map((s) => s.data.label).filter(Boolean).join(", ") || (connectionsOf(d)[0] || { data: { connect: {} } }).data.connect.host || hostOf((sitesOf(d)[0] || {}).text);
   if (d.type === "card" && d.card) return [d.card.brand, d.card.number ? "•••• " + d.card.number.replace(/\D/g, "").slice(-4) : ""].filter(Boolean).join(" ");
   if (d.type === "identity" && d.identity) return [d.identity.first, d.identity.last].filter(Boolean).join(" ") || d.identity.email || "";
   if (d.type === "sshkey" && d.ssh) return (d.ssh.fingerprint || "").slice(0, 24);
@@ -1206,7 +1244,7 @@ function renderDetail() {
   const rows = [];
   const signs = d.type === "login" ? signIns(d) : [], many = signs.length > 1;
   if (many) rows.push(...signs.map((s) => signInBlock(it, s)));
-  else if (signs.length) rows.push(...signInFields(signs[0].data));
+  else if (signs.length) rows.push(...(sourceOf(signs[0].data) ? [sourceField(it, signs[0])] : []), ...signInFields(signs[0].data));
   if (d.type === "card" && d.card) {
     const c = d.card;
     if (c.holder) rows.push(field(t("Cardholder"), c.holder, { copy: true }));
@@ -1222,13 +1260,7 @@ function renderDetail() {
     const addr = [p.address1, p.address2, [p.postal, p.city].filter(Boolean).join(" "), p.state, p.country].filter(Boolean).join("\n");
     if (addr) rows.push(el("div", { class: "vfield" }, el("label", { text: t("Address") }), el("pre", { class: "vnotes", text: addr })));
   }
-  if (d.type === "sshkey" && d.ssh) {
-    const k = d.ssh;
-    if (k.publicKey) rows.push(field(t("Public key"), k.publicKey, { copy: true, mono: true }));
-    if (k.fingerprint) rows.push(field(t("Fingerprint"), k.fingerprint, { copy: true, mono: true }));
-    if (k.privateKey) rows.push(field(t("Private key"), k.privateKey, { copy: true, secret: true, mono: true }));
-    if (k.passphrase) rows.push(field(t("Passphrase of the key"), k.passphrase, { copy: true, secret: true }));
-  }
+  if (d.type === "sshkey" && d.ssh) rows.push(...keyFields(d.ssh));
   for (const f of d.fields || []) rows.push(field(f.name || t("Field"), f.value, { copy: true, secret: f.hidden }));
   // a passkey the browser extension saved (its private key stays hidden)
   if (d.passkey) rows.push(field(t("Passkey"), [d.passkey.userName, d.passkey.rpId].filter(Boolean).join(" · ") + (d.passkey.created ? " · " + t("Created %s", fmtDate(d.passkey.created)) : ""), { copy: false }));
@@ -1253,6 +1285,40 @@ function renderDetail() {
     ...rows, noShow ? null : attachmentsBlock(it), hist, accessLog(it), meta, itemActions(it));
 }
 
+function keyFields(k) {
+  const rows = [];
+  if (k.publicKey) rows.push(field(t("Public key"), k.publicKey, { copy: true, mono: true }));
+  if (k.fingerprint) rows.push(field(t("Fingerprint"), k.fingerprint, { copy: true, mono: true }));
+  if (k.privateKey) rows.push(field(t("Private key"), k.privateKey, { copy: true, secret: true, mono: true }));
+  if (k.passphrase) rows.push(field(t("Passphrase of the key"), k.passphrase, { copy: true, secret: true }));
+  return rows;
+}
+
+// copyOf copies the user name or password of a sign-in; for one that holds
+// none, those the user takes for it.
+async function copyOf(it, sign, what) {
+  const c = await credentialsFor(it, sign);
+  if (!c) return;
+  const v = c.view.login || {};
+  if (!v[what]) { toast(what === "password" ? t("These credentials have no password.") : t("These credentials have no user name."), true); return; }
+  if (what === "password") { reportUse(it, "copy"); if (c.from) reportUse(c.from.it, "copy"); }
+  copy(v[what], what === "password");
+}
+
+// sourceField says where the credentials of a sign-in come from and which
+// ones the user took.
+function sourceField(it, s) {
+  const mine = using(it, s.id, s.data), src = sourceOf(s.data);
+  const linked = src.kind === "item" ? S.items.get(src.item) : null;
+  return el("div", { class: "vfield" }, el("label", { text: t("Credentials") }),
+    el("div", { class: "vline" }, el("span", { class: "vvalue" }, sourceText(s.data), mine && mine !== sourceText(s.data) ? el("small", { class: "muted", text: " · " + t("you use %s", mine) }) : null),
+      it.deleted_at ? null : el("span", { class: "vtools" },
+        el("button", { type: "button", class: "iconbtn sm", title: t("Copy the user name"), "aria-label": t("Copy the user name"), onclick: () => copyOf(it, s.id, "username") }, icon("user")),
+        el("button", { type: "button", class: "iconbtn sm", title: t("Copy the password"), "aria-label": t("Copy the password"), onclick: () => copyOf(it, s.id, "password") }, icon("copy")),
+        linked && linked.data && !linked.deleted_at ? el("button", { type: "button", class: "iconbtn sm", title: t("Open these credentials"), "aria-label": t("Open these credentials"), onclick: () => showDetails(linked) }, icon("external")) : null,
+        button(t("Use others…"), { class: "ghost sm", onclick: async () => { if (await credentialsFor(it, s.id, true)) render(); } }))));
+}
+
 // signInFields are the rows of one sign-in: user name, password, websites
 // and one-time code.
 function signInFields(v) {
@@ -1275,7 +1341,7 @@ function signInBlock(it, s) {
   }
   const changed = changedText(v).replace(/^ · /, "");
   return el("section", { class: "vsign", "aria-label": signInName(v) }, head,
-    c ? field(t("Address"), c.host + (c.port ? ":" + c.port : ""), { copy: true }) : null, ...signInFields(v), historyBlock(it, s),
+    c ? field(t("Address"), c.host + (c.port ? ":" + c.port : ""), { copy: true }) : null, sourceOf(v) ? sourceField(it, s) : null, ...signInFields(v), ...(hasKey(v) ? keyFields(v.ssh) : []), historyBlock(it, s),
     changed ? el("small", { class: "muted", text: changed }) : null);
 }
 
@@ -1307,7 +1373,10 @@ function itemActions(it) {
       if (signs.length < 2) { openSends(itemText(it.data)); return; }
       popMenu(ev.currentTarget, t("Send a copy"), [...choices(signs, (s) => openSends(itemText(Object.assign({}, s.data, { logins: undefined })))), { text: t("All sign-ins"), onclick: () => openSends(itemText(it.data)) }]);
     } }) : null;
-  if (!canEditItem(it)) return send ? el("div", { class: "row vactions" }, send) : null;
+  // a copy shows everything in the editor: not of items that are only used
+  const dup = !it.deleted_at && it.data && !useOnly(it) && (canEditItem(it) || personalVault())
+    ? button(t("Duplicate"), { class: "ghost", icon: "copy", onclick: () => startCopy(it) }) : null;
+  if (!canEditItem(it)) return send || dup ? el("div", { class: "row vactions" }, dup, send) : null;
   if (it.deleted_at) {
     return el("div", { class: "row vactions" },
       button(t("Restore"), { class: "primary", icon: "restore", onclick: () => act(it, "restore", t("Restored.")) }),
@@ -1317,9 +1386,14 @@ function itemActions(it) {
   }
   return el("div", { class: "row vactions" },
     it.data ? button(t("Edit"), { class: "primary", icon: "edit", onclick: () => startEdit(it) }) : null,
+    dup,
     it.data ? button(t("Move to…"), { class: "ghost", icon: "move", onclick: () => moveDialog({ items: [it.id] }) }) : null,
     send,
-    button(t("Move to the trash"), { class: "ghost", icon: "trash", onclick: () => act(it, "trash", t("Moved to the trash.")) }));
+    button(t("Move to the trash"), { class: "ghost", icon: "trash", onclick: async () => {
+      const used = linkedBy(new Set([it.id]));
+      if (used.length && !(await confirmBox(t("%d other items take their credentials from these: %s", used.length, used.slice(0, 5).map(itemName).join(", ") + (used.length > 5 ? " …" : "")), t("Move to the trash"), true))) return;
+      act(it, "trash", t("Moved to the trash."));
+    } }));
 }
 
 async function act(it, op, msg) {
@@ -1453,6 +1527,27 @@ function startEdit(it, kind) {
   if (first) setTimeout(() => first.focus(), 0);
 }
 
+// startCopy opens the editor with the data of an item for a new one;
+// nothing is saved before the user says so. Its former passwords stay
+// behind, and so do its passkey (a website knows one key) and the automatic
+// change of the password: two items would change the same device.
+function startCopy(it) {
+  const data = JSON.parse(JSON.stringify(it.data));
+  const files = (data.attachments || []).filter((f) => !f.doc && isFileID(f.id));
+  const left = [data.passkey ? t("the passkey") : "", data.doc ? t("the documentation") : "",
+    data.rotation || (data.logins || []).some((e) => e.rotation) ? t("the automatic change of the password") : ""].filter(Boolean);
+  for (const k of ["passkey", "doc", "attachments", "rotation"]) delete data[k];
+  data.history = [];
+  for (const e of data.logins || []) { delete e.rotation; e.history = []; }
+  data.name = t("%s (copy)", (data.name || "").slice(0, 180));
+  if (!data.login) data.login = { username: "", password: "", urls: [""] };
+  S.showing = false;
+  S.editing = { item: null, data, copyOf: { it, files, left } };
+  render();
+  const name = document.querySelector(".veditdlg input[name=name]");
+  if (name) setTimeout(() => { name.focus(); name.select(); }, 0);
+}
+
 function renderChooser() {
   return el("div", { class: "stack" },
     el("h2", { text: t("New item") }),
@@ -1472,7 +1567,12 @@ function renderEditor() {
   const login = loginControls(d.login, "");
   // a saved passkey can only be removed here (the extension makes them)
   const pkBox = d.passkey ? el("input", { type: "checkbox", name: "drop_passkey" }) : null;
-  const loginPart = el("div", { class: "stack", hidden: d.type !== "login" }, login.userRow, login.passRow, login.totpRow, login.urlsPart,
+  // of several sign-ins each may have a name; and where its user name and
+  // password come from
+  const label = el("input", { name: "label", value: d.label || "", maxlength: 100, autocomplete: "off", placeholder: t("for example Hypervisor console") });
+  const labelRow = el("label", null, t("Name of the sign-in (optional)"), label);
+  const source = sourceControls(d, "", () => ({ it: e.item || { id: "" }, sign: "", vault: vaultSel.value || curVault, view: { connect: { tool: cTool.value } } }), () => showParts());
+  const loginPart = el("div", { class: "stack", hidden: d.type !== "login" }, source.node, login.userRow, login.passRow, login.totpRow, login.urlsPart,
     pkBox ? el("label", { class: "check" }, pkBox, t("Remove the passkey for %s", d.passkey.rpId)) : null);
   // other item types
   const inp = (name, value, attrs) => el("input", Object.assign({ name, value: value || "", autocomplete: "off", spellcheck: "false" }, attrs || {}));
@@ -1492,19 +1592,7 @@ function renderEditor() {
     idInput("address1", t("Address")), idInput("address2", t("Address (line 2)")),
     el("div", { class: "grid2" }, idInput("postal", t("Postal code")), idInput("city", t("City"))),
     el("div", { class: "grid2" }, idInput("state", t("State or region")), idInput("country", t("Country"))));
-  const k = d.ssh || {};
-  const kPriv = el("textarea", { name: "privateKey", rows: 5, class: "mono", spellcheck: "false" }, k.privateKey || "");
-  const kPub = el("textarea", { name: "publicKey", rows: 2, class: "mono", spellcheck: "false" }, k.publicKey || "");
-  const kPass = inp("passphrase", k.passphrase, { type: "password" });
-  const kFp = el("small", { class: "muted mono", text: k.fingerprint || "" });
-  kPub.addEventListener("input", async () => { kFp.textContent = await sshFingerprint(kPub.value); });
-  const sshPart = el("div", { class: "stack" },
-    button(t("Generate an Ed25519 key"), { class: "secondary sm", icon: "key", onclick: async () => {
-      if ((kPriv.value || kPub.value) && !(await confirmBox(t("Replace the key in this item with a new one?"), t("Generate"), true))) return;
-      const g = await sshGenerate(name.value.trim() || "passzit");
-      kPriv.value = g.privateKey; kPub.value = g.publicKey; kFp.textContent = g.fingerprint;
-    } }),
-    el("label", null, t("Private key"), kPriv), el("label", null, t("Public key"), kPub, kFp), el("label", null, t("Passphrase of the key"), kPass));
+  const sshKeys = keyControls(d.ssh || {}, () => name.value.trim()), sshPart = sshKeys.node;
   // a remote connection the extension opens with passzit-helper
   const cn = d.connect || {};
   const cTool = el("select", { name: "connect_tool", "aria-label": t("Remote connection") },
@@ -1512,25 +1600,37 @@ function renderEditor() {
   const con = connectControls(cn, d.rotation || {}, "");
   const cUser = el("input", { name: "connect_user", value: cn.user || "", autocomplete: "off", spellcheck: "false" });
   const cUserRow = el("label", null, t("User name"), cUser);
+  const rotPart = el("div", { class: "stack" }, con.rotationRow, con.last,
+    el("small", { class: "muted", text: t("The command line client changes due passwords over SSH: passzit rotate --due (for example daily from cron or the Task Scheduler). The server never sees the passwords.") }));
   const connectPart = el("fieldset", { class: "box" }, el("legend", { text: t("Remote connection") }),
     el("div", { class: "grid2" }, el("label", null, t("Open with"), cTool), el("label", null, t("Port"), con.port)),
     el("label", null, t("Address"), con.host), cUserRow,
     el("small", { class: "muted", text: t("The browser extension opens it with the MaxZit Launcher on this computer. A monitoring page that names the device (WatchZit) shows its logins too.") }),
-    con.rotationRow, con.last,
-    el("small", { class: "muted", text: t("The command line client changes due passwords over SSH: passzit rotate --due (for example daily from cron or the Task Scheduler). The server never sees the passwords.") }));
+    rotPart);
   // A device login may take its address as the name.
   if (cn.tool) { name.required = false; name.placeholder = t("Empty: the address"); }
   // further sign-ins of the same thing (a device: its web console and SSH)
   const mainHead = el("b", { class: "vsignhead", text: t("Main sign-in") });
-  const mainPart = el("div", { class: "stack vsignmain" }, mainHead, ...(cn.tool ? [connectPart, loginPart] : [loginPart, connectPart]));
-  const more = moreSignIns(d, () => ({ tool: cTool.value, host: con.host.value.trim(), urls: login.urls() }), (n) => { mainHead.hidden = !n; mainPart.classList.toggle("box", n > 0); });
+  const mainPart = el("div", { class: "stack vsignmain" }, mainHead, labelRow, ...(cn.tool ? [connectPart, loginPart] : [loginPart, connectPart]), sshPart);
+  // an item whose sign-ins are all in the list (its first one has a key):
+  // the empty main one is not shown while there are others
+  const noMain = d.type === "login" && (d.logins || []).length > 0 && signIns(d)[0].id !== "";
+  const several = (n) => {
+    mainHead.hidden = labelRow.hidden = !n;
+    mainPart.classList.toggle("box", n > 0);
+    mainPart.hidden = !["login", "sshkey"].includes(d.type) || (noMain && d.type === "login" && n > 0);
+    return !mainPart.hidden;
+  };
+  const more = moreSignIns(d, () => ({ tool: cTool.value, host: con.host.value.trim(), urls: login.urls(), name: name.value.trim(), it: e.item || { id: "" }, vault: vaultSel.value || curVault }), several);
   const parts = { login: loginPart, card: cardPart, identity: identityPart, sshkey: sshPart };
   const showParts = () => {
     for (const [key, part] of Object.entries(parts)) part.hidden = d.type !== key;
-    connectPart.hidden = d.type !== "login" && d.type !== "sshkey";
-    mainPart.hidden = connectPart.hidden;
-    more.node.hidden = d.type !== "login";
-    if (d.type !== "login") mainHead.hidden = true;
+    const signs = d.type === "login" || d.type === "sshkey", mine = d.type === "login" && source.own();
+    connectPart.hidden = more.node.hidden = !signs;
+    several(signs ? more.count() : 0);
+    if (d.type === "sshkey") labelRow.hidden = true; // its tag says it all
+    login.userRow.hidden = login.passRow.hidden = login.totpRow.hidden = !mine;
+    rotPart.hidden = !mine;
     cUserRow.hidden = d.type !== "sshkey";
   };
   showParts();
@@ -1562,24 +1662,33 @@ function renderEditor() {
   };
   for (const f of d.fields || []) addField(f);
   const fav = el("input", { type: "checkbox", checked: d.favorite });
-  const curVault = e.item ? e.item.vault_id : S.view === "vault" && canEditVault(S.vault) ? S.vault : personalVault();
+  const from = e.copyOf && e.copyOf.it.vault_id;
+  const curVault = e.item ? e.item.vault_id : from ? (canEditVault(from) ? from : personalVault()) : S.view === "vault" && canEditVault(S.vault) ? S.vault : personalVault();
   const editable = [...S.vaults.keys()].filter((id) => canEditVault(id));
   const vaultSel = el("select", { name: "vault", onchange: () => fillFolders(vaultSel.value, "") }, ...editable.map((id) => el("option", { value: id, selected: id === curVault }, vaultLabel(id))));
   fillFolders(curVault, d.folder);
   const err = el("div", { class: "flash err", role: "alert", hidden: true });
   const save = button(t("Save"), { type: "submit", class: "primary", icon: "check" });
   const form = el("form", { class: "stack veditor" },
-    el("h2", { text: isNew ? t("New item") : t("Edit %s", d.name || "") }), err,
+    el("h2", { text: e.copyOf ? t("Duplicate of %s", itemName(e.copyOf.it)) : isNew ? t("New item") : t("Edit %s", d.name || "") }),
+    e.copyOf ? el("p", { class: "small muted", text: [t("Nothing is created until you save."), e.copyOf.files.length ? t("Files copied along: %d", e.copyOf.files.length) + "." : "",
+      e.copyOf.left.length ? t("Not copied: %s.", e.copyOf.left.join(", ")) : ""].filter(Boolean).join(" ") }) : null, err,
     el("div", { class: "grid2" }, el("label", null, t("Type"), type), el("label", null, t("Folder"), folder)),
     el("label", null, t("Name"), name),
     editable.length > 1 ? el("label", null, t("Vault"), vaultSel) : null,
-    mainPart, more.node, cardPart, identityPart, sshPart,
+    mainPart, more.node, cardPart, identityPart,
     el("label", null, t("Notes"), notes),
     el("div", null, el("label", { text: t("More fields") }), fields, button(t("Add a field"), { class: "ghost sm", icon: "plus", onclick: () => addField({ name: "", value: "", hidden: false }) })),
     el("label", { class: "check" }, fav, " " + t("Favorite")),
     el("div", { class: "row vactions" }, save, button(t("Cancel"), { class: "ghost", onclick: () => { S.editing = null; render(); } })));
+  let saving = false;
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (saving) return;
+    saving = true;
+    try { await submit(); } finally { saving = false; }
+  });
+  const submit = async () => {
     err.hidden = true;
     const old = e.item && e.item.data;
     // Keep what this editor does not show (for example the TOTP secret of an import).
@@ -1592,17 +1701,24 @@ function renderEditor() {
     });
     const refuse = (x) => { err.textContent = x.message; err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
     if (out.type === "login") {
-      try { out.login = login.value(old && old.login); } catch (x) { refuse(x); return; }
+      try {
+        out.login = login.value(old && old.login);
+        out.source = source.value();
+      } catch (x) { refuse(x); return; }
+      // what the editor no longer shows does not stay behind unseen
+      if (out.source) Object.assign(out.login, { username: "", password: "", totp: "" }); else delete out.source;
       pwChanged = newPassword(old, out);
+      out.label = more.count() ? label.value.trim() : "";
     }
     if (out.type === "card") {
       const num = cNumber.value.replace(/\s+/g, " ").trim();
       out.card = { holder: cHolder.value.trim(), number: num, expMonth: cMonth.value.trim(), expYear: cYear.value.trim(), code: cCode.value.trim(), brand: cardBrand(num) };
     }
     if (out.type === "identity") out.identity = Object.assign({}, old && old.identity || {}, Object.fromEntries(Object.entries(idFields).map(([key, f]) => [key, f.value.trim()])));
-    if (out.type === "sshkey") out.ssh = { privateKey: kPriv.value.trim() ? kPriv.value.trim() + "\n" : "", publicKey: kPub.value.trim(), passphrase: kPass.value, fingerprint: await sshFingerprint(kPub.value) };
+    if (out.type === "sshkey") out.ssh = await sshKeys.value();
     // a new type drops the parts of the former one (no hidden password stays behind)
-    if (out.type !== "login") { delete out.login; delete out.logins; delete out.passkey; out.history = []; delete out.passwordChanged; delete out.passwordChangedBy; }
+    if (out.type !== "login" || !out.label) delete out.label;
+    if (out.type !== "login") { delete out.login; delete out.logins; delete out.passkey; delete out.source; out.history = []; delete out.passwordChanged; delete out.passwordChangedBy; }
     if (out.type !== "card") delete out.card;
     if (out.type !== "identity") delete out.identity;
     if (out.type !== "sshkey") delete out.ssh;
@@ -1614,17 +1730,23 @@ function renderEditor() {
     if (pkBox && pkBox.checked) delete out.passkey;
     delete out.rotation;
     if (out.type === "login") {
-      const r = out.connect ? con.rotation() : null;
+      const r = out.connect && !out.source ? con.rotation() : null;
       if (r) out.rotation = r;
-      try { if (more.into(out, old)) pwChanged = true; } catch (x) { refuse(x); return; }
+    }
+    if (out.type === "login" || out.type === "sshkey") {
+      const host = out.connect && out.connect.host;
+      try { if (await more.into(out, old)) pwChanged = true; } catch (x) { refuse(x); return; }
+      if (!out.name) out.name = host || ((out.logins || []).map((x) => x.connect && x.connect.host).find(Boolean) || "");
     }
     if (!out.name && out.connect) out.name = out.connect.host;
     if (!out.name) { err.textContent = t("Enter a name."); err.hidden = false; return; }
     save.disabled = true;
     try {
       const target = vaultSel.value || curVault;
-      const saved = e.item && target !== e.item.vault_id ? await moveItem(e.item, target, out) : await saveItem(e.item || { vault_id: target }, out);
+      let saved = e.item && target !== e.item.vault_id ? await moveItem(e.item, target, out) : await saveItem(e.item || { vault_id: target }, out);
       if (pwChanged) reportUse(saved, "changed");
+      acceptOwn(saved, old).catch((x) => toast(x.message, true));
+      if (e.copyOf && e.copyOf.files.length) saved = await copyFiles(e.copyOf, saved);
       S.editing = null;
       S.selected = saved.id;
       toast(t("Saved."));
@@ -1638,8 +1760,28 @@ function renderEditor() {
     } finally {
       save.disabled = false;
     }
-  });
+  };
   return form;
+}
+
+// copyFiles gives a duplicate its own copies of the files. The item is saved
+// already: a file that cannot be copied is named, the rest stays.
+async function copyFiles(from, saved) {
+  const added = [], failed = [];
+  for (const f of from.files) {
+    try {
+      const bytes = await openFile(f);
+      added.push(await uploadFile(saved.id, f.name || "", f.type, bytes.length, () => bytes));
+    } catch (x) { failed.push(f.name || "?"); }
+  }
+  if (added.length) {
+    try { saved = await saveItem(saved, Object.assign({}, saved.data, { attachments: added })); } catch (x) {
+      if (!unsure(x)) for (const a of added) await dropFile(a.id, saved.id);
+      failed.push(...added.map((a) => a.name));
+    }
+  }
+  if (failed.length) toast(t("Files that were not copied: %s", failed.join(", ")), true);
+  return saved;
 }
 
 function openGenerator(onUse) {
@@ -1927,12 +2069,23 @@ async function runImport(items, skipDupes, into, progress) {
   const common = into === "new" ? await folderID(t("Import %s", today())) : "";
   const { key, keyVersion } = S.vaults.get(vaultID);
   let done = 0, tooLarge = 0;
+  // credentials of other items in the file: linked to where they are now
+  const here = new Map([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)).map((i) => [dedupeKey(i.data), i.id]));
+  const newID = new Map(), used = new Set();
+  for (const d of todo) if (d.exportId) newID.set(d.exportId, pz.uuid());
+  for (const d of items) if (d.exportId && !newID.has(d.exportId) && here.has(dedupeKey(d))) newID.set(d.exportId, here.get(dedupeKey(d)));
+  const linked = (s) => (s && s.kind === "item" && newID.has(s.item) ? Object.assign({}, s, { item: newID.get(s.item), vault: vaultID }) : s);
   for (let i = 0; i < todo.length; i += 200) {
     const batch = [];
     for (const d of todo.slice(i, i + 200)) {
       const data = Object.assign({}, d, { folder: await folderID(d.folder, common) });
       delete data.folderName;
-      const id = pz.uuid();
+      let id = newID.get(d.exportId);
+      if (!id || used.has(id)) id = pz.uuid(); // (a file made by hand may name one twice)
+      used.add(id);
+      delete data.exportId;
+      if (data.source) data.source = linked(data.source);
+      if (Array.isArray(data.logins)) data.logins = data.logins.map((e) => (e.source ? Object.assign({}, e, { source: linked(e.source) }) : e));
       const sealed = await pz.sealJSON(key, data, pz.AAD.item(vaultID, id));
       // the server refuses a whole batch for one item over its limit: such
       // an item is left out here and counted instead
@@ -1948,7 +2101,8 @@ async function runImport(items, skipDupes, into, progress) {
   return { done, tooLarge };
 }
 
-function openExport() {
+// openExport asks for the way to export: everything, or only the items ids.
+function openExport(ids) {
   const err = el("div", { class: "flash err", role: "alert", hidden: true });
   const master = el("input", { type: "password", autocomplete: "current-password", required: true });
   const fmtEnc = el("input", { type: "radio", name: "fmt", value: "enc", checked: true });
@@ -1983,8 +2137,8 @@ function openExport() {
         throw e.status === 403 ? new Error(t("The current master password is wrong.")) : e;
       }
       // items of vaults with "use" rights only are not for reading: not exported
-      const items = [...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i) && !useOnly(i))
-        .map((i) => Object.assign({}, i.data, { folderName: folderOf(i) ? folderPath(folderOf(i)).replace(/ \/ /g, "/") : "" }));
+      const items = [...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i) && !useOnly(i) && (!only || only.has(i.id)))
+        .map((i) => Object.assign({}, i.data, { exportId: i.id, folderName: folderOf(i) ? folderPath(folderOf(i)).replace(/ \/ /g, "/") : "" }));
       if (fmtEnc.checked) {
         // The server records the export first (and refuses it when the policy forbids exports).
         await api("POST", "/api/account/event", { event: "export", count: items.length });
@@ -2004,8 +2158,9 @@ function openExport() {
       go.classList.remove("loading");
     }
   });
+  const only = ids ? new Set(ids) : null;
   const d = dialog(t("Export"), err,
-    el("p", { class: "small muted", text: t("The export holds your items (not the trash). It is made in this browser.") }),
+    el("p", { class: "small muted", text: only ? t("The export holds the %d selected items. It is made in this browser.", only.size) : t("The export holds your items (not the trash). It is made in this browser.") }),
     ...([...S.vaults.values()].some((v) => v.kind === "shared" && v.rights === "use")
       ? [el("p", { class: "small muted", text: t("Items of team vaults where you may only use them (connect and fill) are not exported.") })] : []),
     el("label", null, t("Current master password"), master),

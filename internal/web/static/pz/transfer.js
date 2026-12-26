@@ -362,6 +362,6 @@ export function dedupeKey(d) {
   return [d.type, (d.name || "").toLowerCase(), (l.username || "").toLowerCase(), hostName((l.urls || [])[0] || ""), l.password || "", d.type === "note" ? d.notes : "",
     // cards, identities and keys are told apart by what they hold
     // (without the empty parts, so a part that came with a later version changes nothing)
-    ...(Array.isArray(d.logins) && d.logins.length ? [signIns(d).map((s) => { const x = s.data.login || {}; return [x.username, x.password, (x.urls || []).join(" "), (s.data.connect || {}).host].join("\u0001"); }).join("\u0002")] : []),
+    ...(Array.isArray(d.logins) && d.logins.length ? [signIns(d).map((s) => { const x = s.data.login || {}; return [x.username, x.password, (x.urls || []).join(" "), (s.data.connect || {}).host, ...(s.data.ssh ? [s.data.ssh.publicKey || s.data.ssh.privateKey] : []), ...(s.data.source ? [s.data.source.kind] : [])].join("\u0001"); }).join("\u0002")] : []),
     ...[d.card, d.identity, d.ssh].map((x) => (x ? Object.keys(x).sort().filter((k) => x[k]).map((k) => k + "=" + x[k]).join("\u0001") : ""))].join("\u0000");
 }
