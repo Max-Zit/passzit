@@ -88,7 +88,7 @@ try {
   await press("Open the vault");
   const em = await until("bob's vault", () => { const d = top(); return d.tagName === "DIALOG" && d.innerText.includes("Vault of bob@example.com") && d; });
   const txt = em.innerText;
-  const missing = ["Router", "Lab", "admin@router", "One-time code", "Bank card", "Ana Holder", "12/2030", "Dr Bob B", "Key of the server", "ssh-ed25519 AAAA", "Inventory", "42", "SSH · root@10.0.0.1:22", "manual.txt", "Open the documentation", "damaged): 1"].filter((x) => !txt.includes(x));
+  const missing = ["Router", "Lab", "admin@router", "One-time code", "Bank card", "Ana Holder", "12/2030", "Dr Bob B", "Key of the server", "ssh-ed25519 AAAA", "Inventory", "Linked device", "Router login", "42", "SSH · root@10.0.0.1:22", "manual.txt", "Open the documentation", "damaged): 1"].filter((x) => !txt.includes(x));
   step("emergency access shows every kind", missing.length === 0, "missing: " + missing.join(", "));
   step("secrets stay hidden until shown", !txt.includes("router-secret") && !txt.includes("4111111111111111") && !txt.includes("PRIVATE KEY"));
   await until("the one-time code", () => /\b\d{6} \(\d+ s\)/.test(em.innerText));

@@ -5,7 +5,7 @@
 import { t, api, el, icon, button, toast, unsure } from "./common.js";
 import * as pz from "./crypto.js";
 import { signIns, signInData, hasKey } from "./item.js";
-import { sourceOf, targetOf, placesOf, credentials, borrow, choose, tidyChoices, offered, find, refOf, fits } from "./creds.js";
+import { sourceOf, targetOf, placesOf, credentials, borrow, choose, tidyChoices, offered, find, refOf, fits, FEW } from "./creds.js";
 import { kindIcon, kindsOf, signInTags, toolName } from "./signins.js";
 import { vaultLabel } from "./sharing.js";
 
@@ -57,7 +57,8 @@ export function sourceText(v) {
   if (!s) return "";
   if (s.kind !== "item") return t("Personal credentials");
   // as it is called now, for those who can open it
-  const it = C.S.items.get(s.item);
+  // (emergency access shows items without a vault page)
+  const it = C ? C.S.items.get(s.item) : null;
   return (it && it.data && !it.deleted_at && C.itemName(it)) || s.name || t("Credentials from a vault");
 }
 
@@ -74,9 +75,10 @@ function credName(f) {
 
 // places lists every address the credentials may go to, one under the other.
 function places(v) {
-  const p = placesOf(v), c = p.connect;
-  return el("ul", { class: "vwhere" }, ...[c ? t("%s to %s", toolName(c.tool), c.host + (c.port ? ":" + c.port : "")) : "", ...p.sites].filter(Boolean).map((x) => el("li", { text: x })));
+  const p = placesOf(v), c = p.connect, n = count(p);
+  return el("div", null, n > FEW ? el("p", { class: "flash warn" }, icon("alert"), el("span", { text: t("They can go to %d addresses. Look at all of them.", n) })) : null, el("ul", { class: "vwhere" }, ...[c ? t("%s to %s", toolName(c.tool), c.host + (c.port ? ":" + c.port : "")) : "", ...p.sites].filter(Boolean).map((x) => el("li", { text: x }))));
 }
+const count = (p) => p.sites.length + (p.connect ? 1 : 0);
 
 // ---- the question
 
@@ -141,7 +143,7 @@ export async function credentialsFor(it, sign, again) {
     r = credentials(S.items, it, sign, v, choices);
   }
   if (r.state === "ready" && !again) return { view: borrow(v, r.from), from: r.from };
-  const keep = el("input", { type: "checkbox", checked: true });
+  const keep = el("input", { type: "checkbox", checked: count(placesOf(v)) <= FEW });
   const list = pickList(offered(S.items, it, sign, v), r.from && r.from.ref);
   list.after = el("label", { class: "check" }, keep, t("Remember for this item and address"));
   const shared = (S.vaults.get(it.vault_id) || {}).kind === "shared";
@@ -221,19 +223,21 @@ export function tieSources(data, vaultID) {
 }
 
 // relink points the items that take their credentials from a merged one to
-// their new place: moved maps a reference to the reference it has now. Those
-// the user may not change are left; it returns how many.
-export async function relink(moved, saveItem, mayEdit) {
+// their new place: moved maps a reference to the reference it has now. The
+// merged items themselves (skip) are left out. Without an answer of the
+// server it stops; done again it goes on. It returns how many could not be
+// changed.
+export async function relink(moved, skip, saveItem, mayEdit) {
   let left = 0;
   const to = (s) => (s && s.kind === "item" ? moved.get(refOf(s.item, s.sign)) : undefined);
   const fix = (s) => { const [item, sign] = to(s).split("#"); return Object.assign({}, s, { item, sign, vault: (C.S.items.get(item) || {}).vault_id || s.vault, name: s.name && C.itemName(C.S.items.get(item) || {}) }); };
   for (const it of [...C.S.items.values()]) {
-    if (it.deleted_at || !it.data || !signIns(it.data).some((s) => to(sourceOf(s.data)))) continue;
+    if (it.deleted_at || !it.data || skip.has(it.id) || !signIns(it.data).some((s) => to(sourceOf(s.data)))) continue;
     if (!mayEdit(it)) { left++; continue; }
     const data = Object.assign({}, it.data);
     if (to(data.source)) data.source = fix(data.source);
     if (data.logins) data.logins = data.logins.map((e) => (to(e.source) ? Object.assign({}, e, { source: fix(e.source) }) : e));
-    try { await saveItem(it, data); } catch (e) { left++; }
+    try { await saveItem(it, data); } catch (e) { if (unsure(e) || !C.S.keys) throw e; left++; }
   }
   return left;
 }
@@ -246,18 +250,4 @@ export function linkedBy(ids) {
     if (signIns(it.data).some((s) => { const x = sourceOf(s.data); return x && x.kind === "item" && ids.has(x.item); })) out.push(it);
   }
   return out;
-}
-
-// acceptOwn: who just put a link into an item has said yes to it. Only for
-// what this save changed: an address somebody else wrote is asked about.
-export async function acceptOwn(saved, old) {
-  for (const s of signIns(saved.data)) {
-    const src = sourceOf(s.data);
-    if (!src || src.kind !== "item") continue;
-    const was = old ? signInData(old, s.id) : null;
-    if (was && JSON.stringify(sourceOf(was)) === JSON.stringify(src) && targetOf(was) === targetOf(s.data)) continue;
-
-    const r = credentials(C.S.items, saved, s.id, s.data, choices);
-    if (r.state === "ask" && r.from) await remember(saved, s.id, s.data, r.from.ref);
-  }
 }

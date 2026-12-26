@@ -465,7 +465,10 @@ export function mergePlan(items) {
   if (list[0].id && list.some((x) => hasKey(x.v))) setMain(data, {}); else { main = list.shift(); setMain(data, main.v); }
   const moved = new Map([...now].map(([f, x]) => [f, refOf(keep.id, x === main ? "" : x.id)]));
   if (main && main.id) moved.set(refOf(keep.id, main.id), refOf(keep.id, ""));
-  if (list.length) data.logins = list.map((x) => entryOf(x.id || newID(), x.v)); else delete data.logins;
+  // one of them took its credentials from another one: both are here now
+  const own = (s) => (s && s.kind === "item" && moved.has(refOf(s.item, s.sign)) ? Object.assign({}, s, { item: keep.id, sign: moved.get(refOf(s.item, s.sign)).split("#")[1], vault: keep.vault_id, name: "" }) : s);
+  if (data.source) data.source = own(data.source);
+  if (list.length) data.logins = list.map((x) => entryOf(x.id, x.v.source ? Object.assign({}, x.v, { source: own(x.v.source) }) : x.v)); else delete data.logins;
   data.notes = notes.filter(Boolean).join("\n\n");
   data.fields = fields;
   data.name = mergedName([keep, ...rest].map((i) => i.data.name || "").filter(Boolean));
@@ -485,7 +488,7 @@ export function mergeDialog(ids) {
   // overwritten and not thrown away
   const planned = new Map(ids.map((id) => [id, S.items.get(id).revision]));
   const same = (id) => { const it = S.items.get(id); return !!it && !it.deleted_at && it.revision === planned.get(id); };
-  let running = false, merged = null, left = [];
+  let running = false, merged = null, linked = false, left = [];
   const f = el("form", { class: "stack" },
     el("h2", { text: t("Merge %d items into one?", ids.length) }), err,
     el("label", null, t("Name"), name),
@@ -527,6 +530,13 @@ export function mergeDialog(ids) {
         }
         left = plan0.rest.map((i) => i.id);
       }
+      // the links first: when this stops in the middle nothing points into
+      // the trash
+      if (!linked) {
+        const lost = await relink(plan0.moved, new Set(ids), C.saveItem, C.canEditItem);
+        linked = true;
+        if (lost) toast(t("%d items could not be changed and still take their credentials from the merged ones; they ask for others now.", lost), true);
+      }
       const changed = [];
       while (left.length) {
         await C.sync(S.revision);
@@ -534,8 +544,7 @@ export function mergeDialog(ids) {
         if (it && !it.deleted_at) { if (same(id)) await C.itemOp(id, "trash"); else changed.push(it); }
         left.shift();
       }
-      const lost = await relink(plan0.moved, C.saveItem, C.canEditItem);
-      if (lost) toast(t("%d items that you may not change still take their credentials from the merged ones; they ask for others now.", lost), true);
+
       if (changed.length) toast(t("Changed on another device meanwhile and not moved to the trash: %s", changed.map(C.itemName).join(", ")), true);
       S.selected = merged.id;
       C.clearMarks();

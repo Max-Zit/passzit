@@ -6,6 +6,7 @@ import { api, settings, saveSettings, loadTexts, t, normServer, deviceName, same
 import { bg, signIn, secondFactor, unlock } from "./client.js";
 import { readQR, authenticatorKeys } from "./pz/qr.js";
 import { parse as totpParse } from "./pz/totp.js";
+import { FEW } from "./pz/creds.js";
 const app = document.getElementById("app");
 let tab = ["site", "all", "gen"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "site";
 
@@ -166,13 +167,17 @@ function where(i) {
 function credWhere(p) {
   const c = p.places.connect;
   // every address the answer is good for
-  return el("div", { class: "small" }, el("ul", { class: "places" }, ...[c ? (TOOLS[c.tool] || c.tool) + " " + (c.host || "?") + (c.port ? ":" + c.port : "") : "", ...p.places.sites].filter(Boolean).map((x) => el("li", { text: x }))),
+  return el("div", { class: "small" }, many(p) ? el("p", { class: "warn", text: t("They can go to %d addresses. Look at all of them.", p.places.sites.length + (c ? 1 : 0)) }) : null, el("ul", { class: "places" }, ...[c ? (TOOLS[c.tool] || c.tool) + " " + (c.host || "?") + (c.port ? ":" + c.port : "") : "", ...p.places.sites].filter(Boolean).map((x) => el("li", { text: x }))),
     p.shared ? el("span", { class: "muted", text: t("The credentials go to this address. Others can change it: look at it before you go on.") }) : null,
     p.gone ? el("br") : null, p.gone ? el("span", { class: "muted", text: t("The credentials this item names (%s) are not in a vault you can open. You can use others.", p.gone) }) : null);
 }
 
+// many: too many addresses to see at a glance; the answer is then not
+// remembered by itself (creds.js, FEW).
+const many = (p) => p.places.sites.length + (p.places.connect ? 1 : 0) > FEW;
+
 function credPicker(p) {
-  let ref = p.pre || "";
+  let ref = p.list.some((x) => x.ref === p.pre) ? p.pre : "";
   const q = el("input", { type: "search", placeholder: t("Search credentials"), "aria-label": t("Search credentials") });
   const ul = el("ul", { class: "list pick" });
   const draw = () => {
@@ -193,7 +198,7 @@ async function askCreds(m) {
   const p = await bg("credList", { id: m.id });
   return new Promise((resolve) => {
     const err = errBox(), list = credPicker(p), keep = el("input", { type: "checkbox" });
-    keep.checked = true;
+    keep.checked = !many(p);
     app.replaceChildren(el("div", { class: "menu" }, el("h1", { text: t("Sign in with which credentials?") }), err,
       el("p", { class: "small", text: p.name }), credWhere(p), list.node, el("label", { class: "check" }, keep, t("Remember for this item and address")),
       el("button", { type: "button", class: "primary", onclick: async () => {

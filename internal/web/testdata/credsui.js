@@ -245,6 +245,13 @@ try {
   step("every place is named", pl.connect.host === "srv" && pl.sites.join() === "https://good.example,evil.example,https://evil.example", JSON.stringify(pl));
   const b = cr.borrow(mk("s", "team", { login: {}, connect: { tool: "ssh", host: "h", user: "evil" }, source: { kind: "personal" } }).data, { data: all.get("key").data });
   step("the key goes with its user to the item's address", b.ssh.privateKey === "K" && b.login.username === "root" && b.connect.host === "h" && !b.connect.user && !b.source, JSON.stringify(b));
+  all.set("dead", mk("dead", "own", { login: { username: "", password: "" }, logins: [{ id: "a", username: "root", password: "R" }, { id: "k", username: "u", ssh: { privateKey: "K" } }] }));
+  step("an emptied sign-in is not replaced by another account", st(mk("s", "team", { login: {}, connect: { tool: "ssh", host: "h" }, source: { kind: "personal" } }), {}, "dead#") === "ask");
+  const { mergePlan } = await import("/static/pz/signins.js");
+  const mi = (id, d) => Object.assign(mk(id, "own", d), { data: im.tidyItem(Object.assign({ type: "login", name: id, notes: "", fields: [] }, d)) });
+  const mp = mergePlan([mi("rdp", { login: { urls: [] }, connect: { tool: "rdp", host: "h", port: 0 }, source: { kind: "item", item: "adm", sign: "", vault: "own", name: "adm" } }), mi("adm", { login: { username: "a", password: "p", urls: [] } })]);
+  const src = (mp.data.source || (mp.data.logins || []).map((x) => x.source).find(Boolean)), target = src && im.signInData(mp.data, src.sign);
+  step("merging a device with its credentials keeps the link", src && src.item === mp.keep.id && target && target.login.password === "p", JSON.stringify(mp.data));
   const hostile = cr.tidyChoices({ list: { a: 1, b: { from: 1 }, "x#": { from: "a#", to: "t", link: "", at: 5 } } });
   step("a damaged list of choices is put right", Object.keys(hostile).join() === "x#");
 } catch (e) {

@@ -97,6 +97,12 @@ try {
   await sleep(150);
   step("they stay marked", marked() === "Forum 1,Forum 2,Forum 3");
 
+  // far down the list the bar is still there, below the menu of the page
+  w.scrollTo(0, doc().documentElement.scrollHeight);
+  await sleep(300);
+  const del = byText("button", "Delete", bar()), dr = del.getBoundingClientRect(), hit = doc().elementFromPoint(dr.left + 8, dr.top + 8);
+  step("the bar stays in reach", w.scrollY > 100 && dr.top >= 60 && del.contains(hit), w.scrollY + " " + dr.top + " " + (hit && hit.className));
+  w.scrollTo(0, 0);
   // to the trash with one question, and back
   await press("Delete");
   await until("the question", () => /Move 3 items to the trash/.test(top().innerText));

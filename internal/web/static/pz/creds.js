@@ -45,6 +45,10 @@ export function targetOf(v) {
   return JSON.stringify([c ? [c.tool, String(c.host || "").toLowerCase(), c.port || 0] : 0, [...new Set(websites(v).map((x) => x.key))].sort()]);
 }
 
+// FEW places can be seen at a glance; with more the question does not offer
+// to remember the answer by itself.
+export const FEW = 4;
+
 // placesOf names all of that for the question: every place the yes is good
 // for has to be seen. The connection is { tool, host, port }, the websites
 // are texts.
@@ -67,11 +71,15 @@ export function find(items, ref) {
   const [id, sign = "", more] = String(ref || "").split("#");
   const it = items.get(id);
   if (more !== undefined || !it || it.deleted_at || !it.data || (it.data.type !== "login" && it.data.type !== "sshkey")) return null;
-  let data = signInData(it.data, sign);
+  const data = signInData(it.data, sign);
   // an SSH key item that got further sign-ins: its key moved from the main
   // one to the first of the list (signins.js, asLogin); references to it
-  // still mean the key
-  if (!sign && data && it.data.type === "login" && !gives(data) && !sourceOf(data)) { const first = signIns(it.data)[0]; if (first && first.id) data = first.data; }
+  // still mean the key. (Never another password: that would be an account
+  // nobody chose.)
+  if (!sign && data && it.data.type === "login" && !gives(data) && !sourceOf(data)) {
+    const first = signIns(it.data)[0];
+    if (first && first.id && first.data.ssh && first.data.ssh.privateKey) return { ref: refOf(id, first.id), it, data: first.data };
+  }
   return data ? { ref: refOf(id, sign), it, data } : null;
 }
 

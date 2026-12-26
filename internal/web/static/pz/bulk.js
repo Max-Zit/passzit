@@ -2,7 +2,7 @@
 // restoring, deleting for good, changing a few things in all of them, and
 // the clean-up of a vault after an import. Each item is one request of its
 // own, so a run that stops in the middle says how far it came and goes on.
-import { t, el, icon, button, toast, ApiError, unsure } from "./common.js";
+import { t, el, icon, button, toast, unsure } from "./common.js";
 import { signIns, signInData, withSignIn, hasKey } from "./item.js";
 import { sourceOf } from "./creds.js";
 import { sourceControls, linkedBy } from "./credui.js";
@@ -67,6 +67,8 @@ function run(ids, o) {
   const d = el("dialog", { class: "dlg" + (o.wide ? " wide" : "") }, f);
   let running = false, stop = false, over = false, todo = null, total = 0, asked = "";
   const did = [], failed = [];
+  const notDone = () => el("div", null, el("p", { class: "flash warn" }, icon("alert"), el("span", { text: t("Not done:") })),
+    el("ul", { class: "small" }, ...failed.slice(0, 50).map(([n, m]) => el("li", null, el("b", { text: n }), " — " + m)), failed.length > 50 ? el("li", { text: t("and %d more", failed.length - 50) }) : null));
   d.addEventListener("cancel", (ev) => { if (running) { ev.preventDefault(); stop = true; } });
   // (also after a run that was given up in the middle)
   d.addEventListener("close", () => { d.remove(); if ((over || did.length) && C.S.keys) { C.render(); o.done(did); } });
@@ -97,7 +99,7 @@ function run(ids, o) {
           try { if ((await o.step(it)) !== false) did.push(todo[0]); } catch (e) {
             if (!C.S.keys) throw e;
             // no answer: it may have worked; the next try finds out
-            if (!(e instanceof ApiError) || unsure(e) || e.status === 401) { asked = todo[0]; throw e; }
+            if (unsure(e) || e.status === 401) { asked = todo[0]; throw e; }
             failed.push([C.itemName(it), e.message]);
           }
         }
@@ -109,8 +111,7 @@ function run(ids, o) {
       clearMarks();
       if (!d.isConnected) return; // locked meanwhile: gone already
       if (!failed.length) { d.close(); return; }
-      body.replaceChildren(el("p", { text: t("%d of %d done.", did.length, total) }), el("p", { class: "flash warn" }, icon("alert"), el("span", { text: t("Not done:") })),
-        el("ul", { class: "small" }, ...failed.slice(0, 50).map(([n, m]) => el("li", null, el("b", { text: n }), " — " + m))));
+      body.replaceChildren(el("p", { text: t("%d of %d done.", did.length, total) }), notDone());
       body.disabled = false;
       go.remove();
       cancel.hidden = false;
@@ -123,7 +124,7 @@ function run(ids, o) {
       body.disabled = !!todo;
       label.textContent = todo ? t("Try again") : o.go;
       go.disabled = cancel.hidden = false;
-      err.replaceChildren(icon("alert"), el("span", { text: how + e.message }));
+      err.replaceChildren(icon("alert"), el("div", null, how + e.message, failed.length ? notDone() : null));
       err.hidden = false;
     }
   });
@@ -214,7 +215,7 @@ function editDialog(ids) {
       if (want("user") && want("source")) throw new Error(t("With credentials from elsewhere the items hold no user name: tick only one of the two."));
       const src = want("source") ? source.value() : null;
       const made = new Map(); // what each item becomes: a second try changes nothing twice
-      o.is = (it) => made.get(it.id) === JSON.stringify(it.data);
+      o.is = (it) => made.get(it.id) === canon(it.data);
       return (it) => {
         if (!canMove(it)) return false;
         let data = Object.assign({}, it.data);
@@ -225,13 +226,17 @@ function editDialog(ids) {
         // (credentials do not link to themselves)
         if (takes(it) && src && src.item !== it.id) data = takeSource(data, s, src);
         if (JSON.stringify(data) === JSON.stringify(it.data)) return false;
-        made.set(it.id, JSON.stringify(data));
+        made.set(it.id, canon(C.tieSources(data, it.vault_id)));
         return C.saveItem(it, data);
       };
     },
     done: (did) => toast(t("%d items changed.", did.length)) };
   run(ids, o);
 }
+
+// canon is the text of some data with its names in order, to compare what was
+// sent with what came back.
+function canon(v) { return JSON.stringify(v, (k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)); }
 
 // takeSource gives a sign-in credentials from elsewhere; its own password
 // goes into the history.
@@ -252,8 +257,8 @@ function weight(it) {
 const holdsMore = (it) => { const d = it.data; return !!(d.passkey || d.doc || (d.attachments || []).length || d.notes || (d.fields || []).length || (d.login || {}).totp || (d.history || []).length); };
 
 // pages are the addresses of a login without what makes no difference: the
-// scheme, a "/" at the end, what follows "?" or "#".
-const pages = (l) => [...new Set((l.urls || []).filter(Boolean).map((u) => String(u).trim().replace(/^https?:\/\//i, "").replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/^[^/]*/, (h) => h.toLowerCase())))].sort().join(" ");
+// scheme and a "/" at the end.
+const pages = (l) => [...new Set((l.urls || []).filter(Boolean).map((u) => String(u).trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "").replace(/^[^/]*/, (h) => h.toLowerCase())))].sort().join(" ");
 
 // findings looks through the logins of a vault: the extra ones of each set
 // with the same address, user name and password (the fullest stays; one that

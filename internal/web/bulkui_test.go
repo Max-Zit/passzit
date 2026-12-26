@@ -110,7 +110,7 @@ func TestBulkInBrowser(t *testing.T) {
 	put(pv, newLogin("Shop", "s", "Shop-1", nil, "https://SHOP.example/login"))
 	put(pv, newLogin("Shop other page", "s", "Shop-1", nil, "https://shop.example/payroll"))
 	put(pv, newLogin("Shop old", "s", "Shop-1", nil, "http://shop.example/login"))
-	noted := newLogin("Shop with note", "s", "Shop-1", nil, "https://shop.example/login?x=1")
+	noted := newLogin("Shop with note", "s", "Shop-1", nil, "https://shop.example/login")
 	noted["notes"] = "do not lose me"
 	put(pv, noted)
 	put(pv, newLogin("Site one", "first", "Site-1", nil, "https://site.example"))

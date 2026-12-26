@@ -18,7 +18,7 @@ import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./item.js";
 import { sourceOf } from "./creds.js";
-import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, tieSources, acceptOwn, linkedBy } from "./credui.js";
+import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, tieSources, linkedBy } from "./credui.js";
 import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, keyControls, newPassword, keepsCode, moreSignIns } from "./signins.js";
 import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange, isPicking, pick, itemBox, folderBox, mark, canMove } from "./arrange.js";
 import { initBulk, cleanUp } from "./bulk.js";
@@ -66,7 +66,7 @@ async function start() {
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
   initArrange({ S, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
   initCreds({ S, itemName, hostOf });
-  initBulk({ S, sync, render, saveItem, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
+  initBulk({ S, sync, render, saveItem, tieSources, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
     exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
   initSignIns({ S, sync, render, saveItem, canEditItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
   await loadTexts();
@@ -1751,8 +1751,7 @@ function renderEditor() {
       const target = vaultSel.value || curVault;
       let saved = e.item && target !== e.item.vault_id ? await moveItem(e.item, target, out) : await saveItem(e.item || { vault_id: target }, out);
       if (pwChanged) reportUse(saved, "changed");
-      // of a duplicate only what the user changed is theirs, too
-      acceptOwn(saved, e.copyOf ? e.copyOf.it.data : old).catch((x) => toast(x.message, true));
+
       if (e.copyOf && e.copyOf.files.length) saved = await copyFiles(e.copyOf, saved);
       S.editing = null;
       S.selected = saved.id;

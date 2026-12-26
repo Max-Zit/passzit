@@ -79,6 +79,8 @@ func TestVaultInBrowser(t *testing.T) {
 	bput(newUUID(), map[string]any{"type": "card", "name": "Bank card", "card": map[string]any{"holder": "Ana Holder", "number": "4111111111111111", "expMonth": "12", "expYear": "2030"}})
 	bput(newUUID(), map[string]any{"type": "identity", "name": "Me", "identity": map[string]any{"title": "Dr", "first": "Bob", "last": "B"}})
 	bput(newUUID(), map[string]any{"type": "sshkey", "name": "Key of the server", "ssh": map[string]any{"publicKey": "ssh-ed25519 AAAA", "privateKey": "PRIVATE KEY"}})
+	bput(newUUID(), map[string]any{"type": "login", "name": "Linked device", "login": map[string]any{"username": "", "password": "", "urls": []string{}}, "connect": map[string]any{"tool": "rdp", "host": "10.0.0.2", "port": 0},
+		"source": map[string]any{"kind": "item", "vault": bpv, "item": router, "sign": "", "name": "Router login"}})
 	bput(newUUID(), nil)
 	adminID, adminPub := bob.directoryKey(admin.email)
 	var bl struct {

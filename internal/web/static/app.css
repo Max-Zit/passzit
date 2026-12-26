@@ -403,7 +403,7 @@ body.vsizing, body.vsizing * { cursor: col-resize !important; user-select: none;
   .vfolded .vfilters .navlabel { font-size: 0; justify-content: center; margin: 8px 0 0; border-top: 1px solid var(--line); padding-top: 6px; }
 }
 /* several items at once, dragging, the menu of websites */
-.vmarks { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 4px 8px; padding: 6px 8px; border-radius: 8px; background: var(--accent-soft); position: sticky; top: 4px; z-index: 5; }
+.vmarks { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 4px 8px; padding: 6px 8px; border-radius: 8px; background: var(--accent-soft); position: sticky; top: 64px; z-index: 5; }
 .vmarks[hidden] { display: none; }
 .vmarks b { margin-right: auto; }
 .vmarks b small { font-weight: 400; color: var(--muted); }
@@ -426,7 +426,7 @@ fieldset.plain.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap
 @media (max-width: 560px) { .vbulk { grid-template-columns: minmax(0, 1fr); } }
 .vclean { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
 .vclean > div { flex: 1; min-width: 0; }
-.vclean p { margin: 2px 0 0; }
+.vclean p { margin: 2px 0 0; overflow-wrap: anywhere; }
 .vclean > .ic { width: 20px; height: 20px; flex: none; color: var(--muted); }
 @media (max-width: 560px) { .vclean { flex-wrap: wrap; } .vclean > button { margin-left: 32px; } }
 /* which credentials to use */
