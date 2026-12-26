@@ -625,7 +625,7 @@ label + .vmove-list { margin-top: 6px; }
   /* a phone: the names have the whole row, the buttons come below the one touched */
   .vitems a { flex-wrap: wrap; }
   .vitems a .vname { flex: 1 1 0; }
-  .vitems a .vacts { display: none; flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; gap: 8px; opacity: 1; }
+  .vitems a .vacts { display: none; flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; gap: 2px; opacity: 1; }
   .vitems a.on .vacts, .vitems a:focus-within .vacts { display: flex; }
   .vlist .flash, .dlg .flash { flex-wrap: wrap; }
   .vlist .flash > span, .dlg .flash > span { flex: 1 1 200px; }
