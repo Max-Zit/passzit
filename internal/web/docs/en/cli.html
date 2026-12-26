@@ -20,12 +20,13 @@ passzit get item 3f2a9c1e           # the whole item as JSON (id or its first 8 
 passzit get password Backup --login bzadmin   # one of several sign-ins of an item
 passzit generate --length 24</pre>
 <p>A name that fits several items is refused with the list of their ids; use the id then. An exact name wins over longer ones in your personal vault; in a shared vault, where others choose the names, only when no item of another vault fits too. In scripts the id is the safest. The command line reads your personal vault and the shared vaults you are a member of; it does not change items (except <code>rotate</code>).</p>
-<p id="several">An item with <a href="/docs/vault#signins">several sign-ins</a> has a line for each in <code>passzit list</code>, all with the same id. <code>get</code> takes the main one and names the others on the error output; <code>--login</code> picks one by its user name. When two have the same user name, add the kind or the address: <code>--login ssh:admin</code>, <code>--login admin@10.0.0.1:8443</code>. The id of the sign-in works too.</p>
+<p id="several">An item with <a href="/docs/vault#signins">several sign-ins</a> has a line for each in <code>passzit list</code>, all with the same id. <code>get</code> takes the main one and names the others on the error output; <code>--login</code> picks one by its user name. When two have the same user name, add the kind or the address: <code>--login ssh:admin</code>, <code>--login admin@10.0.0.1:8443</code>. The id of the sign-in works too. A sign-in that uses <a href="/docs/vault#credentials">personal credentials or credentials from a vault</a> shows where they come from in brackets; <code>get password</code> and <code>rotate</code> work on the entry that holds the password.</p>
 <p>Your rights count as in the web vault: with <i>Connect and fill</i> only, <code>get password</code>, <code>username</code>, <code>totp</code> and <code>url</code> work, while <code>get notes</code> and <code>get item</code> are refused. Item fields are printed without control characters, so someone who may change items of a shared vault cannot send commands to your terminal; a password or user name that holds control characters is not printed at all — copy it in the web vault.</p>
 
 <h2 id="status">Status and signing out</h2>
 <pre>passzit status
-passzit logout</pre>
+passzit logout
+passzit licenses   # the license of PassZit and of the libraries in it</pre>
 
 <h2 id="rotate">Changing device passwords automatically</h2>
 <p>For a login with a remote connection, choose under <i>Change the password on the device</i> how the device takes a new password — <b>Linux / Unix</b> (SSH, <code>passwd</code>), <b>MikroTik RouterOS</b> (SSH, <code>/password</code>) or <b>Windows</b> (OpenSSH, a local account) — and how often (days). Then:</p>

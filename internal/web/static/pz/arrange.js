@@ -160,7 +160,29 @@ const setBox = (b, ids) => { const s = stateOf(ids); b.setAttribute("aria-checke
 export function itemBox(it) {
   return picking ? box(marked.has(it.id) ? "true" : "false", t("Select %s", C.itemName(it)), (ev) => clickItem({ ctrlKey: !ev.shiftKey, shiftKey: !!ev.shiftKey, box: true }, it.id)) : null;
 }
-const inFolder = (id) => tree(id).filter((x) => !C.isFolder(x)).map((x) => x.id);
+// inFolder lists the items below a folder. What each folder holds is looked
+// up once for all folders of the list.
+let kids = null;
+function inFolder(id) {
+  if (!kids) {
+    kids = new Map();
+    for (const it of C.S.items.values()) {
+      if (it.deleted_at || !it.data) continue;
+      const p = (C.isFolder(it) ? it.data.parent : it.data.folder) || "", k = it.vault_id + "/" + p;
+      if (p) { if (kids.has(k)) kids.get(k).push(it); else kids.set(k, [it]); }
+    }
+    queueMicrotask(() => { kids = null; });
+  }
+  const out = [], seen = new Set([id]), todo = [C.S.items.get(id)].filter(Boolean);
+  for (const f of todo) {
+    for (const it of kids.get(f.vault_id + "/" + f.id) || []) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      if (C.isFolder(it)) todo.push(it); else out.push(it.id);
+    }
+  }
+  return out;
+}
 export function folderBox(f) {
   if (!picking) return null;
   const ids = inFolder(f.id);
@@ -189,14 +211,21 @@ function showMarks() {
     for (const id of here) { if (every) marked.delete(id); else marked.add(id); }
     showMarks();
   });
-  bulkBar(bar, all, ids, here.length, away);
+  // the bar is built again: the box keeps the focus, and a line of its own
+  // tells screen readers the number
+  const focus = document.activeElement && bar.contains(document.activeElement) && document.activeElement.classList.contains("vbox");
+  const count = bulkBar(bar, all, ids, here.length, away);
+  if (focus) { const b = bar.querySelector(".vbox"); if (b) b.focus(); }
+  const live = document.getElementById("vmarks-live");
+  if (live && live.textContent !== count) live.textContent = count;
 }
 
-// markBar is the line above the list with what is marked.
+// markBar is the line above the list with what is marked (and what screen
+// readers hear of it).
 export function markBar() {
   const bar = el("div", { class: "vmarks", id: "vmarks", role: "toolbar", "aria-label": t("Selected items"), hidden: true });
   queueMicrotask(showMarks);
-  return bar;
+  return [bar, el("span", { class: "unseen", id: "vmarks-live", role: "status" })];
 }
 
 export function refreshMarks() { showMarks(); }

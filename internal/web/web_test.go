@@ -112,6 +112,7 @@ func (c *client) do(method, path string, body any, out any) (int, string) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req.Header.Set("X-PassZit-Items", "2")
 	if method != http.MethodGet {
 		req.Header.Set("Origin", c.e.ts.URL)
 	}

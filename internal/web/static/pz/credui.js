@@ -5,7 +5,7 @@
 import { t, api, el, icon, button, toast, unsure } from "./common.js";
 import * as pz from "./crypto.js";
 import { signIns, signInData, hasKey } from "./item.js";
-import { sourceOf, targetOf, credentials, borrow, choose, tidyChoices, offered, find, refOf, fits } from "./creds.js";
+import { sourceOf, targetOf, placesOf, credentials, borrow, choose, tidyChoices, offered, find, refOf, fits } from "./creds.js";
 import { kindIcon, kindsOf, signInTags, toolName } from "./signins.js";
 import { vaultLabel } from "./sharing.js";
 
@@ -54,7 +54,11 @@ export async function remember(it, sign, v, ref) {
 // sourceText names where the credentials come from.
 export function sourceText(v) {
   const s = sourceOf(v);
-  return !s ? "" : s.kind === "item" ? (s.name || t("Credentials from a vault")) : t("Personal credentials");
+  if (!s) return "";
+  if (s.kind !== "item") return t("Personal credentials");
+  // as it is called now, for those who can open it
+  const it = C.S.items.get(s.item);
+  return (it && it.data && !it.deleted_at && C.itemName(it)) || s.name || t("Credentials from a vault");
 }
 
 // using is the name of what would be used without a question, or "".
@@ -68,11 +72,10 @@ function credName(f) {
   return C.itemName(f.it) + (u ? " (" + u + ")" : "");
 }
 
-function placeText(v) {
-  const c = v.connect && v.connect.tool ? v.connect : null;
-  if (c) return t("%s to %s", toolName(c.tool), c.host + (c.port ? ":" + c.port : ""));
-  const u = ((v.login || {}).urls || []).filter(Boolean);
-  return u.map(C.hostOf).join(", ");
+// places lists every address the credentials may go to, one under the other.
+function places(v) {
+  const p = placesOf(v), c = p.connect;
+  return el("ul", { class: "vwhere" }, ...[c ? t("%s to %s", toolName(c.tool), c.host + (c.port ? ":" + c.port : "")) : "", ...p.sites].filter(Boolean).map((x) => el("li", { text: x })));
 }
 
 // ---- the question
@@ -139,11 +142,11 @@ export async function credentialsFor(it, sign, again) {
   }
   if (r.state === "ready" && !again) return { view: borrow(v, r.from), from: r.from };
   const keep = el("input", { type: "checkbox", checked: true });
-  const list = pickList(offered(S.items, it, sign, v, signIns), r.from && r.from.ref);
+  const list = pickList(offered(S.items, it, sign, v), r.from && r.from.ref);
   list.after = el("label", { class: "check" }, keep, t("Remember for this item and address"));
   const shared = (S.vaults.get(it.vault_id) || {}).kind === "shared";
   const ref = await ask(t("Sign in with which credentials?"), [
-    el("p", null, el("b", { text: C.itemName(it) }), el("br"), el("span", { class: "vwhere", text: placeText(v) })),
+    el("div", null, el("b", { text: C.itemName(it) }), places(v)),
     r.state === "gone" ? el("p", { class: "flash warn" }, icon("alert"), el("span", { text: t("The credentials this item names (%s) are not in a vault you can open. You can use others.", r.name || "?") })) : null,
     shared ? el("p", { class: "small muted", text: t("The credentials go to this address. Others can change it: look at it before you go on.") }) : null], list, t("Use"));
   if (!ref || !S.keys) return null;
@@ -168,7 +171,7 @@ export function sourceControls(v, p, now, onChange) {
   const name = el("b");
   const choose1 = async () => {
     const n = now();
-    const list = offered(C.S.items, n.it, n.sign, n.view, signIns)
+    const list = offered(C.S.items, n.it, n.sign, n.view)
       // what only this user can open is no use to the others
       .filter((x) => x.it.vault_id === n.vault || (C.S.vaults.get(n.vault) || {}).kind !== "shared" || (C.S.vaults.get(x.it.vault_id) || {}).kind === "shared");
     const ref = await ask(t("Credentials from a vault"), [el("p", { class: "small muted", text: t("The item uses these credentials; change them in one place. Who may not open their vault is asked for others.") })],
@@ -199,16 +202,40 @@ export function sourceControls(v, p, now, onChange) {
   };
 }
 
-// tieSources makes the data fit a vault: a link into the own vault says
-// nothing to the members of a shared one, but its name would tell them.
+// tieSources makes the data fit a shared vault: a link into the own vault is
+// of no use to its members, and the name of an item of another vault would
+// tell them about that vault.
 export function tieSources(data, vaultID) {
   const S = C.S;
   if (!data || (S.vaults.get(vaultID) || {}).kind !== "shared") return data;
-  const own = (s) => s && s.kind === "item" && (S.vaults.get((S.items.get(s.item) || {}).vault_id || s.vault) || {}).kind === "personal";
+  const fit = (s) => {
+    if (!s || s.kind !== "item") return s;
+    const in_ = (S.items.get(s.item) || {}).vault_id || s.vault;
+    if ((S.vaults.get(in_) || {}).kind === "personal") return { kind: "personal" };
+    return in_ !== vaultID && s.name ? Object.assign({}, s, { name: "" }) : s;
+  };
   let out = data;
-  if (own(data.source)) out = Object.assign({}, out, { source: { kind: "personal" } });
-  if ((data.logins || []).some((e) => own(e.source))) out = Object.assign({}, out, { logins: data.logins.map((e) => (own(e.source) ? Object.assign({}, e, { source: { kind: "personal" } }) : e)) });
+  if (fit(data.source) !== data.source) out = Object.assign({}, out, { source: fit(data.source) });
+  if ((data.logins || []).some((e) => fit(e.source) !== e.source)) out = Object.assign({}, out, { logins: data.logins.map((e) => (fit(e.source) !== e.source ? Object.assign({}, e, { source: fit(e.source) }) : e)) });
   return out;
+}
+
+// relink points the items that take their credentials from a merged one to
+// their new place: moved maps a reference to the reference it has now. Those
+// the user may not change are left; it returns how many.
+export async function relink(moved, saveItem, mayEdit) {
+  let left = 0;
+  const to = (s) => (s && s.kind === "item" ? moved.get(refOf(s.item, s.sign)) : undefined);
+  const fix = (s) => { const [item, sign] = to(s).split("#"); return Object.assign({}, s, { item, sign, vault: (C.S.items.get(item) || {}).vault_id || s.vault, name: s.name && C.itemName(C.S.items.get(item) || {}) }); };
+  for (const it of [...C.S.items.values()]) {
+    if (it.deleted_at || !it.data || !signIns(it.data).some((s) => to(sourceOf(s.data)))) continue;
+    if (!mayEdit(it)) { left++; continue; }
+    const data = Object.assign({}, it.data);
+    if (to(data.source)) data.source = fix(data.source);
+    if (data.logins) data.logins = data.logins.map((e) => (to(e.source) ? Object.assign({}, e, { source: fix(e.source) }) : e));
+    try { await saveItem(it, data); } catch (e) { left++; }
+  }
+  return left;
 }
 
 // linkedBy lists the items whose sign-ins name one of these items.

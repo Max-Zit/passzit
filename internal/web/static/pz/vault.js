@@ -19,7 +19,7 @@ import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./item.js";
 import { sourceOf } from "./creds.js";
 import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, tieSources, acceptOwn, linkedBy } from "./credui.js";
-import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, keyControls, newPassword, moreSignIns } from "./signins.js";
+import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, keyControls, newPassword, keepsCode, moreSignIns } from "./signins.js";
 import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange, isPicking, pick, itemBox, folderBox, mark, canMove } from "./arrange.js";
 import { initBulk, cleanUp } from "./bulk.js";
 
@@ -68,7 +68,7 @@ async function start() {
   initCreds({ S, itemName, hostOf });
   initBulk({ S, sync, render, saveItem, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
     exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
-  initSignIns({ S, sync, render, saveItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
+  initSignIns({ S, sync, render, saveItem, canEditItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
   await loadTexts();
   wireLogout();
   let keys = null;
@@ -1010,7 +1010,7 @@ function renderList() {
   });
   if (S.view === "vault") dropPlace(tools, () => ({ vault: S.vault, folder: "", mark: tools }));
   const only = S.only && S.view === "vault" ? el("div", { class: "vonly" }, icon("filter"), el("span", { text: t("Shown: %s", S.only.title) }), button(t("Show everything"), { class: "ghost sm", icon: "x", onclick: () => { S.only = null; clearMarks(); render(); } })) : null;
-  return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), only, markBar(), ul);
+  return el("section", { class: "vlist panel" }, head, tools, banner, S.view === "trash" ? null : kindBar(), only, ...markBar(), ul);
 }
 
 // kindOf is the kind that gives an item its icon.
@@ -1178,15 +1178,17 @@ function listRows() {
       };
       // not a <button>: Firefox does not drag those
       const btn = el("div", { role: "button", tabindex: "0", class: "vfolder" + (S.cwd === f.id ? " on" : ""), "aria-expanded": String(!closed), onclick: open,
-        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, folderBox(f), icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderIcon(f))), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
-      if (depth) btn.style.setProperty("--depth", String(depth));
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }, icon(closed ? "chevr" : "chevd"), el("span", { class: "vicon", title: t(folderKind(f).label) }, icon(folderIcon(f))), el("span", { class: "vfname", text: f.data.name || "?" }), el("small", { text: String(total(f.id, new Set())) }));
+      // beside the button, not in it: screen readers do not look into one
+      const box = folderBox(f);
+      if (box) { box.style.setProperty("--depth", String(depth)); btn.classList.add("boxed"); } else if (depth) btn.style.setProperty("--depth", String(depth));
       dragFolder(btn, f, folderIcon(f));
       const acts = editable ? el("span", { class: "vfacts" },
         button("", { class: "ghost sm", icon: "folder:plus", aria: t("New folder in %s", f.data.name), title: t("New folder in %s", f.data.name), onclick: () => newVaultFolder(S.vault, f.id) }),
         button("", { class: "ghost sm", icon: "folder:move", aria: t("Move the folder"), title: t("Move the folder"), onclick: () => moveDialog({ items: [], folder: f.id }) }),
         button("", { class: "ghost sm", icon: "a-edit", aria: t("Edit the folder"), title: t("Edit the folder"), onclick: () => editVaultFolder(f) }),
         button("", { class: "ghost sm", icon: "a-trash", aria: t("Delete the folder"), title: t("Delete the folder"), onclick: () => deleteVaultFolder(f) })) : null;
-      out.push(el("li", { class: "vgroup", dataset: { folder: f.id, in: f.id } }, btn, acts));
+      out.push(el("li", { class: "vgroup", dataset: { folder: f.id, in: f.id } }, box, btn, acts));
       if (!closed) walk(f.id, depth + 1, seen);
     }
     for (const it of inside.get(parent) || []) out.push(itemRow(it, depth, ""));
@@ -1209,16 +1211,19 @@ function avatar(it, cls) {
   return el("span", { class: "vicon" + (cls ? " " + cls : ""), dataset: { type: d.type || "", kind: k } }, icon(isFolder(it) ? folderIcon(it) : kindIcon(k)));
 }
 
+// webAddress is a website of an item as a full address: "nas:8443" is a host
+// with a port, no scheme.
+function webAddress(u) { return /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i.test(u) ? u : "https://" + u; }
+
 function hostOf(u) {
   if (!u) return "";
-  try { return new URL(/^[a-z][a-z0-9+.-]*:/i.test(u) ? u : "https://" + u).host; } catch (e) { return u; }
+  try { return new URL(webAddress(u)).host || u; } catch (e) { return u; }
 }
 
 function safeHref(u) {
   if (!u) return null;
-  const full = /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : "https://" + u;
   try {
-    const p = new URL(full);
+    const p = new URL(webAddress(u));
     return p.protocol === "https:" || p.protocol === "http:" ? p.href : null;
   } catch (e) { return null; }
 }
@@ -1707,6 +1712,7 @@ function renderEditor() {
       } catch (x) { refuse(x); return; }
       // what the editor no longer shows does not stay behind unseen
       if (out.source) Object.assign(out.login, { username: "", password: "", totp: "" }); else delete out.source;
+      if (out.source) { try { await keepsCode(old && old.login, out.login); } catch (x) { refuse(x); return; } }
       pwChanged = newPassword(old, out);
       out.label = more.count() ? label.value.trim() : "";
     }
@@ -1745,7 +1751,8 @@ function renderEditor() {
       const target = vaultSel.value || curVault;
       let saved = e.item && target !== e.item.vault_id ? await moveItem(e.item, target, out) : await saveItem(e.item || { vault_id: target }, out);
       if (pwChanged) reportUse(saved, "changed");
-      acceptOwn(saved, old).catch((x) => toast(x.message, true));
+      // of a duplicate only what the user changed is theirs, too
+      acceptOwn(saved, e.copyOf ? e.copyOf.it.data : old).catch((x) => toast(x.message, true));
       if (e.copyOf && e.copyOf.files.length) saved = await copyFiles(e.copyOf, saved);
       S.editing = null;
       S.selected = saved.id;
@@ -1763,6 +1770,7 @@ function renderEditor() {
   };
   return form;
 }
+
 
 // copyFiles gives a duplicate its own copies of the files. The item is saved
 // already: a file that cannot be copied is named, the rest stays.

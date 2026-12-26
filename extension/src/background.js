@@ -8,7 +8,7 @@ import { match, exact, parse, localNet } from "./domain.js";
 import { newPasskey, sign as passkeySign, rpCheck } from "./passkeys.js";
 import { parse as totpParse, code as totpCode } from "./pz/totp.js";
 import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./pz/item.js";
-import { sourceOf, targetOf, credentials, borrow, choose, tidyChoices, offered, refOf } from "./pz/creds.js";
+import { sourceOf, targetOf, placesOf, credentials, borrow, choose, tidyChoices, offered } from "./pz/creds.js";
 
 const S = {
   keys: null,        // { accountKey, privateKey, publicKey } as Uint8Array
@@ -378,9 +378,11 @@ function lookup(it, use) { return credentials(S.items, it.base, it.sign, it.data
 
 // withCreds is the sign-in with the credentials it uses: its own, or those
 // chosen before or just now (use, a reference). Otherwise the error has the
-// status 424: the caller asks the user which ones.
-async function withCreds(it, use) {
+// status 424: the caller asks the user which ones. target: what the user saw
+// when they chose; the item may have changed since.
+async function withCreds(it, use, target) {
   if (!sourceOf(it.data)) return it;
+  if (use && target !== undefined && target !== targetOf(it.data)) throw new Error(t("This item was changed in the meantime. Open it again and repeat the change."));
   let r = lookup(it, use);
   if (r.state !== "ready" && !use) { await loadChoices().catch(() => {}); r = lookup(it); }
   if (r.state !== "ready") throw Object.assign(new Error(use ? t("Not found.") : t("Choose the credentials.")), { status: 424 });
@@ -393,14 +395,10 @@ const credName = (f) => (f.it.data.name || "?") + (userOf(f.data) ? " (" + userO
 function credList(it) {
   const r = lookup(it);
   return { pre: r.from ? r.from.ref : "", gone: r.state === "gone" ? r.name || "?" : "",
-    name: it.data.name || "", shared: it.vault_id !== S.personal, where: whereTo(it.data),
-    list: offered(S.items, it.base, it.sign, it.data, signIns).slice(0, 2000).map((x) => ({ ref: x.ref, name: x.it.data.name || "", user: userOf(x.data), label: x.data.label || "", key: hasKey(x.data), first: x.first, vault: vaultName(x.it.vault_id) })) };
+    name: it.data.name || "", shared: it.vault_id !== S.personal, places: placesOf(it.data),
+    list: offered(S.items, it.base, it.sign, it.data).slice(0, 2000).map((x) => ({ ref: x.ref, name: x.it.data.name || "", user: userOf(x.data), label: x.data.label || "", key: hasKey(x.data), first: x.first, vault: vaultName(x.it.vault_id) })) };
 }
 
-function whereTo(d) {
-  if (d.connect && d.connect.tool) return { tool: d.connect.tool, host: d.connect.host || "", port: d.connect.port || 0 };
-  return { host: [...new Set((d.login && d.login.urls || []).map((u) => (parse(u) || {}).host).filter(Boolean))].join(", ") };
-}
 
 // ---- matching
 
@@ -488,12 +486,12 @@ async function helperAllowed() {
   try { return await api.permissions.contains({ permissions: ["nativeMessaging"] }); } catch (e) { return false; }
 }
 
-async function connectItem(id, via, use) {
+async function connectItem(id, via, use, target) {
   const own = S.keys ? signIn(id) : null;
   if (!own || !own.data.connect || own.deleted_at) throw new Error(t("Not found."));
   if (!(await helperAllowed())) throw new Error(t("Switch on \"Open connections\" in the settings first."));
   armLock();
-  const it = await withCreds(own, use);
+  const it = await withCreds(own, use, target);
   const d = it.data, c = d.connect;
   const msg = { v: 1, tool: c.tool, host: c.host, port: c.port || 0, user: userOf(d) };
   // a key or a password, never both: of an item with both each has a
@@ -636,7 +634,7 @@ async function currentCode(it) {
 // fill puts a login into the page. Without "anyHost" (the user confirmed
 // in the popup that this login of another host or port of the site goes
 // here) only a login saved for this very host and port is filled.
-async function fill(id, tabId, anyHost, use) {
+async function fill(id, tabId, anyHost, use, target) {
   let it = S.keys ? signIn(id) : null;
   if (!it || !it.data.login) throw new Error(t("Not found."));
   const tab = tabId ? await api.tabs.get(tabId) : await activeTab();
@@ -646,7 +644,7 @@ async function fill(id, tabId, anyHost, use) {
   const urls = it.data.login.urls || [];
   if (!urls.some((u) => match(u, url))) throw new Error(t("This login does not belong to this website."));
   if (!anyHost && !urls.some((u) => exact(u, url))) throw new Error(t("This login was saved for another address of this website. Fill it from the PassZit window."));
-  it = await withCreds(it, use);
+  it = await withCreds(it, use, target);
   const [res] = await api.scripting.executeScript({
     target: { tabId: tab.id, frameIds: [0] },
     func: pzFill,
@@ -1535,7 +1533,7 @@ const handlers = {
         return { i, id: x.id || "", host: x.host, username: x.username, update: targets.length > 0, targets };
       })) };
   },
-  async connect(msg) { return await connectItem(msg.id, "", String(msg.use || "")); },
+  async connect(msg) { return await connectItem(msg.id, "", String(msg.use || ""), String(msg.target || "")); },
   // which credentials the user can take for a sign-in that holds none, and
   // what they chose (only after the popup showed the address)
   async credList(msg) {
@@ -1583,13 +1581,13 @@ const handlers = {
   async search(msg) { if (!S.keys) return { locked: true }; armLock(); return { items: search(msg.q) }; },
   // anyHost: the user confirmed in the popup a login of another host or
   // port of this site
-  async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || "")); },
+  async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || ""), String(msg.target || "")); },
   async fillForm(msg) { return await fillForm(String(msg.id || ""), msg.tabId); },
   async secret(msg) {
     let it = S.keys ? signIn(msg.id) : null;
     if (!it) throw new Error(t("Not found."));
     armLock();
-    it = await withCreds(it, String(msg.use || ""));
+    it = await withCreds(it, String(msg.use || ""), String(msg.target || ""));
     const d = it.data;
     let v = msg.field === "username" ? (d.login && d.login.username) : msg.field === "password" ? (d.login && d.login.password) : "";
     if (msg.field === "totp") {

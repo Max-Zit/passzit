@@ -6,8 +6,8 @@ import { t, el, icon, button, toast, confirmBox, dropFile, unsure } from "./comm
 import { parse as totpParse } from "./totp.js";
 import { readQR, authenticatorKeys } from "./qr.js";
 import { signIns, signInData, hasKey, MAX_SIGNINS } from "./item.js";
-import { sourceOf } from "./creds.js";
-import { sourceControls, sourceText } from "./credui.js";
+import { sourceOf, refOf } from "./creds.js";
+import { sourceControls, sourceText, relink } from "./credui.js";
 import { popMenu } from "./arrange.js";
 import { generate as sshGenerate, fingerprint as sshFingerprint } from "./sshkey.js";
 import { vaultLabel } from "./sharing.js";
@@ -221,7 +221,15 @@ function setMain(d, v) {
   if (!d.history) d.history = [];
 }
 
-const filled = (v) => { const l = v.login || {}; return !!(l.username || l.password || l.totp || (l.urls || []).some(Boolean) || (v.connect && v.connect.tool) || hasKey(v)); };
+const filled = (v) => { const l = v.login || {}; return !!(l.username || l.password || l.totp || (l.urls || []).some(Boolean) || (v.connect && v.connect.tool) || hasKey(v) || v.source); };
+
+// keepsCode asks before the authenticator key of a sign-in goes together
+// with its password: unlike the password it is kept in no history. It
+// throws when the user does not want that.
+export async function keepsCode(was, now) {
+  if (!was || !was.totp || now.totp) return;
+  if (!(await confirmBox(t("The authenticator key of %s is removed from this item, and it is kept nowhere else here. Go on?", was.username || t("(no user name)")), t("Remove"), true))) throw new Error(t("Nothing was saved."));
+}
 
 // asLogin is an SSH key item as an item with sign-ins: the key becomes the
 // first of its list, where programs that do not know keys in the list leave
@@ -289,7 +297,8 @@ export function moreSignIns(d, main, onChange) {
     const con = connectControls(cn, e.rotation || {}, "s_");
     const key = keyControls(e.ssh || {}, () => main().name);
     const source = sourceControls(e, "s_", () => { const m = main(); return { it: m.it, sign: e.id, vault: m.vault, view: { connect: { tool: toolNow() } } }; }, () => show());
-    const toolNow = () => (kind.value === "sshkey" ? "ssh" : own(TOOL_NAMES, kind.value) ? kind.value : "");
+    // (a key keeps the program it was saved with)
+    const toolNow = () => (kind.value === "sshkey" ? (is === "sshkey" && own(TOOL_NAMES, cn.tool) ? cn.tool : "ssh") : own(TOOL_NAMES, kind.value) ? kind.value : "");
     const title = el("b");
     const tags = el("span", { class: "row vtags" });
     const address = el("div", { class: "grid2" }, el("label", null, t("Address"), con.host), el("label", null, t("Port"), con.port));
@@ -317,6 +326,7 @@ export function moreSignIns(d, main, onChange) {
         }
         if (label.value.trim()) v.label = label.value.trim();
         if (!filled(v)) return null;
+        if ((isKey || src) && was) await keepsCode(was.login, v.login);
         if (was) { v.passwordChanged = was.passwordChanged; v.passwordChangedBy = was.passwordChangedBy; }
         const changed = newPassword(was, v);
         // what a later version keeps in it stays
@@ -411,6 +421,7 @@ export function mergePlan(items) {
   const ids = signIns(data).map((s) => s.id);
   list.forEach((x, i) => { x.id = ids[i]; });
   const notes = [data.notes || ""], fields = (data.fields || []).slice(), files = [];
+  const now = new Map(); // where each sign-in of the others went (for links to it)
   const rest = items.filter((i) => i !== keep);
   for (const it of rest) {
     const d = asLogin(JSON.parse(JSON.stringify(it.data)));
@@ -425,7 +436,10 @@ export function mergePlan(items) {
           !(x.v.connect && x.v.connect.tool && s.data.connect && s.data.connect.tool && JSON.stringify(x.v.connect) !== JSON.stringify(s.data.connect)) &&
           !(m.totp && l.totp && m.totp !== l.totp);
       });
-      if (!same) { list.push({ id: newID(), v: Object.assign({}, s.data, { logins: undefined }) }); continue; }
+      const from = [refOf(it.id, it.data.type === "sshkey" ? "" : s.id)];
+      if (s.id === signIns(d)[0].id) from.push(refOf(it.id, "")); // the empty main one meant the first
+      if (!same) { const x = { id: newID(), v: Object.assign({}, s.data, { logins: undefined }) }; list.push(x); for (const f of from) now.set(f, x); continue; }
+      for (const f of from) now.set(f, same);
       const m = same.v.login;
       m.urls = [...new Set([...(m.urls || []), ...(l.urls || [])])].filter(Boolean);
       m.totp = m.totp || l.totp || "";
@@ -447,12 +461,15 @@ export function mergePlan(items) {
   if (list.length > MAX_SIGNINS) return { error: t("An item holds at most %d sign-ins.", MAX_SIGNINS) };
   // the first one is the main one (when the main one was empty, too), but a
   // key stays in the list and what follows it as well
-  if (list[0].id && list.some((x) => hasKey(x.v))) setMain(data, {}); else setMain(data, list.shift().v);
+  let main = null;
+  if (list[0].id && list.some((x) => hasKey(x.v))) setMain(data, {}); else { main = list.shift(); setMain(data, main.v); }
+  const moved = new Map([...now].map(([f, x]) => [f, refOf(keep.id, x === main ? "" : x.id)]));
+  if (main && main.id) moved.set(refOf(keep.id, main.id), refOf(keep.id, ""));
   if (list.length) data.logins = list.map((x) => entryOf(x.id || newID(), x.v)); else delete data.logins;
   data.notes = notes.filter(Boolean).join("\n\n");
   data.fields = fields;
   data.name = mergedName([keep, ...rest].map((i) => i.data.name || "").filter(Boolean));
-  return { keep, rest, data, files };
+  return { keep, rest, data, files, moved };
 }
 
 // mergeDialog asks, then makes one item of the marked ones.
@@ -517,6 +534,8 @@ export function mergeDialog(ids) {
         if (it && !it.deleted_at) { if (same(id)) await C.itemOp(id, "trash"); else changed.push(it); }
         left.shift();
       }
+      const lost = await relink(plan0.moved, C.saveItem, C.canEditItem);
+      if (lost) toast(t("%d items that you may not change still take their credentials from the merged ones; they ask for others now.", lost), true);
       if (changed.length) toast(t("Changed on another device meanwhile and not moved to the trash: %s", changed.map(C.itemName).join(", ")), true);
       S.selected = merged.id;
       C.clearMarks();

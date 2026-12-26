@@ -299,7 +299,29 @@ func (s *Server) vaultErr(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+// itemFormat is the content of items the web vault knows (ITEM_FORMAT in
+// static/pz/common.js). The server cannot read items, but it can refuse a
+// page that was open since before an update: its editor would write an item
+// back without the parts it does not know, such as an SSH key among several
+// sign-ins. The extension and the command line keep what they do not know.
+const itemFormat = 2
+
+// oldPage answers a change of an item from such a page.
+func (s *Server) oldPage(w http.ResponseWriter, r *http.Request) bool {
+	if x := sessionFrom(r); x == nil || x.Kind == store.KindExt {
+		return false
+	}
+	if n, err := strconv.Atoi(r.Header.Get("X-PassZit-Items")); err == nil && n >= itemFormat {
+		return false
+	}
+	apiError(w, http.StatusConflict, "old_page", s.msg(r, "PassZit was updated. Reload this page (F5), then make the change again."))
+	return true
+}
+
 func (s *Server) apiPutItem(w http.ResponseWriter, r *http.Request) {
+	if s.oldPage(w, r) {
+		return
+	}
 	var q putItemReq
 	if !readJSON(w, r, store.MaxItemData+1024, &q) {
 		return

@@ -301,16 +301,18 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("personal credentials: nothing without a choice", (await denied(bg("connect", { id: sshAdmin.id }))) === "424" && (await denied(bg("secret", { id: sshAdmin.id, field: "password" }))) === "424");
   const noUse = await inPage(signIn3, [webAdmin.id, "ssh1", ""]);
   step("vault page: without a choice nothing opens", noUse && noUse.ok === false && !(await sent()).host, JSON.stringify(noUse));
-  const pg = inPage(signIn3, [webAdmin.id, "ssh1", probe]);
+  const pg = inPage(signIn3, [webAdmin.id, "ssh1", probeRef]);
   const pq = await answerAsk("pageConnect", true);
   const py = await pg, pm = await sent();
   step("vault page: the window names the credentials and the address", pq && pq.info.host === "10.20.30.50" && pq.info.user === "root" && /Probe server/.test(pq.info.creds), JSON.stringify(pq && pq.info));
   step("vault page: they go to the item's address", pm.host === "10.20.30.50" && pm.port === 2222 && pm.user === "root" && pm.password === "Device-Pass-1" && !JSON.stringify(py).includes("Device-Pass-1"), noPw(pm));
   const cl = await bg("credList", { id: sshAdmin.id });
-  step("the choice shows what fits and where it goes", cl.where.host === "10.20.30.50" && cl.list.some((x) => x.ref === probe) && !cl.list.some((x) => x.ref === sshAdmin.id) && !JSON.stringify(cl).includes("Pass-1"), JSON.stringify(cl.where));
-  step("a choice for another address than shown is refused", /^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: probe, remember: false, target: cl.target }))) && !/^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: probe, remember: true, target: "x" }))) && !/^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: "nope#", remember: true, target: cl.target }))));
-  await attempt("the choice is remembered", () => bg("credChoose", { id: sshAdmin.id, use: probe, remember: true, target: cl.target }).then(() => "yes"));
-  await bg("connect", { id: sshAdmin.id }).catch((e) => step("connect with remembered credentials", false, e.message));
+  step("the choice shows what fits and where it goes", cl.places.connect.host === "10.20.30.50" && cl.list.some((x) => x.ref === probeRef) && !cl.list.some((x) => x.ref === sshAdmin.id) && !JSON.stringify(cl).includes("Pass-1"), JSON.stringify(cl.places));
+  step("chosen for another address than the item has: refused", !/^answered|^424/.test(await denied(bg("connect", { id: sshAdmin.id, use: probeRef, target: "x" }))) && !(await sent()).host);
+  step("a choice for another address than shown is refused", /^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: probeRef, remember: false, target: cl.target }))) && !/^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: probeRef, remember: true, target: "x" }))) && !/^answered/.test(await denied(bg("credChoose", { id: sshAdmin.id, use: "nope#", remember: true, target: cl.target }))));
+  await attempt("the choice is remembered", () => bg("credChoose", { id: sshAdmin.id, use: probeRef, remember: true, target: cl.target }).then(() => "yes"));
+  // (the test has no launcher: the answer is an error, what went out counts)
+  await bg("connect", { id: sshAdmin.id }).catch(() => {});
   const rm = await sent();
   step("then they are used at once", rm.host === "10.20.30.50" && rm.password === "Device-Pass-1", noPw(rm));
   step("and copied", (await bg("secret", { id: sshAdmin.id, field: "password" })).value === "Device-Pass-1");
@@ -319,17 +321,17 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   await sshChange({ connect: { ...ssh, host: "10.66.66.66" } });
   step("another address: asked again", (await denied(bg("connect", { id: sshAdmin.id }))) === "424" && !(await sent()).host);
   await sshChange({ connect: ssh, source: { kind: "item", item: probeDev.id, sign: "", vault: "x", name: "Probe" } });
-  await bg("connect", { id: sshAdmin.id }).catch((e) => step("connect with linked credentials", false, e.message));
+  await bg("connect", { id: sshAdmin.id }).catch(() => {});
   const lm = await sent();
   step("a link in the same vault is used at once", lm.password === "Device-Pass-1" && lm.host === "10.20.30.50", noPw(lm));
   // a key among several sign-ins
   await sshChange({ source: null, ssh: { privateKey: "KEY-1", passphrase: "pp-1" } });
-  await bg("connect", { id: sshAdmin.id }).catch((e) => step("connect with a key", false, e.message));
+  await bg("connect", { id: sshAdmin.id }).catch(() => {});
   const km = await sent();
   step("a key goes out without the password beside it", km.key === "KEY-1" && km.passphrase === "pp-1" && !("password" in km) && km.user === "bzadmin", noPw(km));
   // use= on a sign-in with credentials of its own changes nothing
   await sshChange({ ssh: null });
-  const pg2 = inPage(signIn3, [webAdmin.id, "ssh1", probe]);
+  const pg2 = inPage(signIn3, [webAdmin.id, "ssh1", probeRef]);
   await answerAsk("pageConnect", true);
   await pg2;
   const um = await sent();
@@ -339,7 +341,7 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   await bg("sync");
   const wTab = await openTab(other);
   step("a website is not filled without the choice", (await denied(bg("fill", { id: webReport.id, tabId: wTab.id }))) === "424" && !(await valuesIn(wTab.id)).includes("pass=Web"));
-  await bg("fill", { id: webReport.id, tabId: wTab.id, use: probe }).catch((e) => step("fill the chosen credentials", false, e.message));
+  await bg("fill", { id: webReport.id, tabId: wTab.id, use: probeRef, target: (await bg("credList", { id: webReport.id })).target }).catch((e) => step("fill the chosen credentials", false, e.message));
   const wv = await valuesIn(wTab.id);
   step("then it gets them", wv.includes("user=root") && wv.includes("pass=Device-Pass-1"), wv.replace(/pass=[^&]*/, "pass=…"));
   await api.tabs.remove(wTab.id).catch(() => {});

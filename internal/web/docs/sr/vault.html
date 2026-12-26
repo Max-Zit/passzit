@@ -37,7 +37,7 @@
 <p>Trezor koristi ceo prozor. Prevucite traku između trezora i liste da meni trezora bude širi ili uži; ako ga skupite sasvim, ili malim dugmetom sa strelicom na traci, ostaju samo ikonice. I desna ivica liste može da se prevuče. Dvoklik na traku vraća uobičajenu širinu; na tastaturi koristite strelice i Home. Širine se pamte u ovom pregledaču. Na malim ekranima trezori stoje iznad liste.</p>
 
 <h2 id="signins">Više prijava u jednoj stavci</h2>
-<p>Jedna stavka može da sadrži sve što pripada jednom uređaju ili servisu, na primer veb konzolu sa korisnikom <code>admin</code> i SSH sa korisnikom <code>bzadmin</code>. U izmeni kliknite na <b>Dodaj još jednu prijavu</b> i izaberite vrstu; svaka prijava ima svoju adresu, korisničko ime, lozinku, jednokratni kod, istoriju lozinki i automatsku promenu lozinke. Kada isto korisničko ime i lozinka otvaraju i sajt i SSH, dovoljna je jedna prijava: u nju upišite i sajt i udaljenu vezu.</p>
+<p>Jedna stavka može da sadrži sve što pripada jednom uređaju ili servisu, na primer veb konzolu sa korisnikom <code>admin</code> i SSH sa korisnikom <code>bzadmin</code>. U izmeni kliknite na <b>Dodaj još jednu prijavu</b> i izaberite vrstu: sajt, SSH sa lozinkom, SSH ključ, RDP, WinSCP, WinBox, VNC, Telnet ili samo <i>Kredencijali</i>, na primer lozinka koju kucate na konzoli hipervizora za server koji preko SSH-a prima samo ključ. I stavke sa SSH ključem primaju dodatne prijave. Svaka prijava ima svoju adresu, korisničko ime, lozinku ili ključ, jednokratni kod, istoriju lozinki i automatsku promenu lozinke, a može da ima i svoj naziv. Kada isto korisničko ime i lozinka otvaraju i sajt i SSH, dovoljna je jedna prijava: u nju upišite i sajt i udaljenu vezu.</p>
 <ul>
   <li>Lista prikazuje oznaku za sve što je u stavci (<i>SSH</i>, <i>Web</i> …) i sva njena korisnička imena; stavka se nalazi pod svakom svojom vrstom i po svakom korisničkom imenu.</li>
   <li>Svaka veza ima svoje dugme. Kada kopirate korisničko ime ili lozinku, mali meni pita koju želite. Dvoklik otvara prvu vezu, a ako je nema, sajt.</li>
@@ -45,7 +45,33 @@
   <li>Lozinka jedne prijave se nikada ne koristi za drugu: ekstenzija popunjava sajt samo prijavom koja ima taj sajt, a SSH otvara samo onom koja je sačuvana za SSH.</li>
 </ul>
 <p><b>Spajanje:</b> ako imate dve stavke za jedan uređaj, izaberite ih (držite Ctrl, na Mac-u ⌘, dok klikćete) i kliknite na <b>Spoji u jednu stavku</b>. PassZit pokazuje šta će nastati pre nego što bilo šta promeni. Beleške, polja, fajlovi i istorije lozinki ostaju; ostale stavke idu u korpu, odakle ih možete vratiti. Stavke moraju da budu u istom trezoru.</p>
-<p>Za otvaranje dodatne prijave iz trezora potrebna je PassZit ekstenzija 0.9.10 ili novija. Starija ekstenzija vidi samo glavnu prijavu takve stavke, a ostale ne menja kada čuva.</p>
+<p>I SSH ključevi mogu da se spoje sa prijavama. Za otvaranje dodatne prijave iz trezora potrebna je PassZit ekstenzija 0.9.10 ili novija, a za SSH ključ među više prijava 0.9.11. Starija ekstenzija vidi samo glavnu prijavu takve stavke, a ostale ne menja kada čuva.</p>
+
+<h2 id="credentials">Lični kredencijali i kredencijali iz trezora</h2>
+<p>Prijava ne mora da sadrži lozinku. U izmeni pod <b>Kredencijali</b> izaberite odakle dolaze korisničko ime i lozinka:</p>
+<ul>
+  <li><b>Korisničko ime i lozinka</b> — sačuvani u stavci, kao i do sada.</li>
+  <li><b>Lični kredencijali</b> — stavka ih ne sadrži. Kada je neko otvori, popuni ili iz nje kopira, PassZit pita koje od <i>svojih</i> kredencijala želi. Tim može da deli jedan server, a svako se prijavljuje svojim nalogom.</li>
+  <li><b>Kredencijali iz trezora</b> — stavka upućuje na jedan sačuvan unos, na primer na administratora domena ili na SSH ključ koji se koristi na više servera. Kada se njegova lozinka promeni, menjate je na jednom mestu. Ko ne može da otvori trezor tog unosa, dobija poruku o tome i može da izabere druge.</li>
+</ul>
+<p>Prvo se nude kredencijali bez sajta i SSH ključevi; pretraga nalazi svaku vašu prijavu. <b>Zapamti za ovu stavku i adresu</b> čuva vaš izbor, šifrovan ključem vašeg naloga, na svim vašim uređajima; drugi ga nikada ne vide. <i>Koristi druge…</i> u detaljima pita ponovo.</p>
+<p><b>Pogledajte adresu.</b> Ko sme da menja deljenu stavku, može da promeni i kuda ona vodi. Zato PassZit pokazuje adresu pre nego što vaši kredencijali prvi put odu tamo i pita ponovo kada se promeni adresa, port, program, sajt ili unos na koji stavka upućuje. Bez pitanja se koristi samo unos iz istog trezora: svako ko sme da menja stavku ionako ga zna.</p>
+<p>Lozinka koja je bila u stavci kada je prebacite ide u njenu istoriju lozinki; ključ za jednokratne kodove se uklanja, a PassZit pre toga pita. Automatska promena lozinke pripada unosu koji sadrži lozinku, a ne uređajima koji ga koriste. Deljena stavka ne može da upućuje na vaš lični trezor, jer ga niko drugi ne može otvoriti; kada takva stavka pređe u deljeni trezor, tamo traži lične kredencijale. Za otvaranje ovakvih stavki potrebna je PassZit ekstenzija 0.9.11 ili novija.</p>
+
+<h2 id="select">Više stavki odjednom</h2>
+<p><b>Izaberi</b> pored naziva trezora stavlja kvadratić ispred svake stavke. Kvadratić u traci iznad liste označava sve što lista prikazuje: prvo pretražite, na primer <code>forum</code>, pa označite sve rezultate odjednom. Kvadratić fascikle označava sve u njoj. Rade i Ctrl ili Shift uz klik, i bez dugmeta <i>Izaberi</i>.</p>
+<ul>
+  <li><b>Premesti u…</b> drugu fasciklu ili trezor, <b>Obriši</b> (u korpu, uz <i>Opozovi</i> kratko vreme) i, u meniju sa tri tačke, omiljeno, spajanje i izvoz samo tih stavki.</li>
+  <li><b>Izmeni…</b> menja fasciklu, deo naziva (nađi i zameni), korisničko ime ili odakle dolaze kredencijali. Menja se samo ono što označite. Lozinke namerno ne mogu ovako da se postave.</li>
+  <li>U <b>Korpi</b> se više stavki zajedno vraća ili trajno briše.</li>
+</ul>
+<p>Kada označene stavke zbog pretrage nisu na listi, traka kaže koliko ih je. Pre svake radnje prozor pokazuje broj i prve nazive. Ako se radnja prekine na pola, piše koliko je urađeno i nastavlja se sa <i>Pokušaj ponovo</i>.</p>
+
+<h3 id="duplicate">Dupliranje</h3>
+<p><b>Dupliraj</b> u detaljima otvara izmenu sa istim podacima i dodatkom „(kopija)“ uz naziv; ništa se ne pravi dok ne sačuvate. Priloženi fajlovi se kopiraju. Istorija lozinki, passkey, dokumentacija i automatska promena lozinke ostaju uz original: inače bi dve stavke menjale lozinku istog uređaja.</p>
+
+<h3 id="clean-up">Sređivanje</h3>
+<p><b>Alati → Sredi</b> pregleda otvoreni trezor, na primer posle uvoza: prijave sačuvane više puta (ista adresa, korisničko ime i lozinka), više prijava istog sajta i prijave bez lozinke. Kod prvih sam označava viškove i prikazuje ih uz prijavu koja ostaje, onu sa najviše podataka; prijava sa beleškama, fajlovima, poljima ili jednokratnim kodom se nikada ne označava. Sve se poredi u vašem pregledaču i ništa se ne briše dok to ne potvrdite.</p>
 
 <h2 id="organise">Fascikle, omiljeno, pretraga</h2>
 <ul>

@@ -164,9 +164,10 @@ function where(i) {
 // credWhere is where they go; anybody with rights in a shared vault can
 // change that.
 function credWhere(p) {
-  const w = p.where || {};
-  return el("p", { class: "small" }, el("b", { text: (w.tool ? (TOOLS[w.tool] || w.tool) + " " : "") + (w.host || "?") + (w.port ? ":" + w.port : "") }),
-    p.shared ? el("br") : null, p.shared ? el("span", { class: "muted", text: t("The credentials go to this address. Others can change it: look at it before you go on.") }) : null,
+  const c = p.places.connect;
+  // every address the answer is good for
+  return el("div", { class: "small" }, el("ul", { class: "places" }, ...[c ? (TOOLS[c.tool] || c.tool) + " " + (c.host || "?") + (c.port ? ":" + c.port : "") : "", ...p.places.sites].filter(Boolean).map((x) => el("li", { text: x }))),
+    p.shared ? el("span", { class: "muted", text: t("The credentials go to this address. Others can change it: look at it before you go on.") }) : null,
     p.gone ? el("br") : null, p.gone ? el("span", { class: "muted", text: t("The credentials this item names (%s) are not in a vault you can open. You can use others.", p.gone) }) : null);
 }
 
@@ -186,8 +187,8 @@ function credPicker(p) {
   return { node: el("div", null, q, ul), ref: () => ref };
 }
 
-// askCreds shows the choice for a login of the list; "" when the user goes
-// back.
+// askCreds shows the choice for a login of the list: { use, target } (what
+// was chosen, for which addresses); null when the user goes back.
 async function askCreds(m) {
   const p = await bg("credList", { id: m.id });
   return new Promise((resolve) => {
@@ -199,21 +200,21 @@ async function askCreds(m) {
         if (!list.ref()) { showErr(err, t("Choose the credentials.")); return; }
         try { await bg("credChoose", { id: m.id, use: list.ref(), remember: keep.checked, target: p.target }); } catch (e) { showErr(err, e); return; }
         await showMain();
-        resolve(list.ref());
+        resolve({ use: list.ref(), target: p.target });
       } }, t("Use")),
-      el("button", { type: "button", class: "ghost", onclick: async () => { await showMain(); resolve(""); } }, t("Cancel"))));
+      el("button", { type: "button", class: "ghost", onclick: async () => { await showMain(); resolve(null); } }, t("Cancel"))));
   });
 }
 
-// withCreds runs do(use) for a login of the list: at once, or after the
+// withCreds runs run(pick) for a login of the list: at once, or after the
 // choice of the credentials for one that holds none.
 async function withCreds(m, run) {
-  let use = "";
+  let pick = {};
   if (m.creds && m.creds.ask) {
-    try { use = await askCreds(m); } catch (e) { toast(e.message); return; }
-    if (!use) return;
+    try { pick = await askCreds(m); } catch (e) { toast(e.message); return; }
+    if (!pick) return;
   }
-  await run(use);
+  await run(pick);
 }
 
 // showPasskey: a website asks for a passkey; the user decides here (the
@@ -454,12 +455,12 @@ function itemList(items, canFill, emptyText, helper) {
     el("span", { class: "who" }, el("b", { text: m.name || m.site }), el("small", { text: rowText(m) + (same.has(m) && m.address ? " · " + m.address : "") })),
     el("span", { class: "acts" },
       m.connect && helper ? el("button", { type: "button", class: "iconbtn", title: t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool),
-        "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => withCreds(m, (use) => doConnect(m, use)) }, icon("terminal")) : null,
+        "aria-label": t("Connect with %s", TOOLS[m.connect.tool] || m.connect.tool), onclick: () => withCreds(m, (pick) => doConnect(m, pick)) }, icon("terminal")) : null,
       m.creds && !m.creds.ask ? el("button", { type: "button", class: "iconbtn", title: t("Use others…"), "aria-label": t("Use others…"), onclick: () => askCreds(m).catch((e) => toast(e.message)) }, icon("refresh")) : null,
-      m.username || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the user name"), "aria-label": t("Copy the user name"), onclick: () => withCreds(m, (use) => copySecret(m.id, "username", use)) }, icon("user")) : null,
-      m.hasPassword || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the password"), "aria-label": t("Copy the password"), onclick: () => withCreds(m, (use) => copySecret(m.id, "password", use)) }, icon("key")) : null,
+      m.username || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the user name"), "aria-label": t("Copy the user name"), onclick: () => withCreds(m, (pick) => copySecret(m.id, "username", pick)) }, icon("user")) : null,
+      m.hasPassword || (m.creds && m.creds.ask) ? el("button", { type: "button", class: "iconbtn", title: t("Copy the password"), "aria-label": t("Copy the password"), onclick: () => withCreds(m, (pick) => copySecret(m.id, "password", pick)) }, icon("key")) : null,
       m.hasTotp ? el("button", { type: "button", class: "iconbtn", title: t("Copy the one-time code"), "aria-label": t("Copy the one-time code"), onclick: () => copySecret(m.id, "totp") }, icon("clock")) : null,
-      canFill ? el("button", { type: "button", class: "fill", onclick: () => withCreds(m, (use) => doFill(m, use)) }, t("Fill")) : null))));
+      canFill ? el("button", { type: "button", class: "fill", onclick: () => withCreds(m, (pick) => doFill(m, pick)) }, t("Fill")) : null))));
 }
 
 // formList offers the cards and identities of the vault for the forms of
@@ -482,14 +483,14 @@ async function doFillForm(m) {
   } catch (e) { toast(e.message); }
 }
 
-async function doConnect(m, use) {
+async function doConnect(m, pick) {
   const tool = TOOLS[m.connect.tool] || m.connect.tool;
   const q = m.connect.tool === "winbox"
     ? t("Open %s with WinBox? WinBox takes the password only on its command line: other programs of your Windows user can see it while WinBox runs.", m.connect.host)
     : t("Open %s with %s?", m.connect.host, tool);
   if (!window.confirm(q)) return;
   try {
-    const r = await bg("connect", { id: m.id, use });
+    const r = await bg("connect", Object.assign({ id: m.id }, pick));
     if (r.copy) {
       await navigator.clipboard.writeText(r.value);
       toast(r.copy === "password" ? t("The password is on the clipboard for the login prompt (cleared in %d seconds).", Math.max(r.clip, 30)) : t("The key's passphrase is on the clipboard (cleared in %d seconds).", Math.max(r.clip, 30)));
@@ -501,16 +502,16 @@ async function doConnect(m, use) {
 
 let pageHost = ""; // the host of the tab the popup shows logins for
 
-async function doFill(m, use) {
+async function doFill(m, pick) {
   // a login of another host or port of this site: the user confirms first
   if (!m.exact && !window.confirm(m.localNet ? t("%s is an address of a local network. In another network it can be a different device. Fill the login here?", pageHost)
     : t("This login was saved for %s. Fill it into %s?", m.savedHost || m.site || m.name, pageHost))) return;
   try {
-    const filled = await bg("fill", { id: m.id, anyHost: !m.exact, use });
+    const filled = await bg("fill", Object.assign({ id: m.id, anyHost: !m.exact }, pick));
     // The one-time code went into the page, or there is none.
     if (filled.code || !m.hasTotp) return window.close();
     // The sign-in usually asks for the one-time code next.
-    const r = await bg("secret", { id: m.id, field: "totp", use });
+    const r = await bg("secret", Object.assign({ id: m.id, field: "totp" }, pick));
     await navigator.clipboard.writeText(r.value);
     toast(t("Filled. The one-time code is on the clipboard (cleared in %d seconds).", Math.max(r.clip, 30)));
     setTimeout(() => window.close(), 1500);
@@ -555,9 +556,9 @@ async function scanPage(p) {
       el("button", { type: "button", class: "secondary", onclick: () => showMain() }, t("Cancel")))));
 }
 
-async function copySecret(id, field, use) {
+async function copySecret(id, field, pick) {
   try {
-    const r = await bg("secret", { id, field, use });
+    const r = await bg("secret", Object.assign({ id, field }, pick));
     await navigator.clipboard.writeText(r.value);
     toast(field === "password" || field === "totp" ? t("Copied. The clipboard is cleared in %d seconds.", Math.max(r.clip, 30)) : t("Copied."));
   } catch (e) { toast(e.message); }

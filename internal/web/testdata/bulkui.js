@@ -181,11 +181,10 @@ try {
   click(nav("Clean up"));
   await until("the findings", () => /Clean up My vault/.test(top().innerText));
   const nums = [...top().querySelectorAll(".vclean .badge")].map((x) => x.textContent).join();
-  step("the findings", nums === "2,2,1", nums + " " + top().innerText.replace(/\s+/g, " "));
+  step("the findings", nums === "2,5,1", nums + " " + top().innerText.replace(/\s+/g, " "));
   await press("Select the extra ones");
   await until("only those", () => doc().querySelector(".vonly"));
-  step("the extra ones are marked, the fuller one is not among them", marked() === "Shop,Shop" || marked() === "Shop,Shop old", marked() + " / " + names());
-  step("the one with a note is not shown", names().join() === "Shop,Shop old", names());
+  step("the extra ones are marked, not the fuller ones beside them", marked() === "Shop,Shop old" && names().join() === "Shop,Shop kept,Shop old,Shop with note", marked() + " / " + names());
   await press("Delete"); await press("Move to the trash"); await gone("deleted");
   await press("Show everything");
   await until("everything", () => row("Dev"));

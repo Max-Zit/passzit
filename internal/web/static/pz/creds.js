@@ -12,7 +12,7 @@
 // the user ("choices", sealed with the account key):
 //
 //   { "item#sign": { from: "item#sign", to, link, at } }
-import { signInData } from "./item.js";
+import { signInData, signIns } from "./item.js";
 
 const MAX_CHOICES = 1000;
 
@@ -23,13 +23,34 @@ export function sourceOf(v) { return (v && v.source) || null; }
 // linkOf is what the source names ("" for personal credentials).
 function linkOf(src) { return src.kind === "item" ? refOf(src.item, src.sign) : ""; }
 
+// siteOf reads a website as the extension does (domain.js): without "//"
+// it is a host, maybe with a port ("nas:8443"), on HTTPS. It names what a
+// yes is good for: the origin, and for one without a scheme the text itself,
+// since an address like "nas" fits more than https://nas. What is no
+// website is named by its text, too: never two of them alike.
+function siteOf(u) {
+  const text = String(u).trim(), full = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+  try {
+    const p = new URL(full ? text : "https://" + text);
+    if ((p.protocol === "https:" || p.protocol === "http:") && p.host) return { key: full ? p.origin : "?" + text.toLowerCase(), show: (full ? p.protocol + "//" : "") + p.host };
+  } catch (e) { /* below */ }
+  return { key: "!" + text, show: text };
+}
+
+const websites = (v) => ((v.login || {}).urls || []).filter(Boolean).map(siteOf);
+
 // targetOf is where the credentials of a sign-in go.
 export function targetOf(v) {
   const c = v.connect && v.connect.tool ? v.connect : null;
-  const urls = ((v.login || {}).urls || []).filter(Boolean).map((u) => {
-    try { return new URL(/^[a-z][a-z0-9+.-]*:/i.test(u) ? u : "https://" + u).origin; } catch (e) { return u; }
-  });
-  return JSON.stringify([c ? [c.tool, String(c.host || "").toLowerCase(), c.port || 0] : 0, [...new Set(urls)].sort()]);
+  return JSON.stringify([c ? [c.tool, String(c.host || "").toLowerCase(), c.port || 0] : 0, [...new Set(websites(v).map((x) => x.key))].sort()]);
+}
+
+// placesOf names all of that for the question: every place the yes is good
+// for has to be seen. The connection is { tool, host, port }, the websites
+// are texts.
+export function placesOf(v) {
+  const c = v.connect && v.connect.tool ? v.connect : null;
+  return { connect: c ? { tool: String(c.tool), host: String(c.host || ""), port: c.port || 0 } : null, sites: [...new Set(websites(v).map((x) => x.show))] };
 }
 
 // gives tells whether a sign-in has credentials another one can take, fits
@@ -46,7 +67,11 @@ export function find(items, ref) {
   const [id, sign = "", more] = String(ref || "").split("#");
   const it = items.get(id);
   if (more !== undefined || !it || it.deleted_at || !it.data || (it.data.type !== "login" && it.data.type !== "sshkey")) return null;
-  const data = signInData(it.data, sign);
+  let data = signInData(it.data, sign);
+  // an SSH key item that got further sign-ins: its key moved from the main
+  // one to the first of the list (signins.js, asLogin); references to it
+  // still mean the key
+  if (!sign && data && it.data.type === "login" && !gives(data) && !sourceOf(data)) { const first = signIns(it.data)[0]; if (first && first.id) data = first.data; }
   return data ? { ref: refOf(id, sign), it, data } : null;
 }
 
@@ -114,7 +139,7 @@ export function tidyChoices(d) {
 // offered lists what the user can choose for a sign-in: { ref, it, data,
 // first }; first: made to be used elsewhere (credentials without a website
 // or a connection, SSH keys).
-export function offered(items, it, sign, v, signIns) {
+export function offered(items, it, sign, v) {
   const out = [], self = refOf(it.id, sign);
   for (const x of items.values()) {
     if (x.deleted_at || !x.data || (x.data.type !== "login" && x.data.type !== "sshkey")) continue;

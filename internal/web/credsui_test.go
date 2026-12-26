@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,7 +23,6 @@ func TestCredentialsInBrowser(t *testing.T) {
 			"connect": map[string]any{"tool": "ssh", "host": host, "port": 0, "user": "root"}}
 	}
 	portal := put(pv, sshKey("Portal key", "10.1.1.1"))
-	put(pv, sshKey("Merge key", "10.1.1.2"))
 	put(pv, newLogin("Merge web", "admin", "Merge-1", nil, "https://10.1.1.2"))
 	domain := put(pv, newLogin("Domain admin", `EXAMPLE\stefan`, "Domain-1", nil))
 	from := func(d map[string]any, vault, item, name string) map[string]any {
@@ -32,6 +33,12 @@ func TestCredentialsInBrowser(t *testing.T) {
 		return d
 	}
 	put(pv, from(newLogin("Mine linked", "", "", connectTo("rdp", "10.1.1.3")), pv, domain, "Domain admin"))
+	usesPortal := put(pv, from(newLogin("Uses the portal key", "", "", connectTo("ssh", "10.1.1.4")), pv, portal, "Portal key"))
+	mergeKey := put(pv, sshKey("Merge key", "10.1.1.2"))
+	usesMerged := put(pv, from(newLogin("Uses the merged key", "", "", connectTo("ssh", "10.1.1.5")), pv, mergeKey, "Merge key"))
+	code := newLogin("With a code", "c", "Code-1", connectTo("rdp", "10.1.1.6"))
+	code["login"].(map[string]any)["totp"] = "JBSWY3DPEHPK3PXP"
+	codeID := put(pv, code)
 	ts := put(team, from(newLogin("Terminal server", "", "", connectTo("rdp", "10.2.2.2")), "", "", ""))
 	teamAdmin := put(team, newLogin("Team admin", "ta", "Team-1", nil))
 	otherAdmin := put(other, newLogin("Other admin", "oa", "Other-1", nil))
@@ -93,6 +100,16 @@ func TestCredentialsInBrowser(t *testing.T) {
 	if m == nil || m["type"] != "login" || m["login"].(map[string]any)["password"] != "Merge-1" || m["logins"].([]any)[0].(map[string]any)["ssh"].(map[string]any)["privateKey"] != "PRIVATE Merge key\n" {
 		t.Errorf("merged: %v", m)
 	}
+	// links follow the key: into the list of its item, and into the merged one
+	if s := all[usesPortal]["source"].(map[string]any); s["item"] != portal {
+		t.Errorf("the link to the portal key: %v", s)
+	}
+	if s := all[usesMerged]["source"].(map[string]any); s["item"] == mergeKey || named(all, "Merge") == nil || s["item"] == "" || all[s["item"].(string)]["name"] != "Merge" {
+		t.Errorf("the link to the merged key: %v", s)
+	}
+	if c := all[codeID]; c["login"].(map[string]any)["totp"] == "" || c["source"] != nil {
+		t.Errorf("the one-time code is gone: %v", c)
+	}
 	o := all[ownID]
 	if l := o["login"].(map[string]any); l["password"] != "" || l["username"] != "" || o["rotation"] != nil || o["source"].(map[string]any)["item"] != teamAdmin || o["history"].([]any)[0].(map[string]any)["password"] != "Own-1" {
 		t.Errorf("from an own password to a link: %v", o)
@@ -107,5 +124,42 @@ func TestCredentialsInBrowser(t *testing.T) {
 	data, _, err := e.st.CredChoices(t.Context(), 1)
 	if err != nil || data == "" || strings.Contains(data, domain) || strings.Contains(data, "10.2.2.2") {
 		t.Errorf("choices: %q %v", data, err)
+	}
+}
+
+// A vault page from before an update would write items back without the
+// parts it does not know: its changes are refused, those of the extension
+// (which keeps them) are not.
+func TestOldPageMayNotWriteItems(t *testing.T) {
+	e := newEnv(t)
+	c := e.setupAdmin()
+	v := c.personal()
+	put := func(set func(*http.Request)) int {
+		id := newUUID()
+		b, _ := json.Marshal(putItemReq{VaultID: v, Data: c.sealItem(v, id, map[string]any{"name": "x"})})
+		req, _ := http.NewRequest("PUT", e.ts.URL+"/api/items/"+id, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", e.ts.URL)
+		set(req)
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	for name, want := range map[string]int{"": http.StatusConflict, "1": http.StatusConflict, "x": http.StatusConflict, "2": http.StatusOK, "3": http.StatusOK} {
+		if got := put(func(r *http.Request) {
+			if name != "" {
+				r.Header.Set("X-PassZit-Items", name)
+			}
+		}); got != want {
+			t.Errorf("format %q: %d, want %d", name, got, want)
+		}
+	}
+	var link extLoginResp
+	c.must("POST", "/api/ext/link", map[string]string{"device": "Test"}, &link)
+	if got := put(func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+link.Token) }); got != http.StatusOK {
+		t.Errorf("the extension: %d", got)
 	}
 }

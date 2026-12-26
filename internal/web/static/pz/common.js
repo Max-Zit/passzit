@@ -29,8 +29,15 @@ export class ApiError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
 }
 
+// ITEM_FORMAT says what this page knows about the content of items; the
+// server takes changes of items only from pages that know all of it. Raise
+// it (here and in internal/web/api.go) when an editor of an earlier page
+// would lose something of an item. 2: keys and credentials from elsewhere
+// among several sign-ins (0.9.19).
+const ITEM_FORMAT = "2";
+
 export async function api(method, path, body) {
-  const opt = { method, headers: {}, credentials: "same-origin", cache: "no-store" };
+  const opt = { method, headers: { "X-PassZit-Items": ITEM_FORMAT }, credentials: "same-origin", cache: "no-store" };
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);

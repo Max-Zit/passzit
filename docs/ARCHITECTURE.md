@@ -287,7 +287,25 @@ unlocked client.
   the main one; therefore a connection with credentials of its own is never
   put into the item's "connect". The vault page asks the extension for a
   further sign-in with a message of its own (pz-connect-signin), which an
-  older extension ignores.
+  older extension ignores. A further one can also have a name ("label") and
+  hold an SSH key ("ssh"). A key among several sign-ins is always in the list
+  and the main one then stays empty, because older programs take only what
+  they know from the main one.
+- **Credentials from elsewhere** (pz/creds.js, shared by the web vault and the
+  extension): instead of a password a sign-in can have a "source",
+  `{ kind: "personal" }` or `{ kind: "item", vault, item, sign, name }`.
+  Whoever may change a shared item writes its address and its source, so
+  they could try to collect other people's passwords with a computer of their
+  own. Therefore the user says yes for each item, seeing its address, and the
+  yes is bound to the program, host, port, websites and source. It is kept as
+  `item#sign → { from, to, link }` in a list sealed with the account key
+  (`/api/account/choices`, with a revision against lost updates); the server
+  cannot read it. Only a link to an item of the same vault needs no yes. Links
+  do not chain; a source that is not understood asks; what is still stored
+  beside a source is never used. The page only names what the user chose: the
+  extension shows the credentials and the address in its own window before it
+  opens a connection. The command line and the FullZit service users see where
+  the credentials come from, not the credentials.
 
 ## 9. Versions
 
@@ -295,7 +313,7 @@ unlocked client.
 |---|---|
 | 0.1–0.8 (development) | Server base, client crypto, web vault, extension, import/export, item types, TOTP, attachments, password health, packaging and appliance images, ACME, console backup, sharing, groups, LDAP/SSO, WebAuthn, secret links, emergency access, four-eyes, launcher |
 | 0.9.0 | First public release (November 2026) |
-| 0.9.x | WatchZit one-click opening, passkeys in the vault, quick unlock, DNS-01 certificates, e-mail notifications, `passzit` command line and `passzit rotate`, access requests, item documentation, password restore, shared unlock of web vault and extension, admin API, FullZit connections with service users, several sign-ins in one item |
+| 0.9.x | WatchZit one-click opening, passkeys in the vault, quick unlock, DNS-01 certificates, e-mail notifications, `passzit` command line and `passzit rotate`, access requests, item documentation, password restore, shared unlock of web vault and extension, admin API, FullZit connections with service users, several sign-ins in one item, personal and linked credentials, several items at once |
 | later | Safari, mobile apps, more import formats |
 
 ## 10. Tests and tools

@@ -378,6 +378,9 @@ type moveReq struct {
 }
 
 func (s *Server) apiMoveItem(w http.ResponseWriter, r *http.Request) {
+	if s.oldPage(w, r) {
+		return
+	}
 	var q moveReq
 	if !readJSON(w, r, store.MaxItemData+1024, &q) {
 		return

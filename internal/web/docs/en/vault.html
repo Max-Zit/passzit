@@ -37,7 +37,7 @@
 <p>The vault uses the whole window. Drag the bar between the vaults and the list to make the vault menu wider or narrower; pulled very small, or with the small arrow button on the bar, it folds to icons. The right edge of the list can be dragged too. A double click on a bar gives the usual width; with the keyboard, use the arrow keys and Home. The widths are kept in this browser. On small screens the vaults stand above the list.</p>
 
 <h2 id="signins">Several sign-ins in one item</h2>
-<p>One item can hold everything that belongs to one device or service, for example the web console with the user <code>admin</code> and SSH with the user <code>bzadmin</code>. In the editor click <b>Add another sign-in</b> and choose its kind; each sign-in has its own address, user name, password, one-time code, password history and automatic password change. When the same user name and password open both the website and SSH, one sign-in is enough: enter the website and the remote connection there.</p>
+<p>One item can hold everything that belongs to one device or service, for example the web console with the user <code>admin</code> and SSH with the user <code>bzadmin</code>. In the editor click <b>Add another sign-in</b> and choose its kind: a website, SSH with a password, an SSH key, RDP, WinSCP, WinBox, VNC, Telnet, or <i>Credentials</i> alone, for example the password you type at the hypervisor console of a server that takes only a key over SSH. Items with an SSH key take further sign-ins as well. Each sign-in has its own address, user name, password or key, one-time code, password history and automatic password change, and may have a name of its own. When the same user name and password open both the website and SSH, one sign-in is enough: enter the website and the remote connection there.</p>
 <ul>
   <li>The list shows a tag for everything the item holds (<i>SSH</i>, <i>Web</i> …) and all its user names; the item is found under each of its kinds and by each user name.</li>
   <li>Every connection has its own button. When you copy the user name or the password, a small menu asks which one. A double click opens the first connection, otherwise the website.</li>
@@ -45,7 +45,33 @@
   <li>The password of one sign-in is never used for another: the browser extension fills a website only with a sign-in that has this website, and opens SSH only with the one saved for SSH.</li>
 </ul>
 <p><b>Merging:</b> if you have two items for one device, select them (hold Ctrl, on a Mac ⌘, while clicking) and choose <b>Merge into one item</b>. PassZit shows what comes out before it changes anything. Notes, fields, files and password histories are kept; the other items go to the trash, where you can restore them. The items must be in the same vault.</p>
-<p>Opening a further sign-in from the vault needs the PassZit extension 0.9.10 or later. An older extension sees only the main sign-in of such an item, and does not change the others when it saves.</p>
+<p>SSH keys can be merged with logins too. Opening a further sign-in from the vault needs the PassZit extension 0.9.10 or later, and 0.9.11 for an SSH key among several sign-ins. An older extension sees only the main sign-in of such an item, and does not change the others when it saves.</p>
+
+<h2 id="credentials">Personal credentials and credentials from a vault</h2>
+<p>A sign-in does not have to hold a password. Under <b>Credentials</b> in the editor choose where the user name and password come from:</p>
+<ul>
+  <li><b>User name and password</b> — saved in the item, as always.</li>
+  <li><b>Personal credentials</b> — the item holds none. When somebody opens it, fills it in or copies from it, PassZit asks which of <i>their own</i> credentials to use. A team can share one server, and everybody signs in with their own account.</li>
+  <li><b>Credentials from a vault</b> — the item names one saved entry, for example a domain administrator, or an SSH key used on many servers. When its password changes, you change it in one place. Who may not open the vault of that entry is told so and can choose others.</li>
+</ul>
+<p>The choice shows credentials without a website and SSH keys first; the search finds every login you have. <b>Remember for this item and address</b> keeps your answer, encrypted with your account key, on all your devices; other people never see it. <i>Use others…</i> in the details asks again.</p>
+<p><b>Look at the address.</b> Whoever may change a shared item can change where it leads. So PassZit shows the address before your credentials go there for the first time, and asks again when the address, the port, the program, a website or the named entry changes. Only an entry in the same vault is used without a question: everyone who may change the item knows it already.</p>
+<p>A password that was in the item when you switch goes into its password history; a one-time code key is removed, and PassZit asks before. The automatic password change belongs to the entry that holds the password, not to the devices that use it. A link from a shared item into your own vault is not possible, since nobody else could open it; when an item with such a link moves into a shared vault, it asks for personal credentials there. Opening such items needs the PassZit extension 0.9.11 or later.</p>
+
+<h2 id="select">Several items at once</h2>
+<p><b>Select</b> next to the vault name puts a box in front of every item. The box in the bar above the list marks everything the list shows: search first, for example for <code>forum</code>, then mark all results at once. The box of a folder marks everything in it. Ctrl or Shift and a click work too, also without <i>Select</i>.</p>
+<ul>
+  <li><b>Move to…</b> another folder or vault, <b>Delete</b> (to the trash, with <i>Undo</i> for a short time) and, in the menu with the three dots, favorites, merging and an export of only these items.</li>
+  <li><b>Edit…</b> changes the folder, a part of the names (find and replace), the user name or where the credentials come from. Only what you tick changes. Passwords cannot be set this way on purpose.</li>
+  <li>In the <b>Trash</b>, several items are restored or deleted forever together.</li>
+</ul>
+<p>When marked items are not on the list because of a search, the bar says how many. Before anything happens a window shows the number and the first names. If a run stops in the middle, it says how many are done and goes on with <i>Try again</i>.</p>
+
+<h3 id="duplicate">Duplicate</h3>
+<p><b>Duplicate</b> in the details opens the editor with the same data and "(copy)" after the name; nothing is created until you save. Attached files are copied along. The password history, a passkey, the documentation and the automatic password change stay with the original: two items would otherwise change the password of the same device.</p>
+
+<h3 id="clean-up">Clean up</h3>
+<p><b>Tools → Clean up</b> looks through the open vault, for example after an import: logins saved more than once (same address, user name and password), several logins of the same website, and logins without a password. For the first it marks the extra ones for you and shows them with the one that stays, the one with the most in it; one with notes, files, fields or a one-time code is never marked. Everything is compared in your browser, and nothing is deleted before you say so.</p>
 
 <h2 id="organise">Folders, favourites, search</h2>
 <ul>

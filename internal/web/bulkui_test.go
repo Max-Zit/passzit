@@ -103,13 +103,14 @@ func TestBulkInBrowser(t *testing.T) {
 	two["logins"] = []any{map[string]any{"id": "s1", "username": "two", "password": "Two-1", "urls": []string{}, "totp": "", "connect": connectTo("ssh", "10.0.0.7")}}
 	put(pv, two)
 	// found by the clean-up: two extra ones, one with a note that is kept
-	kept := newLogin("Shop kept", "s", "Shop-1", nil, "https://shop.example/account")
+	kept := newLogin("Shop kept", "s", "Shop-1", nil, "https://shop.example/login/")
 	kept["fields"] = []any{map[string]any{"name": "Customer", "value": "7", "hidden": false}}
 	kept["notes"] = "the fullest"
 	put(pv, kept)
-	put(pv, newLogin("Shop", "s", "Shop-1", nil, "https://shop.example"))
+	put(pv, newLogin("Shop", "s", "Shop-1", nil, "https://SHOP.example/login"))
+	put(pv, newLogin("Shop other page", "s", "Shop-1", nil, "https://shop.example/payroll"))
 	put(pv, newLogin("Shop old", "s", "Shop-1", nil, "http://shop.example/login"))
-	noted := newLogin("Shop with note", "s", "Shop-1", nil, "https://shop.example")
+	noted := newLogin("Shop with note", "s", "Shop-1", nil, "https://shop.example/login?x=1")
 	noted["notes"] = "do not lose me"
 	put(pv, noted)
 	put(pv, newLogin("Site one", "first", "Site-1", nil, "https://site.example"))

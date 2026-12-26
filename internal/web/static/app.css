@@ -435,7 +435,11 @@ fieldset.plain.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap
 .vpick label.on { border-color: var(--accent); background: var(--accent-soft); }
 .vpick label > input { width: auto; margin: 0; flex: none; }
 .vpick label > small { flex: none; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vwhere { overflow-wrap: anywhere; }
+/* every address the credentials go to: nothing is cut off */
+.vwhere { list-style: none; margin: 4px 0 0; padding: 0; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.vgroup > .vbox { margin-left: calc(8px + var(--depth, 0) * 20px); }
+.vfolder.boxed { padding-left: 10px; }
 .vlinked b { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .vlinked .ic.art { width: 19px; height: 19px; }
 .vlinked[hidden] { display: none; }

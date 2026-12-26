@@ -116,6 +116,20 @@ try {
   type(d.querySelector("[name=notes]"), "changed");
   await press("Save");
   await gone("saved");
+  // a link to the key still finds it after the key moved into the list
+  await label("Copy the user name", () => row("Uses the portal key"));
+  await until("copied", () => copied.length === 2);
+  step("a link follows the key", copied[1] === "root", copied[1]);
+  copied.length = 1;
+  // a one-time code is not thrown away without a question
+  d = await edit("With a code");
+  type(d.querySelector("[name=source]"), "personal");
+  await press("Save");
+  await until("the question", () => /authenticator key of c is removed/.test(top().innerText));
+  await press("Cancel");
+  await until("refused", () => /Nothing was saved/.test(d.querySelector(".flash.err").textContent));
+  await press("Cancel");
+  await gone("closed");
   // merging an SSH key item with a web login
   click(row("Merge key").querySelector("a"));
   click(row("Merge web").querySelector("a"), { ctrlKey: true });
@@ -223,6 +237,12 @@ try {
   step("no chains, no strangers", st(shop, {}, "chain#") === "ask" && st(shop, {}, "nope#") === "ask" && st(shop, {}, "me#x#y") === "ask" && st(shop, {}, "me#") === "ready");
   all.set("key", mk("key", "own", { type: "sshkey", ssh: { privateKey: "K" }, connect: { tool: "ssh", host: "z", user: "root" } }));
   step("a key opens SSH only", st(shop, {}, "key#") === "ask" && st(mk("s", "team", { login: {}, connect: { tool: "ssh", host: "h" }, source: { kind: "personal" } }), {}, "key#") === "ready");
+  // "host:port" is a website like any other: bound and shown as it is
+  const sites = (...urls) => mk("dev", "team", { login: { urls }, source: { kind: "personal" } });
+  const okFor = (a, b) => st(b, cr.choose({}, a, "", a.data, "me#", "t")) === "ready";
+  step("a port without a scheme does not hide the host", okFor(sites("nas.firm.example:8443"), sites("nas.firm.example:8443")) && !okFor(sites("nas.firm.example:8443"), sites("evil.example:443")) && !okFor(sites("good.example"), sites("good.example", "evil.example:443")) && !okFor(sites("https://nas"), sites("nas")) && !okFor(sites("blob:a"), sites("data:b")));
+  const pl = cr.placesOf(mk("dev", "team", { login: { urls: ["https://good.example/login", "evil.example:443", "https://good.example@evil.example"] }, connect: { tool: "ssh", host: "srv", port: 22 }, source: { kind: "personal" } }).data);
+  step("every place is named", pl.connect.host === "srv" && pl.sites.join() === "https://good.example,evil.example,https://evil.example", JSON.stringify(pl));
   const b = cr.borrow(mk("s", "team", { login: {}, connect: { tool: "ssh", host: "h", user: "evil" }, source: { kind: "personal" } }).data, { data: all.get("key").data });
   step("the key goes with its user to the item's address", b.ssh.privateKey === "K" && b.login.username === "root" && b.connect.host === "h" && !b.connect.user && !b.source, JSON.stringify(b));
   const hostile = cr.tidyChoices({ list: { a: 1, b: { from: 1 }, "x#": { from: "a#", to: "t", link: "", at: 5 } } });

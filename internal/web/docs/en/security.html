@@ -29,6 +29,7 @@
   <li>The browser remembers the strongest key derivation your account used. When the server asks for a weaker one, the web vault asks you before it uses your master password: go on only if your administrator lowered it on purpose.</li>
   <li>Unlock with Windows Hello (or another passkey of the device) uses the WebAuthn PRF extension: the secret stays in the authenticator, the server stores only the account key sealed under a key derived from it, and each passkey works only on the address it was set up on.</li>
   <li>On a MaxZit console the user added in the extension (WatchZit), the page may only name a device and a tool; the extension picks the login itself, only while unlocked, and passes it to the paired MaxZit Launcher on the same computer. No other page can ask for logins, and the console never receives a password.</li>
+  <li>Items that use <a href="/docs/vault#credentials">personal credentials</a> never send them anywhere unasked: you see the address first, and PassZit asks again when it changes. Which credentials you chose is encrypted with your account key; neither the server nor the other members can read it.</li>
   <li>The pages use a strict content security policy: only PassZit's own scripts run, nothing is loaded from other servers.</li>
 </ul>
 
