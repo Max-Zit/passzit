@@ -386,12 +386,18 @@ async function showMain() {
   const p = await bg("page");
   if (p.locked) return start();
   pageHost = p.host || "";
+  pageTab = { tabId: p.tab, origin: p.origin };
+  const key = await shortcut();
   for (const o of p.pending) body.append(offer(o));
   for (const v of p.older || []) body.append(olderVault(v));
   if (p.console && !p.console.active) body.append(consoleOffer(p.console.origin));
   body.append(el("div", { class: "site" }, icon("globe"), p.host || t("No website")));
   if (p.host && !p.secure) body.append(el("div", { class: "warn" }, t("This page is not encrypted (HTTP). Logins saved for HTTPS are not offered here.")));
-  body.append(itemList(p.matches, true, t("No saved login for this website."), p.helper));
+  const logins = itemList(p.matches, true, t("No saved login for this website."), p.helper);
+  body.append(logins);
+  if (p.matches.length) body.append(shortcutHint(key));
+  const best = logins.querySelector("button.fill");
+  if (best && p.matches[0].exact && key) best.title = t("Fill") + " (" + key + ")";
   if (p.forms && p.forms.length) body.append(formList(p.forms));
   if (p.host) body.append(el("button", { type: "button", class: "ghost qrscan", onclick: () => scanPage(p) }, icon("qr"), t("Read an authenticator QR code on this page")));
   if (p.device) {
@@ -401,6 +407,31 @@ async function showMain() {
   body.append(el("div", { class: "foot" },
     el("a", { href: "#", onclick: (e) => { e.preventDefault(); openVault(); } }, t("Open the web vault")),
     el("button", { type: "button", class: "iconbtn", title: t("Reload"), "aria-label": t("Reload"), onclick: async () => { await bg("sync"); showMain(); } }, icon("refresh"))));
+  // Enter fills the best one (with the question, if it needs one)
+  if (best && !p.pending.length && !(p.older || []).length) best.focus({ preventScroll: true });
+}
+
+// shortcut is the key that fills without this window ("": none is set).
+async function shortcut() {
+  try { return ((await api.commands.getAll()).find((c) => c.name === "fill-login") || {}).shortcut || ""; } catch (e) { return ""; }
+}
+
+// shortcutHint names it below the logins. Browsers let people change it,
+// and leave it out when they or another extension use the same one (Chrome
+// from about version 156 on has Ctrl+Shift+L for itself).
+function shortcutHint(key) {
+  if (key) return el("p", { class: "small muted keyhint", text: t("Tip: %s fills the first login without opening this window.", key) });
+  const p = el("p", { class: "small muted keyhint" }, t("No keyboard shortcut is set for filling."), " ");
+  const ua = navigator.userAgent;
+  if (api.commands && api.commands.openShortcutSettings) {
+    p.append(el("a", { href: "#", onclick: async (e) => { e.preventDefault(); await api.commands.openShortcutSettings(); window.close(); } }, t("Set one")));
+  } else if (api.runtime.getURL("").startsWith("moz-extension:")) {
+    p.append(t("Set one in Firefox under Add-ons and themes, with the gear wheel: Manage Extension Shortcuts."));
+  } else {
+    const url = (/ Edg\//.test(ua) ? "edge" : / OPR\//.test(ua) ? "opera" : "chrome") + "://extensions/shortcuts";
+    p.append(el("a", { href: "#", onclick: async (e) => { e.preventDefault(); await api.tabs.create({ url }); window.close(); } }, t("Set one")));
+  }
+  return p;
 }
 
 // olderVault: a shared vault came back with an earlier key than this
@@ -455,7 +486,9 @@ function twins(list, text) {
 }
 
 function itemList(items, canFill, emptyText, helper) {
-  const rowText = (m) => [m.label, m.creds && m.creds.ask ? (m.creds.kind === "item" ? m.creds.name : t("Personal credentials")) : m.username || m.site, signText(m), m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault].filter(Boolean).join(" · ");
+  const rowText = (m) => [m.label, m.creds && m.creds.ask ? (m.creds.kind === "item" ? m.creds.name : t("Personal credentials")) : m.username || m.site, signText(m), m.connect && m.connect.port ? t("port %d", m.connect.port) : "", m.vault,
+    // the shortcut and Fill without a question need this very address
+    canFill && !m.exact && m.savedHost ? t("saved for %s", m.savedHost) : ""].filter(Boolean).join(" · ");
   const same = twins(items, (m) => (m.name || m.site) + "\n" + rowText(m));
   if (!items.length) return el("p", { class: "empty", text: emptyText });
   return el("ul", { class: "list" }, ...items.map((m) => el("li", { class: "row" },
@@ -482,12 +515,22 @@ function formList(items) {
       el("span", { class: "acts" }, el("button", { type: "button", class: "fill", onclick: () => doFillForm(m) }, t("Fill")))))));
 }
 
+// fieldName names what fillForm put into the page.
+function fieldName(k) {
+  return { "cc-name": t("Cardholder"), "cc-given-name": t("Cardholder"), "cc-family-name": t("Cardholder"), "cc-number": t("Card number"), "cc-csc": t("Security code"),
+    "cc-exp": t("Valid until"), "cc-exp-month": t("Valid until"), "cc-exp-year": t("Valid until"), "honorific-prefix": t("Title"), "given-name": t("First name"),
+    "additional-name": t("Middle name"), "family-name": t("Last name"), name: t("Name"), organization: t("Company"), email: t("E-mail"), tel: t("Phone"),
+    "address-line1": t("Address"), "address-line2": t("Address (line 2)"), "street-address": t("Address"), "postal-code": t("Postal code"), "address-level2": t("City"),
+    "address-level1": t("State or region"), country: t("Country") }[k] || k;
+}
+
 async function doFillForm(m) {
   if (m.type === "card" && !window.confirm(t("Fill the card %s into %s?", m.name || m.hint, pageHost))) return;
   try {
-    const r = await bg("fillForm", { id: m.id });
-    toast(t("Filled %d fields. Check them before you send the form.", r.filled));
-    setTimeout(() => window.close(), 1500);
+    const r = await bg("fillForm", Object.assign({ id: m.id }, pageTab));
+    // what went into the page: one of its fields may be hard to see
+    toast(t("Filled: %s. Check them before you send the form.", [...new Set((r.names || []).map(fieldName))].join(", ")));
+    setTimeout(() => window.close(), 4000);
   } catch (e) { toast(e.message); }
 }
 
@@ -509,13 +552,14 @@ async function doConnect(m, pick) {
 }
 
 let pageHost = ""; // the host of the tab the popup shows logins for
+let pageTab = {};  // that tab and its website: what is filled goes only there
 
 async function doFill(m, pick) {
   // a login of another host or port of this site: the user confirms first
   if (!m.exact && !window.confirm(m.localNet ? t("%s is an address of a local network. In another network it can be a different device. Fill the login here?", pageHost)
     : t("This login was saved for %s. Fill it into %s?", m.savedHost || m.site || m.name, pageHost))) return;
   try {
-    const filled = await bg("fill", Object.assign({ id: m.id, anyHost: !m.exact }, pick));
+    const filled = await bg("fill", Object.assign({ id: m.id, anyHost: !m.exact }, pageTab, pick));
     // The one-time code went into the page, or there is none.
     if (filled.code || !m.hasTotp) return window.close();
     // The sign-in usually asks for the one-time code next.
@@ -543,7 +587,7 @@ async function scanPage(p) {
   const save = async (m) => {
     if (m && m.hasTotp && !window.confirm(t("%s already has an authenticator key. Replace it?", m.name || m.site))) return;
     try {
-      await withVault(m && m.vault, (accept) => bg("addTotp", { uri, id: m ? m.id : "", accept }));
+      await withVault(m && m.vault, (accept) => bg("addTotp", Object.assign({ uri, id: m ? m.id : "", accept }, pageTab)));
       toast(t("The authenticator key was saved."));
       showMain();
     } catch (e) { showErr(err, e); }
@@ -704,6 +748,9 @@ async function showMenu(st) {
     await saveSettings({ siteBadge: count.checked });
     await bg("settingsChanged");
   });
+  // the one-time code of a login follows a Fill by itself
+  const code = el("input", { type: "checkbox", onchange: () => saveSettings({ fillCode: code.checked }) });
+  code.checked = s.fillCode !== false;
   // remote connections through the MaxZit Launcher (or passzit-helper);
   // the launcher accepts this extension only after pairing
   const helperState = el("p", { class: "small muted" });
@@ -773,6 +820,8 @@ async function showMenu(st) {
     el("label", { class: "check" }, save, t("Offer to save new and changed logins")),
     el("p", { class: "small muted", text: t("For this the extension needs to see the sign-in forms of the sites you visit. Passwords never leave your browser unencrypted.") }),
     el("label", { class: "check" }, count, t("Show on the PassZit icon how many logins a website has")),
+    el("label", { class: "check" }, code, t("Fill in the one-time code by itself after a login")),
+    el("p", { class: "small muted", text: t("Once, within two minutes, in the same tab and on the same website, and only when the field is certain. PassZit never presses \"Sign in\".") }),
     el("label", { class: "check" }, pkBox, t("Use PassZit for passkeys")),
     el("p", { class: "small muted", text: t("Websites that offer a passkey can save it in PassZit and sign in with it; you confirm each time in a PassZit window. Without PassZit the browser's own passkeys answer.") }),
     el("p", { class: "small" }, el("b", { text: t("Connections (RDP, SSH, WinSCP, WinBox, VNC, Telnet)") })),

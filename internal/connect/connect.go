@@ -225,8 +225,17 @@ func Plan(r Request, env Env) (*Action, error) {
 		if r.User != "" {
 			a.Args = append(a.Args, "/u:"+r.User)
 		}
-		if r.Password != "" {
-			a.Args = append(a.Args, "/from-stdin")
+		switch {
+		case r.Password == "":
+		case r.User == "":
+			// FreeRDP asks for the user name first and would take the
+			// password as the answer
+			a.Response.Copy = "password"
+		default:
+			// ":force": only the password is read. Without it FreeRDP asks
+			// for a domain first when the user name has none, and takes the
+			// password for that.
+			a.Args = append(a.Args, "/from-stdin:force")
 			a.Stdin = r.Password + "\n"
 		}
 		return a, nil

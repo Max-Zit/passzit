@@ -10,11 +10,11 @@ const server = q.get("server"), email = q.get("email"), pw = q.get("pw"), site =
 const out = { steps: [] };
 const step = (name, ok, info) => { out.steps.push({ name, ok: !!ok, info: info === undefined ? "" : String(info) }); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// stuck: report how far it came before the test gives up (160 seconds)
+// stuck: report how far it came before the test gives up (250 seconds)
 const stuck = setTimeout(() => {
   step("harness", false, "stuck after: " + (out.steps.at(-1) || { name: "the start" }).name);
   fetch(server + "/harness-result", { method: "POST", body: JSON.stringify(out) });
-}, 150 * 1000);
+}, 235 * 1000);
 
 async function openTab(url) {
   const tab = await api.tabs.create({ url, active: false });
@@ -113,7 +113,209 @@ async function optionalMode() {
   }
 }
 
-if (q.get("mode") === "optional") await optionalMode(); else try {
+// mode=idle: the browser stops the background soon (a short idle time, set
+// by the test). "Open with" of a console waits for the unlock all the same.
+async function idleMode() {
+  try {
+    for (let i = 0; i < 100 && !(await api.permissions.contains({ origins: [new URL(site).origin + "/*"] })); i++) await sleep(100);
+    await signIn(server, email, pw, "Harness idle");
+    const consoleSite = server.replace("127.0.0.1", "localhost");
+    await saveSettings({ consoles: [consoleSite] });
+    await bg("settingsChanged");
+    await bg("lock");
+    const cp = await openTab(consoleSite + "/console-probe");
+    await sleep(500);
+    await api.scripting.executeScript({ target: { tabId: cp.id }, world: "MAIN", func: () => {
+      postMessage({ type: "maxzit-open", nonce: "0123456789abcdef0123456789abcdef", tool: "ssh", host: "10.20.30.40", port: 0, user: "", device: "probe" }, location.origin);
+    } });
+    let id = "", win = 0;
+    for (let i = 0; i < 40 && !id; i++) {
+      await sleep(100);
+      for (const w of await api.windows.getAll({ populate: true })) for (const tb of w.tabs || []) {
+        const m = /unlock=open&open=([^&]+)/.exec(tb.url || "");
+        if (m) { id = m[1]; win = w.id; }
+      }
+    }
+    step("an unlock window opens", !!id);
+    await sleep(28000); // the user types the master password; the background ends
+    const seen = await bg("openPendingInfo", { id });
+    step("the unlock window still knows the device", seen && seen.host === "10.20.30.40", JSON.stringify(seen));
+    await unlock(pw);
+    const ran = await bg("openPending", { id });
+    step("after the unlock it goes on", ran && ran.ok, JSON.stringify(ran));
+    await sleep(28000); // reading the question takes a while, too
+    const aq = await answerAsk("consoleOpen", false);
+    step("the question is still open", aq && aq.info.name === "Probe server", JSON.stringify(aq));
+    if (win) await api.windows.remove(win).catch(() => {});
+  } catch (e) {
+    step("harness", false, e.stack || e.message);
+  }
+}
+
+async function loaded(tabId) {
+  await sleep(300);
+  for (let i = 0; i < 50; i++) { if ((await api.tabs.get(tabId)).status === "complete") return; await sleep(100); }
+}
+
+// waits is what PassZit keeps for a code that follows by itself; codeIn the
+// code in the page, waiting for it up to ms ("": none came).
+async function waits() { return (await api.storage.session.get("pzCode")).pzCode; }
+async function codeIn(tabId, ms) {
+  for (const end = Date.now() + ms; ;) {
+    const v = /otp=(\d*)/.exec(await valuesIn(tabId).catch(() => ""));
+    if (v && v[1]) return v[1];
+    if (Date.now() > end) return "";
+    await sleep(150);
+  }
+}
+
+// fields.js on many small pages: which fields a person can see, and which
+// one surely wants the code of an authenticator app.
+const SEEN = [
+  ["plain", "<input name=a>", "a"],
+  ["below the window", "<div style='height:3000px'></div><input name=a>", "a"],
+  ["see-through parent", "<div style='opacity:0'><input name=a></div>", ""],
+  ["see-through filter", "<div style='filter:opacity(0)'><input name=a></div>", ""],
+  ["left of the window", "<input name=a style='position:absolute;left:-5000px'>", ""],
+  ["right of the window", "<input name=a style='position:absolute;left:9000px'>", ""],
+  ["above the page", "<input name=a style='position:absolute;top:-500px'>", ""],
+  ["clip-path", "<input name=a style='clip-path:inset(100%)'>", ""],
+  ["clip-path of a parent", "<div style='clip-path:polygon(0 0,0 0,0 0)'><input name=a></div>", ""],
+  ["clip-path below the window", "<div style='height:3000px'></div><div style='clip-path:circle(0)'><input name=a></div>", ""],
+  ["old clip", "<div style='position:absolute;clip:rect(0,0,0,0)'><input name=a></div>", ""],
+  ["parent without height", "<div style='height:0;overflow:hidden'><input name=a></div>", ""],
+  ["parent without width", "<div style='width:0;height:50px;overflow:hidden'><input name=a></div>", ""],
+  ["tiny", "<input name=a style='width:2px;height:2px;padding:0;border:0'>", ""],
+  ["scaled away", "<div style='transform:scale(0.001)'><input name=a></div>", ""],
+  ["hidden", "<div style='visibility:hidden'><input name=a></div><div style='display:none'><input name=b></div>", ""],
+  ["dialog inside a cut parent", "<div style='height:0;overflow:hidden'><div style='position:fixed;top:50px;left:50px'><input name=a></div></div>", "a"],
+  ["placed outside a static cut parent", "<div style='height:0;overflow:hidden'><div style='position:absolute;top:50px'><input name=a></div></div>", "a"],
+  ["cut by a placed parent", "<div style='height:0;overflow:hidden;position:relative'><div style='position:absolute;top:50px'><input name=a></div></div>", ""],
+  ["further down in a part that scrolls", "<div style='height:200px;overflow:auto'><div style='height:900px'></div><input name=a></div>", "a"],
+  ["under a banner over the page", "<input name=a><div style='position:fixed;inset:0;background:#fff'>Cookies?</div>", "a"],
+  ["label over the field", "<div style='position:relative'><input name=a id=a><label for=a style='position:absolute;left:4px;top:2px'>E-mail address of yours</label></div>", "a"],
+];
+const F = (x) => "<form>" + x + "</form>";
+const CLEAR = [
+  ["one-time-code", F("<input name=x autocomplete=one-time-code>"), "x"],
+  ["a clear name", F("<input name=userOtpCode>"), "userOtpCode"],
+  ["a clear label", F("<label>2FA code <input name=x></label>"), "x"],
+  ["six boxes", F("<input name=a maxlength=1><input name=b maxlength=1><input name=c maxlength=1><input name=d maxlength=1><input name=e maxlength=1><input name=f maxlength=1>"), "a,b,c,d,e,f"],
+  ["four boxes", F("<input name=a maxlength=1><input name=b maxlength=1><input name=c maxlength=1><input name=d maxlength=1>"), ""],
+  ["only called code", F("<label>Code <input name=code></label>"), ""],
+  ["only called token or kod", F("<input name=token>") + F("<input name=kod>"), ""],
+  ["a coupon", F("<label>Coupon code <input name=otp></label>"), ""],
+  ["a postal code", F("<label>Postal code <input name=x inputmode=numeric maxlength=5></label>"), ""],
+  ["by SMS", F("<p>We sent a code to your phone</p><p>SMS code</p><input name=x autocomplete=one-time-code>"), ""],
+  ["by e-mail", F("<p>Enter the code we have sent to your e-mail address.</p><input name=x autocomplete=one-time-code>"), ""],
+  ["by SMS in Serbian", F("<p>Poslali smo kod na va\u0161 telefon</p><input name=x autocomplete=one-time-code>"), ""],
+  ["the app, SMS as another way", F("<p>Enter the code of your authenticator app.</p><input name=x autocomplete=one-time-code><a>Send a code by SMS instead</a>"), "x"],
+  ["two candidates", F("<input name=x autocomplete=one-time-code><input name=otp>"), ""],
+  ["filled already", F("<input name=x autocomplete=one-time-code value=12>"), ""],
+  ["a password of another form", F("<input name=x autocomplete=one-time-code>") + F("<input type=password name=p>"), ""],
+  ["a new password beside it", F("<input name=x autocomplete=one-time-code><input type=password name=p autocomplete=new-password>"), ""],
+  ["the password of the same form", F("<input type=password name=p><input name=x autocomplete=one-time-code>"), "x"],
+  ["switching the second factor off", "<h1>Disable two-factor authentication</h1>" + F("<input name=x autocomplete=one-time-code>"), ""],
+  ["a new key being set up", F("<p>Scan the QR code with your authenticator app, then enter the code</p><input name=x autocomplete=one-time-code>"), ""],
+  ["a payment", "<h1>Confirm the transfer</h1>" + F("<input name=x autocomplete=one-time-code>"), ""],
+  ["a card", F("<input name=x autocomplete=one-time-code><input autocomplete=cc-number>"), ""],
+  ["hidden", "<div style='opacity:0'>" + F("<input name=x autocomplete=one-time-code>") + "</div>", ""],
+];
+
+// fillingSteps: what is filled where, and the one-time code that follows.
+async function fillingSteps(login, siteTab) {
+  const at = (p) => site.replace("/login", p);
+  const go = async (tab, url) => { await api.tabs.update(tab.id, { url }); await loaded(tab.id); };
+  const mask = (v) => String(v).replace(/pass=[^&]*/, "pass=…").replace(/\d{6}/, "######");
+  const t1 = await openTab(at("/blank"));
+  const probe = async (html, what) => {
+    for (let i = 0; ; i++) { // (a just opened tab may not take scripts yet)
+      try { await api.scripting.executeScript({ target: { tabId: t1.id }, files: [api.runtime.getURL("").startsWith("moz-") ? "/fields.js" : "fields.js"] }); break; } catch (e) { if (i >= 30) throw e; await sleep(100); }
+    }
+    const [r] = await api.scripting.executeScript({ target: { tabId: t1.id }, func: (h, w) => {
+      document.body.innerHTML = h;
+      const list = w === "seen" ? [...document.querySelectorAll("input")].filter(globalThis.pzFields.visible) : (globalThis.pzFields.clearCode() || { fields: [] }).fields;
+      const size = innerWidth + "x" + innerHeight;
+      return [list.map((i) => i.name).join(","), size];
+    }, args: [html, what] });
+    if (r.error) step("fields: script", false, r.error.message || JSON.stringify(r.error));
+    return r.result;
+  };
+  for (const [list, what] of [[SEEN, "seen"], [CLEAR, "code"]]) {
+    const bad = [];
+    let size = "";
+    for (const [name, html, want] of list) { const [got, s] = (await probe(html, what)) || ["no answer"]; size = s; if (got !== want) bad.push(name + ": " + (got || "none")); }
+    step("fields: " + what, !bad.length, bad.join("; ") + " (window " + size + ", " + list.length + " pages)");
+  }
+  // the popup showed another website than the tab has now
+  const gone = await bg("fill", { id: login.id, tabId: siteTab.id, origin: "https://elsewhere.example" }).then(() => "filled", (e) => e.message);
+  step("a page other than the popup showed is refused", /page changed/i.test(gone), gone);
+  const any = await bg("fill", { id: login.id, tabId: siteTab.id, anyHost: true }).then(() => "filled", (e) => e.message);
+  step("another address only with the page the user saw", /page changed/i.test(any), any);
+  // everything on one page
+  const t2 = await openTab(at("/both"));
+  await bg("fill", { id: login.id, tabId: t2.id }).catch((e) => step("fill all at once", false, e.message));
+  const v2 = await valuesIn(t2.id);
+  step("user, password and code on one page", /user=alice@example\.com&pass=S3cret-For-Test!&otp=\d{6}$/.test(v2) && !(await waits()), mask(v2));
+  // the next page
+  await go(t2, site);
+  await bg("fill", { id: login.id, tabId: t2.id });
+  const w = await waits();
+  step("code by itself: what waits holds no secret", w && w.tab === t2.id && !/S3cret|JBSWY/.test(JSON.stringify(w)), JSON.stringify(w));
+  const t3 = await openTab(at("/code"));
+  step("code by itself: not in another tab", (await codeIn(t3.id, 1500)) === "");
+  await api.tabs.remove(t3.id).catch(() => {});
+  await go(t2, at("/code"));
+  step("code by itself: on the next page", /^\d{6}$/.test(await codeIn(t2.id, 5000)) && !(await waits()));
+  await go(t2, at("/code"));
+  step("code by itself: only once", (await codeIn(t2.id, 2000)) === "");
+  // the next step without a new page
+  const submit = () => api.scripting.executeScript({ target: { tabId: t2.id }, func: () => document.querySelector("button").click() });
+  await go(t2, at("/step") + "?what=app");
+  await bg("fill", { id: login.id, tabId: t2.id });
+  await sleep(600);
+  await submit();
+  step("code by itself: in a field that appears later", /^\d{6}$/.test(await codeIn(t2.id, 5000)));
+  await go(t2, at("/step") + "?what=sms");
+  await bg("fill", { id: login.id, tabId: t2.id });
+  await submit();
+  step("code by itself: not for a code by SMS", (await codeIn(t2.id, 2500)) === "" && !!(await waits()));
+  // another website in between
+  await go(t2, site);
+  await bg("fill", { id: login.id, tabId: t2.id });
+  await go(t2, other.replace("/login", "/code"));
+  step("code by itself: not on another website", (await codeIn(t2.id, 1500)) === "" && !(await waits()));
+  await go(t2, at("/code"));
+  step("code by itself: nor after coming back", (await codeIn(t2.id, 1500)) === "");
+  // time over; switched off
+  await go(t2, site);
+  await bg("fill", { id: login.id, tabId: t2.id });
+  await api.storage.session.set({ pzCode: Object.assign(await waits(), { until: Date.now() - 1 }) });
+  await go(t2, at("/code"));
+  step("code by itself: not after its time", (await codeIn(t2.id, 1500)) === "" && !(await waits()));
+  await saveSettings({ fillCode: false });
+  await go(t2, site);
+  await bg("fill", { id: login.id, tabId: t2.id });
+  step("code by itself: can be switched off", !(await waits()));
+  await saveSettings({ fillCode: true });
+  await bg("fill", { id: login.id, tabId: t2.id });
+  await api.tabs.remove(t2.id).catch(() => {});
+  await sleep(500);
+  step("code by itself: forgotten with the tab", !(await waits()));
+  // a website's script world cannot read the settings (the device token)
+  if (api.storage.local.setAccessLevel) {
+    const [r] = await api.scripting.executeScript({ target: { tabId: t1.id }, func: async () => {
+      try { return "read " + Object.keys(await chrome.storage.local.get(null)).length; } catch (e) { return "refused"; }
+    } });
+    step("a page's script world cannot read the settings", r.result === "refused", r.result);
+  } else step("this browser has no access level for the settings", true);
+  // the shortcut a fresh browser gives PassZit (Chrome may leave it out)
+  const cmd = (await api.commands.getAll()).find((c) => c.name === "fill-login");
+  step("the shortcut is known to the browser", !!cmd, JSON.stringify(cmd));
+  await api.tabs.remove(t1.id).catch(() => {});
+}
+
+if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") === "idle") await idleMode(); else try {
   // A freshly installed Firefox add-on gets its host permissions a moment later.
   let granted = false;
   for (let i = 0; i < 100 && !granted; i++) {
@@ -155,6 +357,7 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   const rc = await attempt("fill the one-time code", () => bg("fill", { id: login.id, tabId: tabCode.id }).then((r) => JSON.stringify(r)));
   const vc = await valuesIn(tabCode.id);
   step("code filled", /"code":true/.test(rc || "") && /^otp=\d{6}$/.test(vc), vc.replace(/\d/g, "#"));
+  await fillingSteps(login, tab);
   // the icon counts the logins of the site
   await saveSettings({ siteBadge: true });
   await bg("settingsChanged");
@@ -242,7 +445,7 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("several sign-ins: an unknown one is not replaced by the main one", /^refused/.test(gone), gone.replace(/Web.*/, "…"));
   const devTab = await openTab(other);
   await attempt("several sign-ins: SSH is never filled into a page", async () => {
-    try { await bg("fill", { id: sshAdmin.id, tabId: devTab.id, anyHost: true }); } catch (e) { return e.message; }
+    try { await bg("fill", { id: sshAdmin.id, tabId: devTab.id, anyHost: true, origin: new URL(other).origin }); } catch (e) { return e.message; }
     throw new Error("filled the SSH login");
   });
   await bg("fill", { id: webReport.id, tabId: devTab.id }).catch((e) => step("fill the second web sign-in", false, e.message));
@@ -251,6 +454,21 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   await api.tabs.update(devTab.id, { active: true });
   const offered = ((await bg("page")).matches || []).map((x) => x.username).sort().join(",");
   step("several sign-ins: the page is offered its web ones only", offered === "admin,report", offered);
+  // the shortcut: the login filled last comes first, pressed again the next
+  const both = [];
+  for (let i = 0; i < 3; i++) both.push([((await bg("fillBest").catch((e) => ({ id: e.message }))) || {}).id, /user=([^&]*)/.exec(await valuesIn(devTab.id))[1]]);
+  step("shortcut: the best of several, then the next one", JSON.stringify(both) === JSON.stringify([[webReport.id, "report"], [webAdmin.id, "admin"], [webReport.id, "report"]]), JSON.stringify(both));
+  step("the list has the same one on top", (await bg("page")).matches[0].id === webReport.id);
+  // the login changed after the Fill: its code does not follow
+  await api.tabs.update(devTab.id, { url: other });
+  await loaded(devTab.id);
+  await bg("fill", { id: webReport.id, tabId: devTab.id });
+  step("code by itself: waits after a Fill", (await waits()) && (await waits()).id === webReport.id);
+  await device({ sign: "web2", set: { later: "kept too" } });
+  await bg("sync");
+  await api.tabs.update(devTab.id, { url: other.replace("/login", "/code") });
+  await loaded(devTab.id);
+  step("code by itself: not for a login that changed", (await codeIn(devTab.id, 2500)) === "" && !(await waits()));
   await api.tabs.remove(devTab.id).catch(() => {});
   const sent = async () => { const s = (await api.storage.session.get("pzTestSent")).pzTestSent; await api.storage.session.remove("pzTestSent"); return s || {}; };
   await sent();
@@ -536,13 +754,46 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
   step("the shared login keeps its password", (await teamPw()) === "Team-Bob-1");
   const after = await bg("search", { q: "bob@example.com" });
   step("new login saved", after.items.length === 2, after.items.map((i) => i.name).join(","));
-  // lock and unlock
+  // a password and a code without a user name: somebody signed in confirms
+  // it is them. The code is no user name, a known password no offer.
+  const confirm = async (pass) => {
+    const tb = await openTab(site.replace("/login", "/confirm"));
+    await sleep(500);
+    await api.scripting.executeScript({ target: { tabId: tb.id }, func: (p) => {
+      document.querySelector("[name=code]").value = "804617";
+      document.querySelector("[name=pass]").value = p;
+      document.querySelector("button").click();
+    }, args: [pass] });
+    await sleep(1000);
+    const list = (await bg("page")).pending || [];
+    await api.tabs.remove(tb.id).catch(() => {});
+    return list;
+  };
+  const known = await confirm("S3cret-For-Test!");
+  step("a confirmation with a known password is no offer", known.length === 0, JSON.stringify(known));
+  const unknown = await confirm("Other-Pass-81");
+  step("a code is never offered as the user name", unknown.length === 1 && unknown[0].username === "", JSON.stringify(unknown));
+  await bg("pending", { index: 0, action: "dismiss" });
+  // the lock ends the waiting for a code
+  const ct = await openTab(site);
+  await bg("fill", { id: login.id, tabId: ct.id });
+  const waited = !!(await waits());
+  // lock and unlock; a sync that is on its way brings nothing back
+  const late = bg("sync").catch((e) => e.message);
   await bg("lock");
+  step("a sync under way ends with the lock", (await late) !== undefined && (await bg("search", { q: "" })).locked === true && !(await api.storage.session.get("pz")).pz, JSON.stringify(await late));
+  step("code by itself: forgotten at the lock", waited && !(await waits()));
+  await api.tabs.remove(ct.id).catch(() => {});
   step("locked", (await bg("search", { q: "" })).locked === true);
   await attempt("unlock refuses a wrong password", async () => {
     try { await unlock(pw + "x"); } catch (e) { return e.message; }
     throw new Error("unlocked with a wrong password");
   });
+  await unlock(pw);
+  // another server in the settings than the one these keys belong to
+  await saveSettings({ server: "https://elsewhere.example" });
+  step("another server in the settings locks", !(await bg("status")).unlocked);
+  await saveSettings({ server });
   await unlock(pw);
   step("unlocked again", (await bg("search", { q: "" })).items.length === 4 + extra);
   // offers captured while locked are checked again once it is open: the
@@ -653,18 +904,21 @@ if (q.get("mode") === "optional") await optionalMode(); else try {
     Object.fromEntries([...document.querySelectorAll("input, select")].map((f) => [f.name, f.value])) }))[0].result;
   const idItem = (await bg("search", { q: "Home address" })).items[0];
   const cardItem = (await bg("search", { q: "Test card" })).items[0];
-  const r1 = await bg("fillForm", { id: idItem.id, tabId: co.id }).catch((e) => ({ error: e.message }));
+  const r1 = await bg("fillForm", { id: idItem.id, tabId: co.id, origin: new URL(site).origin }).catch((e) => ({ error: e.message }));
   const f1 = await fieldsOf();
+  step("the popup hears what was filled", r1.names && r1.names.includes("postal-code") && r1.names.includes("email") && !r1.names.includes("cc-number"), JSON.stringify(r1));
+  const wrongForm = await bg("fillForm", { id: idItem.id, tabId: co.id, origin: "https://elsewhere.example" }).then(() => "filled", (e) => e.message);
+  step("a form of another website than the popup showed is refused", /page changed/i.test(wrongForm), wrongForm);
   step("identity fills the address", f1.fullname === "Alice Example" && f1.street === "Main Street 1" && f1.zip === "11000" && f1.city === "Belgrade" &&
     f1.country === "RS" && f1.mail === "alice@example.com" && f1.phone === "+381 11 123456", JSON.stringify([r1, f1]));
   step("identity leaves the card fields alone", !f1.cardholder && !f1.pan && !f1.cvc && !f1["exp-month"] && !f1.note, JSON.stringify(f1));
-  const r2 = await bg("fillForm", { id: cardItem.id, tabId: co.id }).catch((e) => ({ error: e.message }));
+  const r2 = await bg("fillForm", { id: cardItem.id, tabId: co.id, origin: new URL(site).origin }).catch((e) => ({ error: e.message }));
   const f2 = await fieldsOf();
   step("card fills the payment fields", f2.cardholder === "Alice Example" && f2.pan === "4111111111111111" && f2["exp-month"] === "07" &&
     f2["exp-year"] === "2028" && f2.cvc === "123", JSON.stringify([r2, f2]));
   step("the card leaves the rest alone", f2.note === "" && f2.fullname === "Alice Example", JSON.stringify(f2));
   await attempt("a login is not filled as a form", async () => {
-    try { await bg("fillForm", { id: login.id, tabId: co.id }); } catch (e) { return e.message; }
+    try { await bg("fillForm", { id: login.id, tabId: co.id, origin: new URL(site).origin }); } catch (e) { return e.message; }
     throw new Error("filled a login as a form");
   });
   await api.tabs.remove(co.id).catch(() => {});

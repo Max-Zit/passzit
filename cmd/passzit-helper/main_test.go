@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestHandle(t *testing.T) {
@@ -32,5 +33,34 @@ func TestCleanupOnlyOwnFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err != nil {
 		t.Error("a file the helper did not make was removed")
+	}
+}
+
+// A temporary key that stayed after a shutdown goes at the next start; one in
+// use, a folder and other files stay.
+func TestOldSecretsAreRemoved(t *testing.T) {
+	dir := t.TempDir()
+	for _, v := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(v, dir)
+	}
+	old := time.Now().Add(-6 * time.Minute)
+	for _, n := range []string{"pzh-old", "pzh-new", "other"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "pzh-dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"pzh-old", "other", "pzh-dir"} {
+		if err := os.Chtimes(filepath.Join(dir, n), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeOld(time.Now())
+	for n, stays := range map[string]bool{"pzh-old": false, "pzh-new": true, "other": true, "pzh-dir": true} {
+		if _, err := os.Stat(filepath.Join(dir, n)); (err == nil) != stays {
+			t.Errorf("%s: there %v, want %v", n, err == nil, stays)
+		}
 	}
 }

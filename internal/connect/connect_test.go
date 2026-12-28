@@ -86,8 +86,13 @@ func TestPlan(t *testing.T) {
 	// Linux: xfreerdp reads the password from stdin, ssh in a terminal
 	lin := fakeEnv("linux", "xfreerdp", "ssh", "x-terminal-emulator")
 	a, _ = Plan(Request{V: 1, Tool: ToolRDP, Host: "srv", User: "admin", Password: "Secret-3"}, lin)
-	if a.Stdin != "Secret-3\n" || slices.Contains(a.Args, "Secret-3") || !slices.Contains(a.Args, "/from-stdin") {
+	if a.Stdin != "Secret-3\n" || slices.Contains(a.Args, "Secret-3") || !slices.Contains(a.Args, "/from-stdin:force") || a.Response.Copy != "" {
 		t.Fatalf("xfreerdp %+v", a)
+	}
+	// without a user name FreeRDP would take the password for it
+	a, _ = Plan(Request{V: 1, Tool: ToolRDP, Host: "srv", Password: "Secret-3"}, lin)
+	if a.Stdin != "" || a.Response.Copy != "password" || strings.Contains(strings.Join(a.Args, " "), "stdin") {
+		t.Fatalf("xfreerdp without a user %+v", a)
 	}
 	a, _ = Plan(Request{V: 1, Tool: ToolSSH, Host: "h", User: "u"}, lin)
 	if a.Program != "/bin/x-terminal-emulator" || a.Args[0] != "-e" || a.Args[1] != "/bin/ssh" {

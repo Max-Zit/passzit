@@ -26,7 +26,20 @@ const S = {
   choices: {},       // which credentials the user takes for sign-ins without any (creds.js)
   choicesRev: 0,
   loaded: false,
+  account: "",       // whose keys these are: server and e-mail (sameAccount)
+  locks: 0,          // raised by lock(): what began before it stores nothing after it
+  last: {},          // origin of a website → the login last filled there (memory only)
 };
+
+const accountOf = (s) => s.server + "|" + String(s.email || "").toLowerCase();
+
+// still returns a check for work that waits for the server: after a lock
+// (also when it was unlocked again meanwhile) it must not put keys or items
+// back into memory.
+function still() {
+  const n = S.locks;
+  return () => { if (S.locks !== n || !S.keys) throw Object.assign(new Error(t("The vault is locked")), { locked: true }); };
+}
 
 // ---- persistence across service-worker restarts
 
@@ -40,7 +53,7 @@ async function persist() {
     names: [...S.vaultNames.entries()],
     versions: [...S.vaultVersions.entries()],
     older: [...S.older.entries()],
-    items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal, choices: S.choices, choicesRev: S.choicesRev,
+    items, revision: S.revision, lock: S.lockMinutes, clip: S.clipSeconds, pending: S.pending, personal: S.personal, choices: S.choices, choicesRev: S.choicesRev, account: S.account,
   } });
 }
 
@@ -55,7 +68,8 @@ function restore() {
 async function restoreOnce() {
   S.loaded = true;
   await loadTexts();
-  const { pz: st } = await api.storage.session.get("pz");
+  const { pz: st, pzLast } = await api.storage.session.get(["pz", "pzLast"]);
+  S.last = pzLast && typeof pzLast === "object" ? pzLast : {};
   if (!st) return;
   S.keys = { accountKey: pz.unb64u(st.keys.a), privateKey: pz.unb64u(st.keys.p), publicKey: pz.unb64u(st.keys.u) };
   S.vaultKeys = new Map(st.vaults.map(([id, k]) => [id, pz.unb64u(k)]));
@@ -70,6 +84,7 @@ async function restoreOnce() {
   S.personal = st.personal || "";
   S.choices = tidyChoices({ list: st.choices });
   S.choicesRev = st.choicesRev || 0;
+  S.account = st.account || "";
   S.items.clear();
   for (const it of st.items) {
     const d = await decryptItem(it);
@@ -78,10 +93,21 @@ async function restoreOnce() {
   }
 }
 
-// The browser may offer storage.session to content scripts; keep it to
-// the extension's own pages.
-if (api.storage.session.setAccessLevel) {
-  api.storage.session.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
+// ready is what every event waits for: the state is back, and the keys in
+// memory belong to the account in the settings. With another server or
+// account there (settings changed from outside), PassZit locks: nothing of
+// this vault may go to that server.
+async function ready() {
+  await restore();
+  if (S.keys && S.account !== accountOf(await settings())) await lock();
+}
+
+// Only the extension's own pages may read what it keeps: the unlocked keys
+// (session) and the server, the device token, the consoles and the
+// remembered answers (local; Chrome gives that to content scripts, so to a
+// website that broke out of its page, unless told otherwise).
+for (const area of [api.storage.session, api.storage.local]) {
+  try { if (area.setAccessLevel) Promise.resolve(area.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })).catch(() => {}); } catch (e) { /* not in this browser */ }
 }
 
 // ---- vault data
@@ -99,14 +125,17 @@ async function server() {
 const wrapTag = (v) => v.kind + " " + v.wrapped_key;
 
 async function sync(full) {
+  const open = still();
   const s = await server();
   const since = full ? 0 : S.revision;
   const d = await call(s.server, s.token, "GET", "/api/sync" + (since ? "?since=" + since : ""));
+  open();
   // A full sync follows vaults gained, lost or with a new key: open all again.
   const whole = full || d.full;
   if (whole) { S.items.clear(); S.vaultKeys.clear(); S.vaultWraps.clear(); S.vaultVersions.clear(); }
   S.older.clear();
   const seen = await accountMemory();
+  open();
   let news = false;
   for (const v of d.vaults) {
     if (S.vaultWraps.get(v.id) !== wrapTag(v)) {
@@ -116,6 +145,7 @@ async function sync(full) {
         const k = v.kind === "personal"
           ? await pz.open(S.keys.accountKey, v.wrapped_key, pz.AAD.vaultKey(v.id))
           : await pz.openSealed(S.keys.privateKey, S.keys.publicKey, v.wrapped_key, pz.AAD.vaultKey(v.id));
+        open();
         // (servers before 0.9.11 name no version; what was seen still counts)
         if (v.kind === "shared" && (Number.isInteger(v.key_version) || seen.vaults[v.id])) {
           const h = (await keyHash(k)).slice(0, 22);
@@ -123,22 +153,29 @@ async function sync(full) {
           if (state === "old") {
             let name = "";
             try { name = pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id))); } catch (e) { /* no name */ }
+            open();
             S.older.set(v.id, name || t("Shared vault"));
             continue;
           }
           if (state === "new") { seen.vaults[v.id] = vaultKeySeen(seen.vaults[v.id], v.key_version, h); news = true; }
         }
+        open();
         S.vaultKeys.set(v.id, k);
         S.vaultWraps.set(v.id, wrapTag(v));
-      } catch (e) { /* not ours to open */ }
+      } catch (e) { if (e.locked) throw e; /* else: not ours to open */ }
     }
+    open();
     if (Number.isInteger(v.key_version)) S.vaultVersions.set(v.id, v.key_version);
     const k = S.vaultKeys.get(v.id);
     if (v.kind === "shared" && k && v.data) {
-      try { S.vaultNames.set(v.id, pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id)))); } catch (e) { S.vaultNames.set(v.id, "?"); }
+      let name = "?";
+      try { name = pz.fromUtf8(await pz.open(k, v.data, pz.AAD.vaultName(v.id))); } catch (e) { /* damaged */ }
+      open();
+      S.vaultNames.set(v.id, name);
     }
   }
   if (news) await saveAccountMemory(seen);
+  open();
   // The own vault (where new logins, codes and passkeys go) is one whose
   // key opened with the account key: never one the server only calls
   // personal. It changes only after a full sync; two of them: none.
@@ -149,10 +186,15 @@ async function sync(full) {
     S.personal = next;
   }
   for (const id of d.removed) S.items.delete(id);
-  for (const it of d.items) S.items.set(it.id, await decryptItem({ id: it.id, vault_id: it.vault_id, revision: it.revision, deleted_at: it.deleted_at, raw: it.data }));
+  for (const it of d.items) {
+    const x = await decryptItem({ id: it.id, vault_id: it.vault_id, revision: it.revision, deleted_at: it.deleted_at, raw: it.data });
+    open();
+    S.items.set(it.id, x);
+  }
   // a full sync replaced everything: what was known beyond it is gone
   S.revision = whole ? d.revision : Math.max(S.revision, d.revision);
   if (whole) await loadChoices().catch(() => {}); // read again when a question comes up
+  open();
   recheckPending();
   await persist();
   badge().catch(() => {});
@@ -189,12 +231,14 @@ async function saveAccountMemory(a) {
 }
 
 async function maybeSync() {
+  const n = S.locks;
   try {
     const s = await server();
     const { revision } = await call(s.server, s.token, "GET", "/api/revision");
     if (revision > S.revision) await sync(false);
   } catch (e) {
-    if (e.status === 401) await signedOut();
+    // (an answer for the sign-in before a lock says nothing about this one)
+    if (e.status === 401 && S.locks === n) await signedOut();
   }
 }
 
@@ -216,6 +260,7 @@ let noKeyVersion = false; // the server (before 0.9.11) takes no key_version
 // a vault whose key was rotated meanwhile answers 409 stale_key, then the
 // vault is synced again (new key) and the item sealed once more.
 async function saveItem(item, data, again) {
+  const n = S.locks;
   const s = await server();
   const vaultID = item.vault_id || personalVault();
   const key = S.vaultKeys.get(vaultID);
@@ -249,6 +294,7 @@ async function saveItem(item, data, again) {
       return saveItem(cur ? Object.assign({}, item, { vault_id: cur.vault_id, revision: cur.revision }) : item, data, true);
     }
   }
+  if (S.locks !== n || !S.keys) return; // saved; locked meanwhile: it comes with the next sync
   S.items.set(id, { id, vault_id: vaultID, revision: res.revision, deleted_at: null, raw, data });
   // S.revision says "all up to here is known": it moves only when nothing
   // lies in between, or a change of another device would never be fetched
@@ -269,7 +315,10 @@ function armLock() {
 // passwords do not outlive the unlock, nor go to another account linked
 // later); offers captured while locked wait for the next unlock.
 async function lock() {
+  S.locks++;
   S.keys = null;
+  S.account = "";
+  cycle = null;
   S.pending = [];
   S.personal = "";
   S.vaultKeys.clear();
@@ -283,12 +332,14 @@ async function lock() {
   S.revision = 0;
   await api.alarms.clear("pz-lock");
   await api.alarms.clear("pz-sync");
+  await dropCode();
   await persist();
   await badge();
 }
 
 async function signedOut() {
   await lock(); // also drops the save offers: they do not outlive the account
+  await forgetLast();
   await saveSettings({ token: "" });
 }
 
@@ -342,26 +393,31 @@ const userOf = (d) => (d.login && d.login.username) || (d.connect && d.connect.u
 // take those the user chose for it, on this or another device
 
 async function loadChoices() {
+  const open = still();
   const s = await server();
   let r;
   try { r = await call(s.server, s.token, "GET", "/api/account/choices"); } catch (e) {
     if (e.status !== 404) throw e; // a server before 0.9.19 keeps none
+    open();
     S.choices = {}; S.choicesRev = -1;
     return;
   }
   let d = null;
   if (r.data) { try { d = await pz.openJSON(S.keys.accountKey, r.data, pz.AAD.choices()); } catch (e) { /* damaged: asked again */ } }
+  open();
   S.choices = tidyChoices(d);
   S.choicesRev = r.revision;
 }
 
 // remember notes for an item which credentials the user takes.
 async function remember(it, ref) {
+  const open = still();
   for (let i = 0; S.choicesRev >= 0; i++) {
     const next = choose(S.choices, it.base, it.sign, it.data, ref, new Date().toISOString());
     try {
       const s = await server();
       const r = await call(s.server, s.token, "PUT", "/api/account/choices", { data: await pz.sealJSON(S.keys.accountKey, { v: 1, list: next }, pz.AAD.choices()), revision: S.choicesRev });
+      open();
       S.choices = next;
       S.choicesRev = r.revision;
       await persist();
@@ -530,9 +586,29 @@ function matchesFor(url) {
     // exact: this very host and port (filled without asking); other hosts
     // of the site and other ports are listed, but filling them asks first
     // (savedHost: the address it was saved for)
-    if (best) out.push(Object.assign(summary(it, best, url), { exact: same, savedHost: saved, localNet: best === "host" && localNet(url) }));
+    const near = Math.max(0, ...(d.login.urls || []).map((u) => nearness(u, url)));
+    if (best) out.push(Object.assign(summary(it, best, url), { exact: same, near, own: it.vault_id === S.personal, savedHost: saved, localNet: best === "host" && localNet(url) }));
   }
-  return out.sort((a, b) => (a.match === b.match ? 0 : a.match === "host" ? -1 : 1) || a.name.localeCompare(b.name));
+  // the best one first, the shortcut takes it: saved for this very address,
+  // with credentials, for this very page, last filled here, of the own vault
+  const last = S.last[(parse(url) || {}).origin];
+  const rank = (m) => [m.exact, !(m.creds && m.creds.ask), m.match === "host", m.near === 2, m.id === last, m.own].map((x) => (x ? "0" : "1")).join("");
+  return out.map((m) => [rank(m), m]).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : 0) || x.name.localeCompare(y.name, undefined, { sensitivity: "base" }) || x.id.localeCompare(y.id)).map(([, m]) => m);
+}
+
+// noteLast remembers which login was filled on a website, until the browser
+// closes or this browser is signed out.
+async function noteLast(origin, id) {
+  delete S.last[origin];
+  S.last[origin] = id;
+  const all = Object.keys(S.last);
+  for (const k of all.slice(0, Math.max(0, all.length - 200))) delete S.last[k];
+  await api.storage.session.set({ pzLast: S.last }).catch(() => {});
+}
+
+async function forgetLast() {
+  S.last = {};
+  await api.storage.session.remove("pzLast").catch(() => {});
 }
 
 function search(q) {
@@ -568,31 +644,26 @@ async function tabURL(tab) {
   return "";
 }
 
-// ---- filling: a function that runs in the page's isolated world. It
-// checks that the page is still the one the login was chosen for, fills
-// only visible, editable fields, and reports what it did.
+// ---- filling: functions that run in the page's isolated world. They
+// check that the page is still the one the login was chosen for, fill
+// only visible, editable fields (fields.js), and report what they did.
+
+async function inPage(tabId, func, args) {
+  const target = { tabId, frameIds: [0] };
+  await api.scripting.executeScript({ target, files: ["fields.js"] });
+  const [r] = await api.scripting.executeScript({ target, func, args });
+  return r && r.result;
+}
 
 function pzFill(expectedOrigin, username, password, code) {
   // location.origin comes from the address; self.origin is the document's
   // real origin ("null" for a sandboxed page, which gets nothing)
   if (location.origin !== expectedOrigin || self.origin !== expectedOrigin) return { ok: false, reason: "origin" };
-  const visible = (el) => {
-    const r = el.getBoundingClientRect();
-    const cs = getComputedStyle(el);
-    return r.width > 1 && r.height > 1 && cs.visibility !== "hidden" && cs.display !== "none" && parseFloat(cs.opacity || "1") > 0.1;
-  };
-  const textual = (i) => ["text", "email", "tel", "url", ""].includes((i.getAttribute("type") || "").toLowerCase());
-  const inputs = [...document.querySelectorAll("input")].filter((i) => !i.disabled && !i.readOnly && visible(i));
+  const { usable, textual, sureCode, maybeCode, clearCode, putCode, setValue } = globalThis.pzFields;
+  const inputs = usable();
   const pw = inputs.filter((i) => i.type === "password");
   const looksUser = (i) => i.type === "email" || /username|email/.test(i.autocomplete || "") ||
     /user|login|mail|account|benutzer|korisn/i.test((i.name || "") + " " + (i.id || "") + " " + (i.placeholder || "") + " " + (i.getAttribute("aria-label") || ""));
-  const setValue = (el, v) => {
-    el.focus();
-    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-    desc.set.call(el, v);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
   const target = pw.find((p) => !/new|confirm|repeat/i.test((p.autocomplete || "") + (p.name || "") + (p.id || ""))) || pw[0];
   // A page that asks for the one-time code (after the password): one field,
   // or one box per digit.
@@ -614,14 +685,116 @@ function pzFill(expectedOrigin, username, password, code) {
   let user = null;
   if (target) {
     const scope = target.form ? inputs.filter((i) => i.form === target.form) : inputs;
-    const before = scope.filter((i) => i !== target && textual(i) && (target.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING));
-    user = before.slice().reverse().find(looksUser) || before[before.length - 1] || null;
+    // (a user name never goes into a field for a one-time code)
+    const before = scope.filter((i) => i !== target && textual(i) && !sureCode(i) && (target.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING)).reverse();
+    user = before.find((i) => looksUser(i) && !maybeCode(i)) || before.find((i) => !maybeCode(i)) || null;
   } else {
-    user = inputs.find((i) => textual(i) && looksUser(i)) || null; // a page that asks for the user name first
+    user = inputs.find((i) => textual(i) && looksUser(i) && !maybeCode(i)) || null; // a page that asks for the user name first
   }
+  // all on one page: the code goes along when its field is certain
+  const hit = target && password && code ? clearCode(target.form) : null;
   if (user && username) setValue(user, username);
   if (target && password) setValue(target, password);
-  return { ok: !!(user || target), user: !!user, pass: !!target };
+  const done = putCode(hit, code);
+  return { ok: !!(user || target), user: !!(user && username), pass: !!(target && password), code: done };
+}
+
+// ---- the one-time code on the next page or the next step of the page
+//
+// After a Fill that put a password in, the code follows by itself once the
+// same tab asks for it on the same website: within two minutes, once, and
+// only into the one field that without doubt wants the code of an
+// authenticator app (clearCode). What waits is kept here (which tab,
+// website, login, until when; never the code). The script in the page only
+// tells that such a field is there: the code is made at that moment.
+const CODE_MS = 2 * 60 * 1000;
+let codeBusy = false;
+
+async function dropCode() { await api.storage.session.remove("pzCode").catch(() => {}); }
+
+async function waitingCode() {
+  const { pzCode } = await api.storage.session.get("pzCode").catch(() => ({}));
+  if (!pzCode) return null;
+  const left = pzCode.until - Date.now();
+  if (left > 0 && left <= CODE_MS && S.keys) return pzCode;
+  await dropCode();
+  return null;
+}
+
+// watchCode starts the script in the tab; a tab it may not run in (another
+// website; in Firefox any new page, without access to all websites) ends
+// the waiting.
+async function watchCode(w) {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const r = await inPage(w.tab, pzWatchCode, [w.origin, Math.max(0, w.until - Date.now())]);
+      if (r !== "watching") await dropCode();
+      return;
+    } catch (e) { await new Promise((res) => setTimeout(res, 300)); } // Firefox: not yet
+  }
+  await dropCode();
+}
+
+function pzWatchCode(origin, ms) {
+  if (location.origin !== origin || self.origin !== origin) return "away";
+  if (globalThis.pzCodeStop) globalThis.pzCodeStop();
+  const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
+  let timer = 0;
+  const look = () => {
+    timer = 0;
+    if (!globalThis.pzFields.clearCode()) return;
+    stop();
+    ext.runtime.sendMessage({ type: "codeField" }).catch(() => {});
+  };
+  const soon = () => { if (!timer) timer = setTimeout(look, 200); };
+  const seen = new MutationObserver(soon);
+  const every = setInterval(soon, 1000); // (what appears by a style alone)
+  const end = setTimeout(() => stop(), ms);
+  function stop() { seen.disconnect(); clearInterval(every); clearTimeout(end); clearTimeout(timer); globalThis.pzCodeStop = null; }
+  globalThis.pzCodeStop = stop;
+  seen.observe(document.documentElement, { childList: true, subtree: true });
+  soon();
+  return "watching";
+}
+
+// pzPutCode fills the code and says so in the page for a moment.
+function pzPutCode(origin, code, note) {
+  if (location.origin !== origin || self.origin !== origin) return false;
+  const { clearCode, putCode } = globalThis.pzFields;
+  if (!putCode(clearCode(), code)) return false;
+  const host = document.createElement("div");
+  const box = document.createElement("div");
+  box.textContent = note;
+  box.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:320px;padding:10px 14px;border-radius:10px;background:#1e1b4b;color:#fff;font:14px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);pointer-events:none";
+  host.attachShadow({ mode: "closed" }).append(box);
+  document.documentElement.append(host);
+  setTimeout(() => host.remove(), 4000);
+  return true;
+}
+
+// codeField: the script in the page found the field.
+async function codeField(sender) {
+  if (codeBusy) return false;
+  codeBusy = true;
+  try {
+    const w = await waitingCode();
+    const page = senderPage(sender);
+    if (!w || !page || !sender.tab || sender.tab.id !== w.tab || sender.frameId !== 0 || page.origin !== w.origin) return false;
+    await dropCode(); // used up before it is made
+    const own = signIn(w.id);
+    // the login as it was filled, or nothing
+    if (!own || own.deleted_at || own.base.revision !== w.rev || !own.data.login || !(own.data.login.urls || []).some((u) => exact(u, page.href))) return false;
+    if ((await settings()).fillCode === false) return false;
+    const it = await withCreds(own, w.ref);
+    if ((it.from ? it.from.ref : "") !== w.ref || (it.from ? it.from.it.revision : 0) !== w.fromRev) return false;
+    const code = await currentCode(it);
+    if (!code || !S.keys) return false;
+    if (!(await inPage(w.tab, pzPutCode, [w.origin, code, t("PassZit filled in the one-time code.")]))) return false;
+    // the popup put the code on the clipboard: not needed any more
+    const { pzClipKind } = await api.storage.session.get("pzClipKind").catch(() => ({}));
+    if (pzClipKind === "totp") { await api.alarms.clear("pz-clip"); await clearClipboard(); }
+    return true;
+  } finally { codeBusy = false; }
 }
 
 // currentCode is the one-time code of a login ("" without a key).
@@ -635,29 +808,34 @@ async function currentCode(it) {
 // fill puts a login into the page. Without "anyHost" (the user confirmed
 // in the popup that this login of another host or port of the site goes
 // here) only a login saved for this very host and port is filled.
-async function fill(id, tabId, anyHost, use, target) {
+// origin: the website the user saw in the popup; the tab may show another
+// one by the time of the click.
+async function fill(id, tabId, anyHost, use, target, origin) {
   let it = S.keys ? signIn(id) : null;
   if (!it || !it.data.login) throw new Error(t("Not found."));
   const tab = tabId ? await api.tabs.get(tabId) : await activeTab();
   const url = await tabURL(tab);
   const page = parse(url);
   if (!page) throw new Error(t("This page cannot be filled."));
-  const urls = it.data.login.urls || [];
+  if ((origin || anyHost) && origin !== page.origin) throw new Error(t("The page changed. Try again."));
+  const urls = it.data.login.urls || [], here = urls.some((u) => exact(u, url));
   if (!urls.some((u) => match(u, url))) throw new Error(t("This login does not belong to this website."));
-  if (!anyHost && !urls.some((u) => exact(u, url))) throw new Error(t("This login was saved for another address of this website. Fill it from the PassZit window."));
+  if (!anyHost && !here) throw new Error(t("This login was saved for another address of this website. Fill it from the PassZit window."));
   it = await withCreds(it, use, target);
-  const [res] = await api.scripting.executeScript({
-    target: { tabId: tab.id, frameIds: [0] },
-    func: pzFill,
-    args: [page.origin, it.data.login.username || "", it.data.login.password || "", await currentCode(it)],
-  });
+  const r = await inPage(tab.id, pzFill, [page.origin, it.data.login.username || "", it.data.login.password || "", await currentCode(it)]);
   armLock();
-  const r = res && res.result;
   if (!r || !r.ok) throw new Error(r && r.reason === "origin" ? t("The page changed. Try again.") : t("No sign-in fields were found on this page."));
   // Uses of items in shared vaults are logged for their managers (the
   // server ignores personal items).
   reportUse(it.base.id, "fill");
   if (it.from) reportUse(it.from.it.id, "fill");
+  await noteLast(page.origin, id);
+  await dropCode();
+  if (r.pass && !r.code && here && it.data.login.totp && S.keys && consoleSecure(new URL(page.origin)) && (await settings()).fillCode !== false) {
+    const w = { tab: tab.id, origin: page.origin, id, rev: it.base.revision, ref: it.from ? it.from.ref : "", fromRev: it.from ? it.from.it.revision : 0, until: Date.now() + CODE_MS };
+    await api.storage.session.set({ pzCode: w });
+    watchCode(w).catch(() => {});
+  }
   return r;
 }
 
@@ -715,11 +893,7 @@ function formValues(d) {
 // ones (and choices in lists) with the values it has.
 function pzFillForm(expectedOrigin, kind, values) {
   if (location.origin !== expectedOrigin || self.origin !== expectedOrigin) return { ok: false, reason: "origin" };
-  const visible = (el) => {
-    const r = el.getBoundingClientRect();
-    const cs = getComputedStyle(el);
-    return r.width > 1 && r.height > 1 && cs.visibility !== "hidden" && cs.display !== "none" && parseFloat(cs.opacity || "1") > 0.1;
-  };
+  const { visible } = globalThis.pzFields;
   const skip = ["hidden", "password", "checkbox", "radio", "submit", "button", "reset", "file", "image", "range", "color", "search"];
   const fields = [...document.querySelectorAll("input, select, textarea")].filter((f) => !f.disabled && !f.readOnly && visible(f) &&
     !(f.tagName === "INPUT" && skip.includes((f.getAttribute("type") || "text").toLowerCase())));
@@ -785,12 +959,13 @@ function pzFillForm(expectedOrigin, kind, values) {
     return true;
   };
   let filled = 0;
+  const names = new Set(); // what went into the page, for the user to see
   for (const f of fields) {
     const tok = tokenOf(f);
     if (!tok || !(tok in values)) continue;
     let v = values[tok];
     if (f.tagName === "SELECT") {
-      if (choose(f, v, tok)) filled++;
+      if (choose(f, v, tok)) { filled++; names.add(tok); }
       continue;
     }
     if (f.value) continue; // what the user typed stays
@@ -802,25 +977,22 @@ function pzFillForm(expectedOrigin, kind, values) {
     if (tok === "cc-exp-year" && (f.maxLength === 2 || /^YY$/i.test(f.getAttribute("placeholder") || ""))) v = v.slice(2);
     setValue(f, v);
     filled++;
+    names.add(tok);
   }
-  return { ok: filled > 0, filled };
+  return { ok: filled > 0, filled, names: [...names] };
 }
 
 // fillForm puts a card or an identity into the page of the tab.
-async function fillForm(id, tabId) {
+async function fillForm(id, tabId, origin) {
   if (!S.keys) throw new Error(t("Not found."));
   const it = S.items.get(id);
   if (!it || !it.data || !["card", "identity"].includes(it.data.type)) throw new Error(t("Not found."));
   const tab = tabId ? await api.tabs.get(tabId) : await activeTab();
   const page = parse(await tabURL(tab));
   if (!page || !consoleSecure(new URL(page.origin))) throw new Error(t("Cards and addresses are filled only into encrypted (HTTPS) pages."));
-  const [res] = await api.scripting.executeScript({
-    target: { tabId: tab.id, frameIds: [0] },
-    func: pzFillForm,
-    args: [page.origin, it.data.type, formValues(it.data)],
-  });
+  if (origin !== page.origin) throw new Error(t("The page changed. Try again."));
+  const r = await inPage(tab.id, pzFillForm, [page.origin, it.data.type, formValues(it.data)]);
   armLock();
-  const r = res && res.result;
   if (!r || !r.ok) throw new Error(r && r.reason === "origin" ? t("The page changed. Try again.") : t("No fields for this were found on this page."));
   reportUse(id, "fill");
   return r;
@@ -874,14 +1046,14 @@ async function clipHash(s) { return pz.hex(new Uint8Array(await crypto.subtle.di
 
 // copied remembers what PassZit put on the clipboard (its hash) for the
 // timed clear.
-async function copied(value) {
-  await api.storage.session.set({ pzClip: await clipHash(value || "") }).catch(() => {});
+async function copied(value, kind) {
+  await api.storage.session.set({ pzClip: await clipHash(value || ""), pzClipKind: kind || "" }).catch(() => {});
   api.alarms.create("pz-clip", { delayInMinutes: Math.max(S.clipSeconds, 30) / 60 });
 }
 
 async function clearClipboard() {
   const { pzClip } = await api.storage.session.get("pzClip").catch(() => ({}));
-  await api.storage.session.remove("pzClip").catch(() => {});
+  await api.storage.session.remove(["pzClip", "pzClipKind"]).catch(() => {});
   return writeClipboard("", pzClip || "");
 }
 
@@ -961,6 +1133,7 @@ async function syncConsoleScript() {
 }
 
 let pendingConsole = "";
+let opening = false; // an unlock window for "Open with" is being opened
 
 // pendingOpen is an "Open with" that came while PassZit was locked: one at
 // a time, bound to the id in the address of the unlock window it opened
@@ -968,20 +1141,34 @@ let pendingConsole = "";
 // on like an "Open with" of an unlocked PassZit (the user sees the login
 // and says yes, unless remembered), within two minutes and only while that
 // tab still shows the console. Later requests are dropped meanwhile.
-let pendingOpen = null;
-let unlockWindow = 0;
+// It is kept in storage.session: the browser stops this worker after half a
+// minute without work, and typing the master password can take longer.
+const OPEN_MS = 2 * 60 * 1000;
 
-async function openUnlockWindow(id) {
-  // a window left from an expired request names another device: closed
-  if (unlockWindow) { const old = unlockWindow; unlockWindow = 0; api.windows.remove(old).catch(() => {}); }
-  const w = await api.windows.create({ url: api.runtime.getURL("popup.html?unlock=open&open=" + id), type: "popup", width: 380, height: 560 }).catch(() => null);
-  unlockWindow = w ? w.id : 0;
-  if (!w && pendingOpen && pendingOpen.id === id) pendingOpen = null;
+async function pendingOpen() {
+  const { pzOpen } = await api.storage.session.get("pzOpen").catch(() => ({}));
+  return pzOpen || null;
 }
 
-function pendingOpenLive(id) {
-  if (pendingOpen && Date.now() - pendingOpen.at > 2 * 60 * 1000) pendingOpen = null;
-  return pendingOpen && (id === undefined || pendingOpen.id === id) ? pendingOpen : null;
+async function openUnlockWindow(p) {
+  // a window left from an expired request names another device: closed
+  const old = await pendingOpen();
+  if (old && old.window) api.windows.remove(old.window).catch(() => {});
+  await api.storage.session.set({ pzOpen: p });
+  const w = await api.windows.create({ url: api.runtime.getURL("popup.html?unlock=open&open=" + p.id), type: "popup", width: 380, height: 560 }).catch(() => null);
+  const cur = await pendingOpen();
+  if (!cur || cur.id !== p.id) return; // answered already
+  if (w) await api.storage.session.set({ pzOpen: Object.assign(cur, { window: w.id }) }); else await dropPendingOpen(p.id);
+}
+
+async function dropPendingOpen(id) {
+  const p = await pendingOpen();
+  if (p && p.id === id) await api.storage.session.remove("pzOpen").catch(() => {});
+}
+
+async function pendingOpenLive(id) {
+  const p = await pendingOpen();
+  return p && Date.now() - p.at <= OPEN_MS && (id === undefined || p.id === id) ? p : null;
 }
 
 // consoleConnect opens the connection of a console's "Open with"; a
@@ -1038,9 +1225,9 @@ async function offerConsoleOpen(req, origin, device, tab) {
 }
 
 async function runPendingOpen(id) {
-  const p = pendingOpenLive(id);
+  const p = await pendingOpenLive(id);
   if (!p || !S.keys) return { ok: false };
-  pendingOpen = null;
+  await dropPendingOpen(p.id);
   const fail = (error) => { if (p.tabId) api.tabs.sendMessage(p.tabId, { type: "consoleOpenFailed", error }, { frameId: 0 }).catch(() => {}); };
   // the tab must still show that console
   const tab = p.tabId ? await api.tabs.get(p.tabId).catch(() => null) : null;
@@ -1118,6 +1305,15 @@ function passkeysFor(rpId, allow) {
   return out;
 }
 
+// awake keeps this worker running while a question to the user is open (two
+// minutes at most): its answer goes to a promise here.
+function awake(answer) {
+  const beat = setInterval(() => { try { Promise.resolve(api.runtime.getPlatformInfo()).catch(() => {}); } catch (e) { /* going away */ } }, 20 * 1000);
+  const end = () => clearInterval(beat);
+  answer.then(end, end);
+  return answer;
+}
+
 async function askPasskey(req) {
   const id = pz.b64u(pz.random(12));
   const p = new Promise((resolve) => {
@@ -1128,11 +1324,11 @@ async function askPasskey(req) {
   const w = await api.windows.create({ url: api.runtime.getURL("popup.html?passkey=" + id), type: "popup", width: 400, height: 560 }).catch(() => null);
   if (!w) { pkPending.delete(id); return { ok: false }; }
   req.window = w.id;
-  return p;
+  return awake(p);
 }
 
 api.windows.onRemoved.addListener((wid) => {
-  if (wid === unlockWindow) { unlockWindow = 0; pendingOpen = null; } // the unlock window closed unanswered
+  pendingOpen().then((p) => { if (p && p.window === wid) return dropPendingOpen(p.id); }).catch(() => {}); // the unlock window closed unanswered
   for (const [id, req] of pkPending) {
     if (req.window === wid) { pkPending.delete(id); req.resolve({ ok: false }); }
   }
@@ -1157,7 +1353,7 @@ async function askUser(kind, info, tab) {
   const w = await api.windows.create({ url: api.runtime.getURL("popup.html?ask=" + id), type: "popup", width: 400, height: 520 }).catch(() => null);
   const a = asks.get(id);
   if (a && !w) { asks.delete(id); a.resolve({ ok: false }); } else if (a) a.window = w.id;
-  return answer;
+  return awake(answer);
 }
 
 // grants: a vault tab the popup opened gets the keys once (within a
@@ -1217,8 +1413,12 @@ async function syncCapture() {
   const s = await settings();
   const has = await api.permissions.contains({ origins: ["https://*/*", "http://*/*"] });
   const regs = await api.scripting.getRegisteredContentScripts({ ids: [CAPTURE] }).catch(() => []);
+  if (regs.length && JSON.stringify(regs[0].js || []).indexOf("fields.js") < 0) { // registered by an older version
+    await api.scripting.unregisterContentScripts({ ids: [CAPTURE] });
+    regs.length = 0;
+  }
   if (s.offerSave && has && !regs.length) {
-    await api.scripting.registerContentScripts([{ id: CAPTURE, js: ["capture.js"], matches: ["https://*/*", "http://*/*"], runAt: "document_idle", allFrames: false }]);
+    await api.scripting.registerContentScripts([{ id: CAPTURE, js: ["fields.js", "capture.js"], matches: ["https://*/*", "http://*/*"], runAt: "document_idle", allFrames: false }]);
   } else if ((!s.offerSave || !has) && regs.length) {
     await api.scripting.unregisterContentScripts({ ids: [CAPTURE] });
   }
@@ -1236,6 +1436,9 @@ function savedAs(url, username, password, page) {
   for (const m of matchesFor(url)) {
     if (m.match !== "host") continue;
     const it = signIn(m.id);
+    // a form with a password but no user name confirms who is signed in
+    // already (often with a code): the password of any login here is known
+    if (!username && !sourceOf(it.data) && it.data.login.password === password) return true;
     if (sourceOf(it.data)) {
       // credentials from elsewhere: a change is not saved into this item
       const r = lookup(it), l = r.state === "ready" ? r.from.data.login || {} : null;
@@ -1458,6 +1661,8 @@ const handlers = {
   async unlocked(msg) {
     syncPairScript().catch(() => {});
     S.keys = { accountKey: pz.unb64u(msg.keys.a), privateKey: pz.unb64u(msg.keys.p), publicKey: pz.unb64u(msg.keys.u) };
+    S.account = accountOf(await settings());
+    const open = still();
     // the server's policy allows 0–480 minutes (0: no automatic lock) and
     // 5–600 seconds; anything else (missing, damaged) gets safe defaults
     const mem = await accountMemory();
@@ -1467,6 +1672,7 @@ const handlers = {
     S.vaultKeys.clear();
     S.revision = 0;
     await sync(true);
+    open();
     armLock();
     api.alarms.create("pz-sync", { periodInMinutes: 5 });
     await badge();
@@ -1525,7 +1731,7 @@ const handlers = {
     const origin = p && consoleSecure(new URL(p.origin)) ? p.origin : "";
     const active = !!origin && s.consoles.includes(origin);
     const consoleInfo = origin && (active || (tab && await consoleHint(tab))) ? { origin, active } : null;
-    return { url, older: [...S.older].map(([id, name]) => ({ id, name })), console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
+    return { url, tab: tab ? tab.id : 0, origin: p ? p.origin : "", older: [...S.older].map(([id, name]) => ({ id, name })), console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
       forms: p && consoleSecure(new URL(p.origin)) ? formItems() : [],
       device, deviceMatches: device ? devicesFor(device) : [], helper: await helperAllowed(),
       pending: await Promise.all(livePending().map(async (x, i) => {
@@ -1582,8 +1788,11 @@ const handlers = {
   async search(msg) { if (!S.keys) return { locked: true }; armLock(); if (msg.fresh) await maybeSync(); return { items: search(msg.q) }; },
   // anyHost: the user confirmed in the popup a login of another host or
   // port of this site
-  async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || ""), String(msg.target || "")); },
-  async fillForm(msg) { return await fillForm(String(msg.id || ""), msg.tabId); },
+  async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || ""), String(msg.target || ""), String(msg.origin || "")); },
+  async fillForm(msg) { return await fillForm(String(msg.id || ""), msg.tabId, String(msg.origin || "")); },
+  // the shortcut (also for the tests)
+  async fillBest() { return await fillBest(); },
+  async codeField(msg, sender) { return { filled: await codeField(sender) }; },
   async secret(msg) {
     let it = S.keys ? signIn(msg.id) : null;
     if (!it) throw new Error(t("Not found."));
@@ -1598,7 +1807,7 @@ const handlers = {
       v = (await totpCode(cfg)).value;
     }
     if (msg.field === "password" || msg.field === "totp") {
-      await copied(v || "");
+      await copied(v || "", msg.field);
       reportUse(it.base.id, "copy");
       if (it.from) reportUse(it.from.it.id, "copy");
     }
@@ -1621,8 +1830,11 @@ const handlers = {
       await saveSignIn(it, d);
       return { ok: true };
     }
-    const page = parse(await tabURL(await activeTab()));
+    const now = await activeTab();
+    const page = parse(await tabURL(now));
     if (!page) throw new Error(t("This page cannot be filled."));
+    // the code was read from the page the user saw
+    if (String(msg.origin || "") !== page.origin || (msg.tabId && msg.tabId !== now.id)) throw new Error(t("The page changed. Try again."));
     const label = cfg.label.includes(":") ? cfg.label.slice(cfg.label.indexOf(":") + 1) : cfg.label;
     await saveItem({}, { type: "login", name: cfg.issuer || page.hostname, folder: "", favorite: false, notes: "", fields: [], history: [],
       login: { username: label.trim(), password: "", urls: [page.origin], totp: msg.uri } });
@@ -1632,7 +1844,7 @@ const handlers = {
   // the unlock window of a console's "Open with" (by the id in its
   // address): what waits, and going on once the user unlocked there
   async openPendingInfo(msg) {
-    const p = pendingOpenLive(String(msg.id || ""));
+    const p = await pendingOpenLive(String(msg.id || ""));
     return p ? { origin: p.origin, device: p.device, host: p.req.host, tool: p.req.tool } : null;
   },
   async openPending(msg) {
@@ -1883,10 +2095,12 @@ const handlers = {
       // console and the device), then go on from there. While one waits,
       // later requests are dropped (taken, so the console does not open the
       // device without the password): no other device, no new window, no focus
-      if (pendingOpenLive()) return { taken: true };
-      const id = pz.b64u(pz.random(12));
-      pendingOpen = { id, req, origin: page.origin, device, tabId: tab, at: Date.now() };
-      openUnlockWindow(id);
+      if (opening) return { taken: true };
+      opening = true; // two at once: one window
+      try {
+        if (await pendingOpenLive()) return { taken: true };
+        await openUnlockWindow({ id: pz.b64u(pz.random(12)), req, origin: page.origin, device, tabId: tab, at: Date.now() });
+      } finally { opening = false; }
       return { taken: true };
     }
     return { taken: await offerConsoleOpen(req, page.origin, device, tab) };
@@ -1900,36 +2114,56 @@ api.runtime.onMessage.addListener((msg, sender, reply) => {
   const ext = api.runtime.getURL("");
   const extPage = sender.origin !== undefined ? sender.origin + "/" === ext && (sender.url || "").startsWith(ext) : (sender.url || "").startsWith(ext);
   const fromPage = !!sender.tab && !extPage;
-  if (sender.id !== api.runtime.id || (fromPage && !["capture", "launcherPair", "pageConnect", "pageKeys", "pageUnlocked", "pageLock", "consoleOpen", "consoleState", "pageLinkInfo", "pageLink", "passkeyRequest"].includes(msg.type))) return false;
+  if (sender.id !== api.runtime.id || (fromPage && !["capture", "codeField", "launcherPair", "pageConnect", "pageKeys", "pageUnlocked", "pageLock", "consoleOpen", "consoleState", "pageLinkInfo", "pageLink", "passkeyRequest"].includes(msg.type))) return false;
   const h = handlers[msg.type];
   if (!h) return false;
-  restore().then(() => h(msg, sender)).then((r) => reply({ ok: true, data: r }), (e) => reply({ ok: false, error: e.message || String(e), status: e.status || 0 }));
+  ready().then(() => h(msg, sender)).then((r) => reply({ ok: true, data: r }), (e) => reply({ ok: false, error: e.message || String(e), status: e.status || 0 }));
   return true;
 });
 
 api.alarms.onAlarm.addListener(async (a) => {
-  await restore();
+  await ready();
   if (a.name === "pz-lock") await lock();
   else if (a.name === "pz-clip") await clearClipboard();
   else if (a.name === "pz-sync" && S.keys) await maybeSync();
 });
 
-api.commands.onCommand.addListener(async (cmd) => {
-  if (cmd !== "fill-login") return;
-  await restore();
-  if (!S.keys) { await api.action.openPopup().catch(() => {}); return; }
+// fillBest is the keyboard shortcut: the best of the logins saved for this
+// very host and port (the first of the popup's list) is filled without
+// asking; pressed again on the same page within ten seconds, the next one.
+// Without such a login, or when it needs an answer, the popup opens.
+let cycle = null; // { tab, url, ids, n, at }
+
+async function fillBest() {
+  const popup = async () => { await api.action.openPopup().catch(() => {}); return { popup: true }; };
+  if (!S.keys) return popup();
   const tab = await activeTab();
   const url = await tabURL(tab);
-  // filled without asking only when exactly one login is saved for this
-  // very host and port; anything else opens the popup
-  const m = (url ? matchesFor(url) : []).filter((x) => x.exact);
-  if (m.length === 1 && !(m[0].creds && m[0].creds.ask)) await fill(m[0].id, tab.id).catch(() => {});
-  else await api.action.openPopup().catch(() => {});
+  let ids = (url ? matchesFor(url) : []).filter((x) => x.exact && !(x.creds && x.creds.ask)).map((x) => x.id);
+  if (!ids.length) return popup();
+  let n = 0;
+  if (cycle && cycle.tab === tab.id && cycle.url === url && Date.now() - cycle.at < 10 * 1000 && cycle.ids.length === ids.length && cycle.ids.every((x) => ids.includes(x))) {
+    ids = cycle.ids; // (the order of the first time: filling one puts it first)
+    n = (cycle.n + 1) % ids.length;
+  }
+  cycle = { tab: tab.id, url, ids, n, at: Date.now() };
+  await fill(ids[n], tab.id);
+  return { id: ids[n] };
+}
+
+api.commands.onCommand.addListener(async (cmd) => {
+  if (cmd !== "fill-login") return;
+  await ready();
+  await fillBest().catch(() => {});
 });
 
 api.tabs.onUpdated.addListener((id, info, tab) => {
-  if (info.url || info.status === "complete") restore().then(() => tabBadge(tab)).catch(() => {});
+  if (info.url || info.status === "complete") ready().then(() => tabBadge(tab)).catch(() => {});
+  // the next page of a sign-in PassZit filled: does it ask for the code?
+  if (info.status === "complete") ready().then(waitingCode).then((w) => { if (w && w.tab === id) return watchCode(w); }).catch(() => {});
 });
+
+api.tabs.onRemoved.addListener((id) => { waitingCode().then((w) => { if (w && w.tab === id) return dropCode(); }).catch(() => {}); });
 
 function syncAll() { syncCapture().catch(() => {}); syncPairScript().catch(() => {}); syncConsoleScript().catch(() => {}); syncPasskeyScripts().catch(() => {}); }
 api.runtime.onInstalled.addListener(syncAll);
