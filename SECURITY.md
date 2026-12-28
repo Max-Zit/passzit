@@ -15,7 +15,7 @@ We confirm reports within a few working days, fix confirmed problems in a new re
 
 ## How releases are protected
 
-- Every release has a manifest signed with the PassZit release key (ed25519); the console's update and `install.sh` verify the signature and checksums before installing.
+- Every release has a manifest signed with the PassZit release key (ed25519); the console's update and `install.sh` verify the signature and checksums before installing; `install.sh --version X` also refuses a signed release of another version.
 - Release packages are built from tagged commits of this repository; the appliance images and the container image carry a written source offer (`SOURCE-CODE.txt`). The browser extension has its own version (`extension/VERSION`); the store packages are built from the tag of that extension version (for example `v0.9.4`), which can be older than the current server release when the extension did not change (the source archive is attached to the Firefox submission).
 
 ## Admin API boundary

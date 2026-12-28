@@ -73,6 +73,8 @@ var settingLabels = []struct{ key, label string }{
 	{"session_hours", "Session length (hours)"}, {"idle_minutes", "Sign out after inactivity (minutes)"}, {"max_attempts", "Failed sign-ins before a block"},
 	{"window_minutes", "Counting period (minutes)"}, {"block_minutes", "Block length (minutes)"}, {"invite_days", "Invitations valid for (days)"},
 	{"ext_days", "Browser extensions stay signed in (days)"}, {"ext_idle_days", "Sign extensions out after not being used for (days)"}, {"trusted_api_clients", "Trusted API clients"},
+	{"passphrase", "Passphrase"}, {"sftp_enabled", "Copy every backup to another server over SFTP"}, {"sftp_host", "Server"}, {"sftp_port", "Port"}, {"sftp_user", "User"},
+	{"sftp_password", "Password"}, {"sftp_key", "Private key"}, {"sftp_dir", "Folder"},
 	{"lock_minutes", "Lock the vault after inactivity (minutes)"}, {"clipboard_seconds", "Clear copied passwords after (seconds)"}, {"min_password_length", "Minimum master password length"},
 	{"trash_days", "Empty the trash after (days)"}, {"history_count", "Former passwords kept per item"}, {"max_file_mb", "Largest attached file (MB)"}, {"storage_mb", "Storage for files per user (MB)"},
 	{"items_mb", "Storage for items per user (MB)"},
@@ -82,7 +84,8 @@ var settingLabels = []struct{ key, label string }{
 
 // secretSettings are never shown, only that they change; longSettings are
 // too long to compare by eye.
-var secretSettings = map[string]bool{"client_secret": true, "bind_password": true, "cloudflare_token": true, "metadata_xml": true, "ca_cert": true}
+var secretSettings = map[string]bool{"client_secret": true, "bind_password": true, "cloudflare_token": true, "metadata_xml": true, "ca_cert": true,
+	"passphrase": true, "sftp_password": true, "sftp_key": true}
 
 // settingChanges lists the settings that differ.
 func settingChanges(old, now any) []store.ApprovalChange {
@@ -177,4 +180,26 @@ func orAny(a, b any) any {
 func (s *Server) syncsGroups(ctx context.Context) bool {
 	c, l := s.SSO(ctx), s.LDAP(ctx)
 	return c.Protocol != "" && c.SyncGroups || l.Enabled && l.SyncGroups
+}
+
+// approvedRun tells whether this is the replay of a request a second
+// administrator approved.
+func approvedRun(r *http.Request) bool {
+	_, ok := r.Context().Value(approvedKey{}).(approved)
+	return ok
+}
+
+// freshCode asks for a current authenticator code in the form field "code",
+// for changes that an open browser alone must not be able to make. msg is
+// empty when it is right. The code is taken out of the form, so a held
+// request does not keep it, and its replay needs none: the requester gave
+// one, and the second administrator decided.
+func (s *Server) freshCode(r *http.Request, what string) (msg string) {
+	if approvedRun(r) {
+		return ""
+	}
+	msg, _ = s.confirmCode(r, userFrom(r), r.PostFormValue("code"), what)
+	r.PostForm.Del("code")
+	r.Form.Del("code")
+	return msg
 }

@@ -108,13 +108,13 @@ setup_token() {
 # self-signed one when a trusted certificate locks the console out (wrong
 # name, expired). The trusted one is set in the web console.
 certificate() {
-    info=$(su passzit -s /bin/sh -c "set -a; . /etc/passzit/server.env; /usr/bin/passzit-server --data-dir $DATA --certificate info" 2>&1)
+    info=$(su passzit -s /bin/sh -c "/usr/bin/passzit-server --env-file /etc/passzit/server.env --data-dir $DATA --certificate info" 2>&1)
     whiptail --title "$T" --yesno "$info
 
 A trusted certificate (your own or Let's Encrypt) is set in the web console under Settings → Certificate.
 
 Go back to the self-signed certificate now?" 18 74 --defaultno || return
-    if su passzit -s /bin/sh -c "set -a; . /etc/passzit/server.env; /usr/bin/passzit-server --data-dir $DATA --certificate self" >/dev/null 2>&1; then
+    if su passzit -s /bin/sh -c "/usr/bin/passzit-server --env-file /etc/passzit/server.env --data-dir $DATA --certificate self" >/dev/null 2>&1; then
         systemctl restart passzit-server && msg "The console uses its self-signed certificate again."
     else
         msg "That did not work; see journalctl -u passzit-server."
@@ -159,7 +159,7 @@ restore_backup() {
         rm -rf "$work"; msg "Cannot prepare the restore."; return
     fi
     systemctl stop passzit-server
-    if out=$(su passzit -s /bin/sh -c "set -a; . /etc/passzit/server.env; /usr/bin/passzit-server --data-dir $DATA --restore $work/backup.pzb --restore-passphrase-file $work/pass" 2>&1); then
+    if out=$(su passzit -s /bin/sh -c "/usr/bin/passzit-server --env-file /etc/passzit/server.env --data-dir $DATA --restore $work/backup.pzb --restore-passphrase-file $work/pass" 2>&1); then
         rm -rf "$work"; systemctl start passzit-server; msg "$out"
     else
         rm -rf "$work"; systemctl start passzit-server; msg "The restore failed:\n\n$(echo "$out" | tail -5)"
@@ -188,8 +188,8 @@ while true; do
     2) server_name ;;
     3) time_zone ;;
     4) console_info ;;
-    5) su passzit -s /bin/sh -c "set -a; . /etc/passzit/server.env; /usr/bin/passzit-server --data-dir $DATA --reset-allowlist" >/dev/null 2>&1 &&
-           systemctl restart passzit-server && msg "The console allows the private networks again." || msg "That did not work; see journalctl -u passzit-server." ;;
+    5) su passzit -s /bin/sh -c "/usr/bin/passzit-server --env-file /etc/passzit/server.env --data-dir $DATA --reset-allowlist" >/dev/null 2>&1 &&
+           systemctl restart passzit-server && msg "The console allows the private networks again and listens on all addresses." || msg "That did not work; see journalctl -u passzit-server." ;;
     6) systemctl restart passzit-server && msg "PassZit restarted." ;;
     7) restore_backup ;;
     8) exit 0 ;;

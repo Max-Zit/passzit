@@ -74,12 +74,31 @@ func (s *Server) renewCert(ctx context.Context) error {
 	if cur := s.Certs.loadCert(); cur != nil && cur.Leaf != nil && time.Until(cur.Leaf.NotAfter) > renewBefore {
 		return nil
 	}
-	if err := s.Certs.obtainACME(ctx, cfg, s.cloudflareToken(cfg), nil); err != nil {
+	certPEM, keyPEM, err := s.Certs.obtainACME(ctx, cfg, s.cloudflareToken(cfg), nil)
+	if err != nil {
 		s.Certs.setErr(err.Error())
 		return err
 	}
+	_, err = s.useRenewed(ctx, cfg, certPEM, keyPEM)
+	return err
+}
+
+// useRenewed installs a certificate Let's Encrypt gave for cfg, unless the
+// settings were changed while it was made (minutes): an uploaded certificate
+// must not be overwritten.
+func (s *Server) useRenewed(ctx context.Context, cfg CertSettings, certPEM, keyPEM []byte) (used bool, err error) {
+	s.certSave.Lock()
+	defer s.certSave.Unlock()
+	if s.certSettings(ctx) != cfg {
+		s.log.Info("the certificate settings changed during the renewal; the renewed certificate is not used")
+		return false, nil
+	}
+	if err := s.Certs.saveCert(certPEM, keyPEM); err != nil {
+		s.Certs.setErr(err.Error())
+		return false, err
+	}
 	s.Certs.setErr("")
-	return s.Certs.apply(cfg)
+	return true, s.Certs.apply(cfg)
 }
 
 type certData struct {
@@ -166,6 +185,27 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 	if s.holdForApproval(w, r, approval{"settings.certificate", "change the console certificate", back, approvalState(old), changes}) {
 		return
 	}
+	var acmeCert, acmeKey []byte
+	if c.Mode == "acme" {
+		// port 80 must answer already for the HTTP check
+		if c.Challenge == "http" {
+			if err := s.Certs.apply(CertSettings{Mode: "acme", Hostname: c.Hostname, RedirectHTTP: true}); err != nil {
+				_ = s.Certs.apply(s.certSettings(r.Context()))
+				s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
+				return
+			}
+		}
+		var err error
+		if acmeCert, acmeKey, err = s.Certs.obtainACME(r.Context(), c, token, nil); err != nil {
+			_ = s.Certs.apply(s.certSettings(r.Context()))
+			s.Certs.setErr(err.Error())
+			s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
+			return
+		}
+	}
+	// files and settings change together (useRenewed looks at them)
+	s.certSave.Lock()
+	defer s.certSave.Unlock()
 	switch c.Mode {
 	case "upload":
 		certPEM, keyPEM := readPEM(r, "cert_pem"), readPEM(r, "key_pem")
@@ -189,18 +229,9 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 		}
 		s.audit(r, "settings.certificate", "settings", "uploaded certificate for %s (%s, valid until %s)", c.Hostname, cert.Leaf.Issuer.CommonName, cert.Leaf.NotAfter.Format("2006-01-02"))
 	case "acme":
-		// port 80 must answer already for the HTTP check
-		if c.Challenge == "http" {
-			if err := s.Certs.apply(CertSettings{Mode: "acme", Hostname: c.Hostname, RedirectHTTP: true}); err != nil {
-				_ = s.Certs.apply(old)
-				s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
-				return
-			}
-		}
-		if err := s.Certs.obtainACME(r.Context(), c, token, nil); err != nil {
+		if err := s.Certs.saveCert(acmeCert, acmeKey); err != nil {
 			_ = s.Certs.apply(old)
-			s.Certs.setErr(err.Error())
-			s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
+			s.serverError(w, r, err)
 			return
 		}
 		s.audit(r, "settings.certificate", "settings", "Let's Encrypt certificate for %s (%s check)", c.Hostname, c.Challenge)
@@ -232,13 +263,21 @@ func (s *Server) handleCertificateRenew(w http.ResponseWriter, r *http.Request) 
 		s.redirectErr(w, r, back, "No Let's Encrypt certificate is set up.")
 		return
 	}
-	if err := s.Certs.obtainACME(r.Context(), c, s.cloudflareToken(c), nil); err != nil {
+	certPEM, keyPEM, err := s.Certs.obtainACME(r.Context(), c, s.cloudflareToken(c), nil)
+	if err != nil {
 		s.Certs.setErr(err.Error())
 		s.redirectErr(w, r, back, err.Error())
 		return
 	}
-	s.Certs.setErr("")
-	_ = s.Certs.apply(c)
+	used, err := s.useRenewed(r.Context(), c, certPEM, keyPEM)
+	if err != nil && !used {
+		s.redirectErr(w, r, back, err.Error())
+		return
+	}
+	if !used {
+		s.redirectErr(w, r, back, "The certificate settings were changed meanwhile. Check them.")
+		return
+	}
 	s.audit(r, "settings.certificate", "settings", "renewed the Let's Encrypt certificate for %s", c.Hostname)
 	s.redirect(w, r, back, "The certificate is renewed.")
 }

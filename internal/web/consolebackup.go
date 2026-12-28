@@ -230,7 +230,7 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 	if err != nil {
 		b.LastError = clip(err.Error(), 500)
 	} else {
-		s.pruneBackups(b.Keep)
+		s.pruneBackups(name, b.Keep)
 		if b.SFTP.Enabled {
 			if cerr := s.copyBackup(ctx, b, name); cerr != nil {
 				b.LastOK, b.LastCopy = false, clip("SFTP: "+cerr.Error(), 500)
@@ -344,11 +344,15 @@ func (s *Server) localBackups() []backupFile {
 	return out
 }
 
-// pruneBackups keeps the newest keep backups (and removes left-over parts).
-func (s *Server) pruneBackups(keep int) {
-	list := s.localBackups()
-	for i := keep; i < len(list); i++ {
-		_ = os.Remove(filepath.Join(s.backupDir(), list[i].Name))
+// pruneBackups keeps current, the backup just written, and the newest others
+// up to keep in all (and removes left-over parts).
+func (s *Server) pruneBackups(current string, keep int) {
+	var names []string
+	for _, f := range s.localBackups() {
+		names = append(names, f.Name)
+	}
+	for _, n := range backup.Superfluous(names, current, keep) {
+		_ = os.Remove(filepath.Join(s.backupDir(), n))
 	}
 	if ents, err := os.ReadDir(s.backupDir()); err == nil {
 		for _, e := range ents {
@@ -423,6 +427,26 @@ func (s *Server) handleBackupSettings(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "backup", &Page{Title: "Console backup", Nav: "settings", Data: d})
 }
 
+// backupSecrets are the settings that decide who can read a backup.
+type backupSecrets struct {
+	Passphrase string `json:"passphrase"`
+	Copy       bool   `json:"sftp_enabled"`
+	Host       string `json:"sftp_host"`
+	Port       int    `json:"sftp_port"`
+	User       string `json:"sftp_user"`
+	Password   string `json:"sftp_password"`
+	Key        string `json:"sftp_key"`
+	Dir        string `json:"sftp_dir"`
+}
+
+func secretsOf(b BackupSettings) backupSecrets {
+	f := b.SFTP
+	if f.Port == 0 {
+		f.Port = 22 // what the form shows and saves
+	}
+	return backupSecrets{Passphrase: b.Passphrase, Copy: f.Enabled, Host: f.Host, Port: f.Port, User: f.User, Password: f.Password, Key: f.Key, Dir: f.Dir}
+}
+
 func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 	const back = "/settings/backup"
 	b, err := s.backupSettings(r.Context())
@@ -430,43 +454,44 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	b.Enabled = r.FormValue("enabled") == "1"
-	b.Hour, _ = strconv.Atoi(r.FormValue("hour"))
-	b.Keep, _ = strconv.Atoi(r.FormValue("keep"))
+	old := secretsOf(b)
+	b.Enabled = r.PostFormValue("enabled") == "1"
+	b.Hour, _ = strconv.Atoi(r.PostFormValue("hour"))
+	b.Keep, _ = strconv.Atoi(r.PostFormValue("keep"))
 	if b.Hour < 0 || b.Hour > 23 || b.Keep < 1 || b.Keep > 90 {
 		s.redirectErr(w, r, back, "Keep 1–90 backups.")
 		return
 	}
-	switch p := r.FormValue("passphrase"); {
+	switch p := r.PostFormValue("passphrase"); {
 	case p != "":
 		if len(p) < 12 {
 			s.redirectErr(w, r, back, "The passphrase needs at least 12 characters.")
 			return
 		}
-		if p != r.FormValue("passphrase2") {
+		if p != r.PostFormValue("passphrase2") {
 			s.redirectErr(w, r, back, "The passphrases do not match.")
 			return
 		}
 		b.Passphrase = s.store.SealSecret(sealBackupKey, p)
 	}
-	b.SFTP.Enabled = r.FormValue("sftp_enabled") == "1"
+	b.SFTP.Enabled = r.PostFormValue("sftp_enabled") == "1"
 	was := b.SFTP
-	host := strings.TrimSpace(r.FormValue("sftp_host"))
+	host := strings.TrimSpace(r.PostFormValue("sftp_host"))
 	if host != b.SFTP.Host {
 		b.SFTP.HostKey = "" // another server: trust its key again
 	}
 	b.SFTP.Host = host
-	b.SFTP.Port, _ = strconv.Atoi(r.FormValue("sftp_port"))
-	b.SFTP.User = strings.TrimSpace(r.FormValue("sftp_user"))
-	b.SFTP.Dir = strings.TrimSpace(r.FormValue("sftp_dir"))
-	if pw := r.FormValue("sftp_password"); pw != "" {
+	b.SFTP.Port, _ = strconv.Atoi(r.PostFormValue("sftp_port"))
+	b.SFTP.User = strings.TrimSpace(r.PostFormValue("sftp_user"))
+	b.SFTP.Dir = strings.TrimSpace(r.PostFormValue("sftp_dir"))
+	if pw := r.PostFormValue("sftp_password"); pw != "" {
 		b.SFTP.Password = s.store.SealSecret(sealSFTPPass, pw)
-	} else if r.FormValue("sftp_password_clear") == "1" {
+	} else if r.PostFormValue("sftp_password_clear") == "1" {
 		b.SFTP.Password = ""
 	}
-	if k := strings.TrimSpace(r.FormValue("sftp_key")); k != "" {
+	if k := strings.TrimSpace(r.PostFormValue("sftp_key")); k != "" {
 		b.SFTP.Key = s.store.SealSecret(sealSFTPKey, k+"\n")
-	} else if r.FormValue("sftp_key_clear") == "1" {
+	} else if r.PostFormValue("sftp_key_clear") == "1" {
 		b.SFTP.Key = ""
 	}
 	if b.SFTP.Port == 0 {
@@ -483,6 +508,17 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 	if strings.ContainsAny(b.SFTP.Host+b.SFTP.User+b.SFTP.Dir, "\r\n\x00") {
 		s.redirectErr(w, r, back, "Unknown action.")
 		return
+	}
+	// Whoever sets the passphrase or the folder can take the secret key and
+	// the database of the server with the next backup.
+	if now := secretsOf(b); now != old {
+		if msg := s.freshCode(r, "console backup"); msg != "" {
+			s.redirectErr(w, r, back, msg)
+			return
+		}
+		if s.holdForApproval(w, r, approval{"settings.backup", "change the passphrase or the SFTP folder of the console backup", back, approvalState(old), settingChanges(old, now)}) {
+			return
+		}
 	}
 	if err := s.store.SetSetting(r.Context(), settingBackup, b); err != nil {
 		s.serverError(w, r, err)
@@ -523,9 +559,9 @@ func (s *Server) handleBackupTest(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, back, "Save the SFTP server first.")
 		return
 	}
-	trust := r.FormValue("trust") == "1"
+	trust := r.PostFormValue("trust") == "1" && b.SFTP.HostKey == "" // a trusted key is not replaced here
 	if trust {
-		c.HostKey = r.FormValue("fingerprint")
+		c.HostKey = r.PostFormValue("fingerprint")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -570,10 +606,32 @@ func (s *Server) backupByName(name string) *backupFile {
 	return nil
 }
 
+// handleBackupFile asks for an authenticator code before a download.
+func (s *Server) handleBackupFile(w http.ResponseWriter, r *http.Request) {
+	s.showBackupFile(w, r, http.StatusOK, "")
+}
+
+func (s *Server) showBackupFile(w http.ResponseWriter, r *http.Request, status int, errMsg string) {
+	f := s.backupByName(r.PathValue("name"))
+	if f == nil {
+		s.notFound(w, r)
+		return
+	}
+	p := &Page{Title: "Console backup", Nav: "settings", Data: f}
+	if errMsg != "" {
+		p.Error = translate(s.lang(r, userFrom(r)), errMsg)
+	}
+	s.render(w, r, status, "backupfile", p)
+}
+
 func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	f := s.backupByName(r.PathValue("name"))
 	if f == nil {
 		s.notFound(w, r)
+		return
+	}
+	if msg := s.freshCode(r, "console backup download"); msg != "" {
+		s.showBackupFile(w, r, http.StatusBadRequest, msg)
 		return
 	}
 	file, err := os.Open(filepath.Join(s.backupDir(), f.Name)) // #nosec G304 -- a name from our own list

@@ -1025,7 +1025,7 @@ func TestConsoleBackupRestore(t *testing.T) {
 		t.Fatal("short passphrase saved")
 	}
 	pass := "backup passphrase 42"
-	admin.form("/settings/backup", url.Values{"enabled": {"1"}, "hour": {"2"}, "keep": {"3"}, "passphrase": {pass}, "passphrase2": {pass}})
+	admin.form("/settings/backup", url.Values{"enabled": {"1"}, "hour": {"2"}, "keep": {"3"}, "passphrase": {pass}, "passphrase2": {pass}, "code": {admin.code()}})
 	b := backupSet(e)
 	if b.Passphrase == "" || strings.Contains(b.Passphrase, pass) {
 		t.Fatalf("passphrase not sealed: %q", b.Passphrase)
@@ -1047,7 +1047,16 @@ func TestConsoleBackupRestore(t *testing.T) {
 	if len(files) != 1 || !files[0].Encrypted {
 		t.Fatalf("backups %+v", files)
 	}
-	code, raw := admin.raw("GET", "/settings/backup/file/"+files[0].Name, nil)
+	// a download needs a code; the address alone shows the question
+	dl := "/settings/backup/file/" + files[0].Name
+	if code, page := admin.get(dl); code != http.StatusOK || strings.Contains(page, "PZENC1") {
+		t.Fatalf("download page: %d", code)
+	}
+	if code, page := admin.form(dl, url.Values{"code": {"000000"}}); code != http.StatusBadRequest || strings.Contains(page, "PZENC1") {
+		t.Fatalf("download with a wrong code: %d", code)
+	}
+	code, file := admin.form(dl, url.Values{"code": {admin.code()}})
+	raw := []byte(file)
 	if code != http.StatusOK || !bytes.HasPrefix(raw, []byte("PZENC1\n")) {
 		t.Fatalf("download: %d", code)
 	}

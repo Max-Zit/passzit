@@ -47,6 +47,21 @@ func withoutID(name string) string {
 	return name
 }
 
+// Superfluous chooses which of these backups are not among the newest keep.
+// current, the one just written, always stays, whatever its age by name (a
+// clock that was wrong once leaves names from the future), and so does what
+// does not have the name of a backup.
+func Superfluous(names []string, current string, keep int) []string {
+	var others []string
+	for _, n := range names {
+		if _, _, ok := parseName(n); ok && n != current {
+			others = append(others, n)
+		}
+	}
+	slices.SortFunc(others, CompareNames)
+	return others[:max(len(others)-max(keep-1, 0), 0)]
+}
+
 // RemoteName is the name of the local backup name in an SFTP folder.
 // instance is the id of this server (store.InstanceID); its first 8
 // characters are used.
@@ -94,8 +109,7 @@ func pruneRemote(names []string, current string, keep int) []string {
 	if alone {
 		ours = append(ours, old...)
 	}
-	slices.SortFunc(ours, CompareNames)
-	return append(parts, ours[:max(len(ours)-keep, 0)]...)
+	return append(parts, Superfluous(ours, current, keep)...)
 }
 
 func olderThanDay(stamp, now string) bool {

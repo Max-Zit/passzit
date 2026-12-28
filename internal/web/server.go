@@ -82,6 +82,8 @@ type Server struct {
 	TrueNAS bool
 	upd     updateState
 	backups backupRunner
+	// certSave: one change of the certificate files and settings at a time
+	certSave sync.Mutex
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
 	// requestMails and emergencyMails limit the requests of a user that
@@ -620,7 +622,8 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /settings/backup/run", s.handleBackupRun)
 	admin("POST /settings/backup/test", s.handleBackupTest)
 	admin("POST /settings/backup/delete", s.handleBackupDelete)
-	admin("GET /settings/backup/file/{name}", s.handleBackupDownload)
+	admin("GET /settings/backup/file/{name}", s.handleBackupFile)
+	admin("POST /settings/backup/file/{name}", s.handleBackupDownload)
 	admin("GET /settings/security", s.handleSecurity)
 	admin("POST /settings/security", s.handleSecuritySave)
 	admin("POST /settings/security/unblock", s.handleUnblock)
