@@ -117,7 +117,7 @@ two also a second administrator when the four-eyes rule is on.
 
 An update that does not come up is rolled back by the root helper. It notes the
 rollback in `/var/cache/passzit/rollback.json` before it takes anything away;
-while the note is there `passzit-server.service` does not start (it would make a
+while the note is there `passzit-server.service` does not start (it would run on the
 wrong database) and `passzit-rollback.service` goes on, at boot and every five
 minutes. Dropping and restoring are one transaction (psql), rehearsed without
 rows before the new version is installed. A server with users never makes a new `secret.key` by itself.
