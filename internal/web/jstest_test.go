@@ -92,7 +92,7 @@ func TestJavaScriptCrypto(t *testing.T) {
 	mux.HandleFunc("/case.json", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(c) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><pre id="result">running</pre><script type="module" src="/jstest.js"></script>`))
+		_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><pre id="result">running</pre><script>addEventListener("error", (e) => { if (/SyntaxError/.test(e.message)) fetch("/result", { method: "POST", body: JSON.stringify({ error: e.message + " line " + e.lineno }) }); })</script><script type="module" src="/jstest.js"></script>`))
 	})
 	result := make(chan []byte, 1)
 	mux.HandleFunc("/result", func(w http.ResponseWriter, r *http.Request) {

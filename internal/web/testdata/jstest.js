@@ -305,6 +305,7 @@ try {
   await cm.kdfAsk("k@x.com", weak);
   if (document.querySelector("dialog[open]")) idle.push("asked again after the yes");
   expect("idle and key derivation", idle.length === 0, idle);
+  {
   // 0.9.21: a "__proto__" somebody wrote into an item appears nowhere
   const creds = await import("/static/pz/creds.js");
   const ak = pz.random(32), aadX = pz.AAD.item("v", "i");
@@ -322,6 +323,7 @@ try {
     { history: [{ password: "old" }] }, { source: { kind: "personal" } }, { rotation: { days: 90 } }, { connect: { host: "h" } }, { notes: "a no" }];
   expect("an import that adds nothing is skipped", same.every((o) => there(mine(o).data)) && there(mine({}, { totp: "jbswy3dp" }).data) && there(mine({}, { urls: ["https://shop.example/"] }).data));
   expect("an import that adds something is kept", more.every((o) => !there(mine(o).data)) && !there(mine({}, { totp: "OTHER" }).data) && !there(mine({}, { urls: ["https://shop.example/", "https://new.example"] }).data) && !there(mine({}, { password: "x" }).data));
+  }
   // documentation pages keep plain formatting only (docs.js)
   const docs = await import("/static/pz/docs.js");
   const pic = "11111111-2222-4333-8444-555555555555";
