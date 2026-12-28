@@ -305,7 +305,10 @@ func (s *Server) notifyEmergency(r *http.Request, u *store.User, id int64, actio
 // warnCertExpiry mails the administrators once a day when an uploaded
 // certificate expires within 21 days (Let's Encrypt renews by itself).
 func (s *Server) warnCertExpiry(ctx context.Context) {
-	if s.Certs == nil || s.certSettings(ctx).Mode != "upload" {
+	if s.Certs == nil {
+		return
+	}
+	if c, err := s.certSettings(ctx); err != nil || c.Mode != "upload" {
 		return
 	}
 	c := s.Certs.loadCert()

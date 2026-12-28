@@ -32,8 +32,11 @@ func (s *Server) handleNetwork(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) showNetwork(w http.ResponseWriter, r *http.Request, status int, n NetworkSettings, errMsg string) {
 	d := &networkData{N: n, MgmtText: strings.Join(n.MgmtAllowed, "\n"), ProxyText: strings.Join(n.TrustedProxies, "\n"), RunningMgmt: s.RunningMgmt, ClientIP: clientIP(r), Override: s.ListenOverride}
-	if s.ListenFailed != "" && n.MgmtListen == s.ListenFailed {
-		d.Failed = s.ListenFailed
+	if st := s.listening.Load(); st != nil {
+		d.RunningMgmt = strings.Join(st.now, ", ")
+		if n.MgmtListen == st.failed {
+			d.Failed = st.failed
+		}
 	}
 	d.Restart = d.Failed == "" && s.RunningMgmt != "" && !s.ListenOverride && n.MgmtListen != s.RunningMgmt
 	p := &Page{Title: "Network and access", Nav: "settings", Data: d}
@@ -71,7 +74,7 @@ func (s *Server) handleNetworkSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// A new address the server does not have would leave it without a console
 	// after the next restart.
-	if n.MgmtListen != old.MgmtListen && !canListen(r.Context(), n.MgmtListen, s.RunningMgmt) {
+	if n.MgmtListen != old.MgmtListen && !canListen(r.Context(), n.MgmtListen, s.runningAddrs()) {
 		s.showNetwork(w, r, http.StatusBadRequest, n, "The console cannot listen on this address: it is not an address of this server, or another program uses the port.")
 		return
 	}

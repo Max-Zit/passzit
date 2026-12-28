@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -78,7 +79,7 @@ func run() error {
 	certCmd := flag.String("certificate", "", "info: show the console certificate; self: use the self-signed one again (e.g. after a broken upload); then exit")
 	unblock := flag.String("unblock-ip", "", "lift the sign-in block of an address (or \"all\") and exit")
 	envFile := flag.String("env-file", "", "read the settings of this file (PASSZIT_DB and others, KEY=value) that the environment does not have, e.g. /etc/passzit/server.env")
-	newKey := flag.Bool("new-secret-key", false, "make a new secret key although the server has users: only when secret.key is lost for good (two-factor sign-ins and saved passwords of the server must be set up again)")
+	newKey := flag.Bool("new-secret-key", false, "make a new secret key although the server has users, and exit: only when secret.key is lost for good (two-factor sign-ins and saved passwords of the server must be set up again)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	showLicenses := flag.Bool("licenses", false, "print the license and the licenses of the built-in libraries and exit")
 	runHelper := flag.Bool("helper", false, "root helper: handle a request of the console (updates, time zone, network) and exit; started by passzit-helper.service")
@@ -166,7 +167,10 @@ func run() error {
 		return err
 	}
 	defer st.Close()
-	key, created, err := secretKey(ctx, st, *dataDir, *newKey)
+	if *newKey {
+		return newSecretKey(ctx, st, *dataDir)
+	}
+	key, created, err := secretKey(ctx, st, *dataDir)
 	if err != nil {
 		return fmt.Errorf("secret key: %w", err)
 	}
@@ -251,13 +255,13 @@ func run() error {
 	srv.Certs = web.NewCerts(*dataDir, cert, log)
 	errc := make(chan error, 2)
 	var servers []*http.Server
-	raw, used, err := web.ListenConsole(ctx, net0.MgmtListen, *listen != "", log)
+	raw, err := web.ListenConsole(ctx, net0.MgmtListen, *listen != "", srv.Container, log)
 	if err != nil {
 		return err
 	}
-	if used != net0.MgmtListen {
-		srv.ListenFailed, srv.RunningMgmt = net0.MgmtListen, used
-		_ = st.Audit(ctx, "-", "local", "server.listen", "settings", "the console cannot listen on "+net0.MgmtListen+" and listens on "+used)
+	if !raw.OK() {
+		srv.SetListening(net0.MgmtListen, raw.Addrs())
+		web.ListenAudit(ctx, st, net0.MgmtListen, raw.Addrs(), false)
 	}
 	srv.ProbeKey = auth.RandomToken(24)
 	l := tls.NewListener(&netacl.Listener{Listener: raw, List: srv.MgmtACL, Self: true, OnRefuse: func(remote string) {
@@ -278,12 +282,39 @@ func run() error {
 		go func() { errc <- dh.ListenAndServe() }()
 		log.Warn("development HTTP console (no TLS)", "addr", *devHTTP)
 	}
-	if err := helper.WriteServerInfo(*dataDir, helper.ServerInfo{Version: version, MgmtListen: srv.RunningMgmt, ProbeKey: srv.ProbeKey}); err != nil {
-		log.Warn("cannot write the server information for the helper", "err", err)
+	tellHelper := func() {
+		info := helper.ServerInfo{Version: version, MgmtListen: raw.Addrs()[0], ProbeKey: srv.ProbeKey}
+		if err := helper.WriteServerInfo(*dataDir, info); err != nil {
+			log.Warn("cannot write the server information for the helper", "err", err)
+		}
 	}
+	tellHelper()
 	log.Info("PassZit server started", "version", version)
 
 	srv.StartCerts(ctx)
+	if raw.OK() {
+		srv.MailListening(ctx, net0.MgmtListen, nil, true)
+	} else {
+		srv.SetListening(net0.MgmtListen, raw.Addrs()) // (again: the certificates know the port now)
+		told := raw.Addrs()
+		go raw.Return(ctx,
+			func(first bool) {
+				if now := raw.Addrs(); len(now) > 0 && !slices.Equal(now, told) {
+					told = now
+					srv.SetListening(net0.MgmtListen, now)
+					tellHelper()
+				}
+				if first {
+					srv.MailListening(ctx, net0.MgmtListen, raw.Addrs(), false)
+				}
+			},
+			func() {
+				srv.SetListening("", raw.Addrs())
+				tellHelper()
+				web.ListenAudit(ctx, st, net0.MgmtListen, raw.Addrs(), true)
+				srv.MailListening(ctx, net0.MgmtListen, nil, true)
+			})
+	}
 	go srv.RunHousekeeping(ctx)
 	if !*devDB {
 		go srv.RunUpdates(ctx)
@@ -416,6 +447,9 @@ func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string, a
 		}
 		pass = strings.TrimRight(string(b), "\r\n")
 	}
+	if helper.RollbackUnfinished(dataDir) {
+		fmt.Fprintln(os.Stderr, "NOTE: an update is still being rolled back on this server, and that would replace what you restore now. Stop it first (systemctl stop passzit-rollback.service), and when the restore worked, put its note away: mv /var/cache/passzit/rollback.json /var/cache/passzit/rollback.json.done")
+	}
 	f, err := os.Open(file) // #nosec G304 -- the administrator names the file
 	if err != nil {
 		return err
@@ -465,18 +499,45 @@ func loadEnvFile(path string) error {
 // On a server with users a missing key is an error: with another one no
 // authenticator code would fit any more, and the backups from then on would
 // hold the wrong key.
-func secretKey(ctx context.Context, st *store.Store, dataDir string, makeNew bool) (key []byte, created bool, err error) {
+func secretKey(ctx context.Context, st *store.Store, dataDir string) (key []byte, created bool, err error) {
 	p := filepath.Join(dataDir, store.SecretKeyFile)
-	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) && !makeNew {
+	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
 		n, err := st.UserCount(ctx)
 		if err != nil {
 			return nil, false, err
 		}
 		if n > 0 {
-			return nil, false, fmt.Errorf("%s is missing, but the server has users. Put the file back from a backup (or check that the data directory is the right one). Only if it is lost for good: start once with --new-secret-key", p)
+			return nil, false, fmt.Errorf("%s is missing, but the server has users. Put the file back from a backup (or check that the data directory is the right one). Only if it is lost for good, make a new one: %s", p, newKeyCommand(dataDir))
 		}
 	}
 	return store.LoadOrCreateSecretKey(dataDir)
+}
+
+// newKeyCommand is the command that makes a new key as the user the server
+// runs as: a key made by root could not be read by the server.
+func newKeyCommand(dataDir string) string {
+	if inContainer() {
+		return "run the container once with the option --new-secret-key"
+	}
+	return "sudo runuser -u passzit -- passzit-server --env-file /etc/passzit/server.env --data-dir " + dataDir + " --new-secret-key"
+}
+
+// newSecretKey serves --new-secret-key: it never replaces a key.
+func newSecretKey(ctx context.Context, st *store.Store, dataDir string) error {
+	if os.Geteuid() == 0 && !inContainer() {
+		return errors.New("--new-secret-key: not as root, the server could not read the key. Run: " + newKeyCommand(dataDir))
+	}
+	_, created, err := store.LoadOrCreateSecretKey(dataDir)
+	if err != nil {
+		return fmt.Errorf("secret key: %w", err)
+	}
+	p := filepath.Join(dataDir, store.SecretKeyFile)
+	if !created {
+		return fmt.Errorf("%s is there; nothing was changed", p)
+	}
+	_ = st.Audit(ctx, "-", "local", "server.secret-key", "server", "new secret key made from the command line")
+	fmt.Println("Made a new secret key in " + p + ". Start the server now. Two-factor sign-ins and the saved passwords of the server must be set up again.")
+	return nil
 }
 
 // certConfig is the console's TLS configuration with the certificate of

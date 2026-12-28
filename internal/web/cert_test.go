@@ -340,7 +340,7 @@ func TestRenewalKeepsUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	// (port 80 switched off stays off: it was saved as nothing and read as on)
-	if got := e.srv.certSettings(t.Context()); got != acme {
+	if got, err := e.srv.certSettings(t.Context()); err != nil || got != acme {
 		t.Fatalf("saved %+v, read %+v", acme, got)
 	}
 	if used, err := e.srv.useRenewed(t.Context(), acme, leC, leK); err != nil || !used {
@@ -363,5 +363,38 @@ func TestRenewalKeepsUpload(t *testing.T) {
 	want, _ := parseKeyPair(upC, upK, "", now)
 	if k := e.srv.Certs.loadCert(); k == nil || !k.Leaf.Equal(want.Leaf) {
 		t.Fatal("the uploaded certificate is gone")
+	}
+}
+
+// Settings that cannot be read (the browser was closed, the database does not
+// answer) are not "self": the trusted certificate stays in use.
+func TestUnreadCertSettings(t *testing.T) {
+	e := newEnv(t)
+	e.srv.DataDir = t.TempDir()
+	e.srv.Certs = NewCerts(e.srv.DataDir, selfSigned(t), slog.New(slog.DiscardHandler))
+	ca := newTestCA(t)
+	now := time.Now()
+	c, k := ca.leaf(t, []string{"vault.example.com"}, now.Add(-time.Hour), now.AddDate(0, 6, 0))
+	if err := e.srv.Certs.saveCert(c, k); err != nil {
+		t.Fatal(err)
+	}
+	upload := CertSettings{Mode: "upload", Hostname: "vault.example.com"}
+	if err := e.st.SetSetting(t.Context(), settingCert, upload); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.Certs.apply(upload); err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if c, err := e.srv.certSettings(gone); err == nil {
+		t.Fatalf("a failed read gives %+v", c)
+	}
+	if used, err := e.srv.useRenewed(gone, upload, c, k); err == nil || used {
+		t.Fatalf("renewal over unread settings: %v %v", used, err)
+	}
+	e.srv.certBack(gone, upload)
+	if got, _ := e.srv.Certs.GetCertificate(nil); got.Leaf == nil || got.Leaf.VerifyHostname("vault.example.com") != nil {
+		t.Fatal("the trusted certificate is no longer used")
 	}
 }

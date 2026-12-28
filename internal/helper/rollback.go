@@ -200,3 +200,16 @@ func (h *Helper) stopServer(ctx context.Context) error {
 	}
 	return errors.New("the console does not stop")
 }
+
+// RollbackUnfinished tells the console user or root whether a rollback is
+// left to do: the note itself lies in a folder only root can read, so the
+// last result says it too.
+func RollbackUnfinished(dataDir string) bool {
+	if _, err := os.Lstat(filepath.Join("/var/cache/passzit", RollbackFile)); err == nil {
+		return true
+	} else if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	r, err := ReadResult(dataDir)
+	return err == nil && r.Rollback
+}
