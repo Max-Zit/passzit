@@ -907,7 +907,8 @@ func changeOnDevice(method, addr, user, old, nw string) error {
 			err = errors.New("RouterOS answered")
 		}
 	case "windows":
-		err = s.Run("powershell -NoProfile -NonInteractive -EncodedCommand " + utf16Base64(windowsChange(user, old, nw)))
+		s.Stdin = strings.NewReader(windowsValues(user, old, nw))
+		err = s.Run("powershell -NoProfile -NonInteractive -EncodedCommand " + utf16Base64(windowsRead+windowsChange))
 	case "linux":
 		err = passwdOverPTY(s, out, old, nw)
 	default:
@@ -923,15 +924,21 @@ func changeOnDevice(method, addr, user, old, nw string) error {
 	return nil
 }
 
-// windowsChange is the PowerShell script of the windows method. The values
-// come from the item (in a shared vault, anyone with "Add and change"
-// rights writes them), and PowerShell takes more characters than ' as
-// quotes (‘ ’ ‚ ‛): they go in as base64 (only A–Z a–z 0–9 + / =) and are
-// decoded in the script, so no value can end a string.
-func windowsChange(user, old, nw string) string {
-	b := func(v string) string { return "'" + base64.StdEncoding.EncodeToString([]byte(v)) + "'" }
-	return "$ErrorActionPreference='Stop'; $d={param($v) [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v))}; " +
-		"([adsi]('WinNT://./' + (& $d " + b(user) + ") + ',user')).ChangePassword((& $d " + b(old) + "), (& $d " + b(nw) + "))"
+// The PowerShell script of the windows method. It holds no value: Windows
+// writes command lines (4688) and script texts (4104) into the event log
+// when auditing is on, and a password there would be readable for whoever
+// reads the log. The values come over standard input (windowsValues), as
+// base64: no quotes, no code page and no line end can change them.
+const (
+	windowsRead = "$ErrorActionPreference='Stop'; " +
+		"$u,$o,$n=@([Console]::In.ReadLine().Split(' ') | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) }); "
+	windowsChange = "([adsi]('WinNT://./' + $u + ',user')).ChangePassword($o, $n)"
+)
+
+// windowsValues is the line windowsRead reads.
+func windowsValues(user, old, nw string) string {
+	b := func(v string) string { return base64.StdEncoding.EncodeToString([]byte(v)) }
+	return b(user) + " " + b(old) + " " + b(nw) + "\n"
 }
 
 func utf16Base64(s string) string {

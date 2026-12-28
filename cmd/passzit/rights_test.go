@@ -35,15 +35,11 @@ func TestWindowsQuotes(t *testing.T) {
 	if dev.password() != "New-Pass-2" {
 		t.Fatalf("the device has %q", dev.password())
 	}
-	ps := windowsChange("admin", old, "New-Pass-2")
-	for _, r := range "‘’‚‛" {
-		if strings.ContainsRune(ps, r) {
-			t.Fatalf("a quote character reached the script: %s", ps)
-		}
+	// the values go in as base64 on one line, never into the script
+	if v := windowsValues("admin", old, "New-Pass-2"); strings.Trim(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \n") != "" || strings.Count(v, " ") != 2 || strings.Count(v, "\n") != 1 {
+		t.Fatalf("values %q", v)
 	}
-	if strings.Contains(ps, "Remove-Item") {
-		t.Fatal("the value is in the script as text")
-	}
+	ps := windowsRead + windowsChange
 	// the script is sent as UTF-16 base64 (what -EncodedCommand reads)
 	raw, _ := base64.StdEncoding.DecodeString(utf16Base64(ps))
 	u := make([]uint16, len(raw)/2)
