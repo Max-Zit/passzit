@@ -408,8 +408,16 @@ async function showMain() {
     el("a", { href: "#", onclick: (e) => { e.preventDefault(); openVault(); } }, t("Open the web vault")),
     el("button", { type: "button", class: "iconbtn", title: t("Reload"), "aria-label": t("Reload"), onclick: async () => { await bg("sync"); showMain(); } }, icon("refresh"))));
   // Enter fills the best one (with the question, if it needs one)
-  if (best && !p.pending.length && !(p.older || []).length) best.focus({ preventScroll: true });
+  if (best && !p.pending.length && !(p.older || []).length) { best.focus({ preventScroll: true }); focusedAt = performance.now(); }
 }
+
+// An Enter that is still held down or was meant for the page must not fill:
+// the list just appeared under it.
+let focusedAt = 0;
+window.addEventListener("keydown", (ev) => {
+  if ((ev.key !== "Enter" && ev.key !== " ") || !(ev.target instanceof Element) || !ev.target.matches("button.fill")) return;
+  if (ev.repeat || performance.now() - focusedAt < 500) { ev.preventDefault(); ev.stopPropagation(); }
+}, true);
 
 // shortcut is the key that fills without this window ("": none is set).
 async function shortcut() {

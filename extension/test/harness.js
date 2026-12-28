@@ -193,33 +193,86 @@ const SEEN = [
   ["cut by a placed parent", "<div style='height:0;overflow:hidden;position:relative'><div style='position:absolute;top:50px'><input name=a></div></div>", ""],
   ["further down in a part that scrolls", "<div style='height:200px;overflow:auto'><div style='height:900px'></div><input name=a></div>", "a"],
   ["under a banner over the page", "<input name=a><div style='position:fixed;inset:0;background:#fff'>Cookies?</div>", "a"],
+  ["see-through twice", "<div style='filter:opacity(0.2) blur(0px) opacity(0.2)'><input name=a></div>", ""],
+  ["an empty mask", "<div style='-webkit-mask-image:linear-gradient(transparent,transparent);mask-image:linear-gradient(transparent,transparent)'><input name=a></div>", ""],
+  ["a fading mask", "<div style='-webkit-mask-image:linear-gradient(black,transparent);mask-image:linear-gradient(black,transparent)'><input name=a></div>", "a"],
+  ["fixed inside a cut parent that holds it (will-change)", "<div style='height:0;overflow:hidden;will-change:transform'><div style='position:fixed;top:50px'><input name=a></div></div>", ""],
+  ["fixed inside a cut parent that holds it (translate)", "<div style='height:0;overflow:hidden;translate:1px'><div style='position:fixed;top:50px'><input name=a></div></div>", ""],
+  ["fixed inside a cut parent that holds it (backdrop-filter)", "<div style='height:0;overflow:hidden;backdrop-filter:blur(1px)'><div style='position:fixed;top:50px'><input name=a></div></div>", ""],
+  ["parent without a box", "<div style='display:contents;overflow:hidden'><input name=a></div>", "a"],
+  ["cut only sideways", "<div style='height:0;overflow-x:clip'><input name=a></div>", "a"],
+  ["cut only sideways, and out there", "<div style='width:200px;overflow-x:clip'><input name=a style='margin-left:300px'></div>", ""],
+  ["a slanted part below the window", "<div style='height:3000px'></div><div style='clip-path:polygon(0 0,100% 10%,100% 100%,0 90%);padding:60px'><input name=a></div>", "a"],
+  ["a round part below the window", "<div style='height:3000px'></div><div style='clip-path:inset(0 round 12px);padding:60px'><input name=a></div>", "a"],
+  ["behind an open dialog", "<input name=a><dialog id=d>Cookies?</dialog>", "a"],
+  ["in a part switched off for a dialog", "<div inert><input name=a></div>", "a"],
   ["label over the field", "<div style='position:relative'><input name=a id=a><label for=a style='position:absolute;left:4px;top:2px'>E-mail address of yours</label></div>", "a"],
 ];
 const F = (x) => "<form>" + x + "</form>";
 const CLEAR = [
   ["one-time-code", F("<input name=x autocomplete=one-time-code>"), "x"],
-  ["a clear name", F("<input name=userOtpCode>"), "userOtpCode"],
-  ["a clear label", F("<label>2FA code <input name=x></label>"), "x"],
-  ["six boxes", F("<input name=a maxlength=1><input name=b maxlength=1><input name=c maxlength=1><input name=d maxlength=1><input name=e maxlength=1><input name=f maxlength=1>"), "a,b,c,d,e,f"],
-  ["four boxes", F("<input name=a maxlength=1><input name=b maxlength=1><input name=c maxlength=1><input name=d maxlength=1>"), ""],
-  ["only called code", F("<label>Code <input name=code></label>"), ""],
+  ["a clear name", "<h1>Sign in</h1>" + F("<input name=userOtpCode>"), "userOtpCode"],
+  ["a clear label", "<h1>Sign in</h1>" + F("<label>2FA code <input name=x></label>"), "x"],
+  ["six boxes", "<h1>Sign in</h1>" + F("<input name=a maxlength=1><input name=b maxlength=1><input name=c maxlength=1><input name=d maxlength=1><input name=e maxlength=1><input name=f maxlength=1>"), "a,b,c,d,e,f"],
+  ["four boxes", "<h1>Sign in</h1>" + F("<input name=a maxlength=1><input name=b maxlength=1><input name=c maxlength=1><input name=d maxlength=1>"), ""],
+  ["only called code", "<h1>Sign in</h1>" + F("<label>Code <input name=code></label>"), ""],
   ["only called token or kod", F("<input name=token>") + F("<input name=kod>"), ""],
   ["a coupon", F("<label>Coupon code <input name=otp></label>"), ""],
   ["a postal code", F("<label>Postal code <input name=x inputmode=numeric maxlength=5></label>"), ""],
   ["by SMS", F("<p>We sent a code to your phone</p><p>SMS code</p><input name=x autocomplete=one-time-code>"), ""],
   ["by e-mail", F("<p>Enter the code we have sent to your e-mail address.</p><input name=x autocomplete=one-time-code>"), ""],
   ["by SMS in Serbian", F("<p>Poslali smo kod na va\u0161 telefon</p><input name=x autocomplete=one-time-code>"), ""],
-  ["the app, SMS as another way", F("<p>Enter the code of your authenticator app.</p><input name=x autocomplete=one-time-code><a>Send a code by SMS instead</a>"), "x"],
+  ["the app, SMS as another way", F("<p>Enter the code of your authenticator app.</p><input name=x autocomplete=one-time-code><a>Send a code by SMS instead</a>"), ""],
   ["two candidates", F("<input name=x autocomplete=one-time-code><input name=otp>"), ""],
   ["filled already", F("<input name=x autocomplete=one-time-code value=12>"), ""],
   ["a password of another form", F("<input name=x autocomplete=one-time-code>") + F("<input type=password name=p>"), ""],
   ["a new password beside it", F("<input name=x autocomplete=one-time-code><input type=password name=p autocomplete=new-password>"), ""],
-  ["the password of the same form", F("<input type=password name=p><input name=x autocomplete=one-time-code>"), "x"],
+  ["user and password of the same form", F("<label>E-mail <input name=user></label><input type=password name=p><input name=x autocomplete=one-time-code>"), "x"],
+  ["only a password beside it", F("<input type=password name=p><input name=x autocomplete=one-time-code>"), ""],
+  ["a new e-mail address with password and code", F("<label>New e-mail address <input name=mail></label><input type=password name=p><input name=x autocomplete=one-time-code>"), ""],
+  // what an independent review found
+  ...[["en", "Turn off 2-step verification"], ["en", "Turning off two-factor authentication"], ["pt", "Desativar a verifica\u00e7\u00e3o em duas etapas"], ["pt", "Desligar a autentica\u00e7\u00e3o de dois fatores"],
+    ["nl", "Tweestapsverificatie uitschakelen"], ["nl", "Zet verificatie in twee stappen uit"], ["ru", "\u041e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u0434\u0432\u0443\u0445\u0444\u0430\u043a\u0442\u043e\u0440\u043d\u0443\u044e \u0430\u0443\u0442\u0435\u043d\u0442\u0438\u0444\u0438\u043a\u0430\u0446\u0438\u044e"],
+    ["sr", "Isklju\u010di dvofaktorsku prijavu"], ["pl", "Wy\u0142\u0105cz logowanie dwuetapowe"], ["de", "Zwei-Faktor-Anmeldung ausschalten"], ["ja", "\u4e8c\u6bb5\u968e\u8a8d\u8a3c\u3092\u7121\u52b9\u306b\u3059\u308b"],
+    ["en", "Approve payments"], ["en", "Confirm transfers"], ["de", "Zahlungsfreigabe"], ["de", "Ihre \u00dcberweisung best\u00e4tigen"], ["en", "Send 500 EUR to Bob"], ["en", "Withdrawal of $20.00"],
+    ["ru", "\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u043f\u043b\u0430\u0442\u0451\u0436"], ["en", "Check your email for a 6-digit code"], ["en", "We texted you a code"], ["en", "Text messages: enter your code"],
+    ["ru", "\u041a\u043e\u0434 \u0438\u0437 \u0421\u041c\u0421"], ["ru", "\u041c\u044b \u043e\u0442\u043f\u0440\u0430\u0432\u0438\u043b\u0438 \u0432\u0430\u043c \u043a\u043e\u0434"], ["nl", "We hebben je een code gestuurd"], ["tr", "Telefonunuza bir kod g\u00f6nderdik"],
+    ["en", "Change your password"], ["en", "Security settings"], ["en", "Set up your authenticator app"]].flatMap(([l, x]) => [
+    ["heading (" + l + ") " + x, "<h1>" + x + "</h1>" + F("<input name=x autocomplete=one-time-code>"), ""],
+    ["beside the form (" + l + ") " + x, "<div><p>" + x + "</p>" + F("<label>User <input name=user></label><input type=password name=p><input name=x autocomplete=one-time-code>") + "</div>", ""],
+    ["with a sign-in word (" + l + ") " + x, "<h1>Log in</h1><p>" + x + "</p>" + F("<input name=otp>"), ""]]),
+  ["SMS on a page that also names an app", "<h1>Sign in</h1><p>Enter the code from the SMS or your authenticator app</p>" + F("<input name=x autocomplete=one-time-code>"), ""],
+  ["a recovery code", "<h1>Log in</h1>" + F("<input name=2fa_recovery_code>"), ""],
+  ["a backup code by its label", "<h1>Log in</h1>" + F("<label>Backup code <input name=x autocomplete=one-time-code></label>"), ""],
+  // sign-ins that must keep working
+  ["a name only, on a page that speaks of the sign-in", "<h1>Log in</h1>" + F("<label>Two-factor code <input name=otp></label>"), "otp"],
+  ["a name only, nothing about a sign-in", "<h1>Welcome</h1>" + F("<label>Two-factor code <input name=otp></label>"), ""],
+  ["GitHub", "<h1>Two-factor authentication</h1>" + F("<label>Authentication code</label><input name=app_otp autocomplete=one-time-code><p>Open your two-factor authenticator (TOTP) app or browser extension to view your authentication code.</p>"), "app_otp"],
+  ["German", "<h1>Anmeldung</h1>" + F("<p>Geben Sie die 6 Zahlen aus Ihrer Authenticator-App ein.</p><input name=otp>"), "otp"],
+  ["Serbian", "<h1>Prijava</h1>" + F("<p>Unesite kod iz aplikacije.</p><input name=otp>"), "otp"],
+  ["Japanese", "<h1>\u30ed\u30b0\u30a4\u30f3</h1>" + F("<input name=otp>"), "otp"],
+  ["Russian", "<h1>\u0412\u043e\u0439\u0442\u0438</h1>" + F("<input name=otp>"), "otp"],
+  ["menus and other places do not count", "<nav>Payments Settings Transfers</nav><h1>Sign in</h1>" + F("<input name=otp>") + "<footer>E-mail support, pay online</footer>", "otp"],
+  ["PayPal", "<h1>PayPal: Log in</h1>" + F("<input name=otp>"), "otp"],
   ["switching the second factor off", "<h1>Disable two-factor authentication</h1>" + F("<input name=x autocomplete=one-time-code>"), ""],
   ["a new key being set up", F("<p>Scan the QR code with your authenticator app, then enter the code</p><input name=x autocomplete=one-time-code>"), ""],
   ["a payment", "<h1>Confirm the transfer</h1>" + F("<input name=x autocomplete=one-time-code>"), ""],
   ["a card", F("<input name=x autocomplete=one-time-code><input autocomplete=cc-number>"), ""],
   ["hidden", "<div style='opacity:0'>" + F("<input name=x autocomplete=one-time-code>") + "</div>", ""],
+];
+
+// Which text field before the password is the user name.
+const P = "<input type=password name=p>";
+const USERS = [
+  ["a short customer number, login", F("<input name=login inputmode=numeric maxlength=8>" + P), "login"],
+  ["a short customer number, nif", F("<input name=nif inputmode=numeric maxlength=8>" + P), "nif"],
+  ["a short customer number, konto", F("<label>Konto <input name=konto inputmode=numeric maxlength=6></label>" + P), "konto"],
+  ["user name before a short number", F("<input name=user><input name=n inputmode=numeric maxlength=6>" + P), "user"],
+  ["a text before a short number", F("<input name=who><input name=n inputmode=numeric maxlength=6>" + P), "who"],
+  ["a code alone", F("<label>Code <input name=x inputmode=numeric maxlength=6></label>" + P), ""],
+  ["a one-time code alone", F("<input name=x autocomplete=one-time-code>" + P), ""],
+  ["a customer code", F("<input name=customerCode>" + P), "customerCode"],
+  ["an e-mail address before a code", F("<input name=m type=email><input name=otp>" + P), "m"],
 ];
 
 // fillingSteps: what is filled where, and the one-time code that follows.
@@ -234,18 +287,22 @@ async function fillingSteps(login, siteTab) {
     }
     const [r] = await api.scripting.executeScript({ target: { tabId: t1.id }, func: (h, w) => {
       document.body.innerHTML = h;
-      const list = w === "seen" ? [...document.querySelectorAll("input")].filter(globalThis.pzFields.visible) : (globalThis.pzFields.clearCode() || { fields: [] }).fields;
+      const d = document.querySelector("dialog");
+      if (d) d.showModal();
+      const f = globalThis.pzFields, pass = document.querySelector("[name=p]");
+      const list = w === "user name" ? [f.userField(f.usable().filter((i) => f.textual(i) && (pass.compareDocumentPosition(i) & 2)).reverse())].filter(Boolean) : w === "seen" ? [...document.querySelectorAll("input")].filter(globalThis.pzFields.visible) : (globalThis.pzFields.clearCode(undefined, true) || { fields: [] }).fields;
       const size = innerWidth + "x" + innerHeight;
       return [list.map((i) => i.name).join(","), size];
     }, args: [html, what] });
     if (r.error) step("fields: script", false, r.error.message || JSON.stringify(r.error));
     return r.result;
   };
-  for (const [list, what] of [[SEEN, "seen"], [CLEAR, "code"]]) {
+  for (const [list, what, url] of [[SEEN, "seen"], [CLEAR, "code"], [USERS, "user name"], [SEEN, "seen", at("/blank") + "?quirks=1"]]) {
+    if (url) await go(t1, url);
     const bad = [];
     let size = "";
     for (const [name, html, want] of list) { const [got, s] = (await probe(html, what)) || ["no answer"]; size = s; if (got !== want) bad.push(name + ": " + (got || "none")); }
-    step("fields: " + what, !bad.length, bad.join("; ") + " (window " + size + ", " + list.length + " pages)");
+    step("fields: " + what + (url ? " (page without a doctype)" : ""), !bad.length, bad.join("; ") + " (window " + size + ", " + list.length + " pages)");
   }
   // the popup showed another website than the tab has now
   const gone = await bg("fill", { id: login.id, tabId: siteTab.id, origin: "https://elsewhere.example" }).then(() => "filled", (e) => e.message);
@@ -345,6 +402,13 @@ if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") =
   const all = await bg("search", { q: "" });
   step("items synced", all.items.length === 3 + extra, all.items.map((i) => i.name).join(","));
   const login = all.items.find((i) => i.name === "Test site");
+  // a login somebody saved in a shared vault for this very page does not get
+  // in front of the user's own one of the site
+  const planted = await openTab(site.replace("/login", "/signup"));
+  await api.tabs.update(planted.id, { active: true });
+  const order = ((await bg("page")).matches || []).map((x) => x.name + (x.vault ? " in " + x.vault : ""));
+  step("the own login before one of a shared vault for this very page", order.length === 2 && order[0] === "Test site" && order[1] === "Team signup in Team", order.join(","));
+  await api.tabs.remove(planted.id).catch(() => {});
   // fill on the right site
   const tab = await openTab(site);
   await attempt("fill", () => bg("fill", { id: login.id, tabId: tab.id }).then((r) => JSON.stringify(r)));
@@ -459,6 +523,34 @@ if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") =
   for (let i = 0; i < 3; i++) both.push([((await bg("fillBest").catch((e) => ({ id: e.message }))) || {}).id, /user=([^&]*)/.exec(await valuesIn(devTab.id))[1]]);
   step("shortcut: the best of several, then the next one", JSON.stringify(both) === JSON.stringify([[webReport.id, "report"], [webAdmin.id, "admin"], [webReport.id, "report"]]), JSON.stringify(both));
   step("the list has the same one on top", (await bg("page")).matches[0].id === webReport.id);
+  // at the step for the code the same login stays, however often it is pressed
+  await api.tabs.update(devTab.id, { url: other.replace("/login", "/code") });
+  await loaded(devTab.id);
+  const same = [];
+  for (let i = 0; i < 3; i++) same.push((await bg("fillBest").catch((e) => ({ id: e.message }))).id);
+  step("shortcut: the login stays the same at the code", same.every((x) => x === webReport.id), same.join(","));
+  // a press that filled nothing does not count
+  await api.tabs.update(devTab.id, { url: other.replace("/login", "/blank") });
+  await loaded(devTab.id);
+  const none = await bg("fillBest").then(() => "filled", (e) => e.message);
+  await api.scripting.executeScript({ target: { tabId: devTab.id }, func: () => { document.body.innerHTML = "<form><input name=user><input type=password name=pass></form>"; } });
+  const then = (await bg("fillBest").catch((e) => ({ id: e.message }))).id;
+  step("shortcut: a press that filled nothing does not count", none !== "filled" && then === webReport.id, none + " " + then);
+  // the popup: a held or too early Enter does not fill
+  await api.tabs.update(devTab.id, { url: other });
+  await loaded(devTab.id);
+  const pop = await api.tabs.create({ url: api.runtime.getURL("popup.html"), active: false });
+  let fillBtn = null;
+  for (let i = 0; i < 1000 && !fillBtn; i++) {
+    await bg("status"); // (no timer: this tab is in the background, where a second is the shortest)
+    const v = api.extension.getViews().find((x) => x.location.pathname === "/popup.html");
+    fillBtn = v && v.document.querySelector("button.fill");
+  }
+  const press = (repeat) => { const ev = new fillBtn.ownerDocument.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, repeat }); fillBtn.dispatchEvent(ev); return ev.defaultPrevented; };
+  const early = fillBtn && press(false);
+  await sleep(700);
+  step("popup: Enter too early or held down does nothing", fillBtn && early && press(true) && !press(false), String(early));
+  await api.tabs.remove(pop.id).catch(() => {});
   // the login changed after the Fill: its code does not follow
   await api.tabs.update(devTab.id, { url: other });
   await loaded(devTab.id);

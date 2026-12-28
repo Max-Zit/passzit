@@ -130,7 +130,10 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 	mux.HandleFunc("/testsite/step", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testStepPage) })
 	mux.HandleFunc("/testsite/confirm", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testConfirmPage) })
 	mux.HandleFunc("/testsite/blank", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>Blank</title>`)
+		if r.FormValue("quirks") == "" { // (without a doctype browsers measure in another way)
+			_, _ = io.WriteString(w, "<!doctype html>")
+		}
+		_, _ = io.WriteString(w, `<html><head><meta charset="utf-8"><title>Blank</title></head><body></body></html>`)
 	})
 	mux.HandleFunc("/testsite/open", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

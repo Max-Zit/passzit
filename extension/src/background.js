@@ -590,9 +590,11 @@ function matchesFor(url) {
     if (best) out.push(Object.assign(summary(it, best, url), { exact: same, near, own: it.vault_id === S.personal, savedHost: saved, localNet: best === "host" && localNet(url) }));
   }
   // the best one first, the shortcut takes it: saved for this very address,
-  // with credentials, for this very page, last filled here, of the own vault
+  // with credentials, last filled here by this user, of the own vault, for
+  // this very page. (The page counts last: a member of a shared vault could
+  // save a login for it to get in front of the user's own.)
   const last = S.last[(parse(url) || {}).origin];
-  const rank = (m) => [m.exact, !(m.creds && m.creds.ask), m.match === "host", m.near === 2, m.id === last, m.own].map((x) => (x ? "0" : "1")).join("");
+  const rank = (m) => [m.exact, !(m.creds && m.creds.ask), m.match === "host", m.id === last, m.own, m.near === 2].map((x) => (x ? "0" : "1")).join("");
   return out.map((m) => [rank(m), m]).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : 0) || x.name.localeCompare(y.name, undefined, { sensitivity: "base" }) || x.id.localeCompare(y.id)).map(([, m]) => m);
 }
 
@@ -659,7 +661,7 @@ function pzFill(expectedOrigin, username, password, code) {
   // location.origin comes from the address; self.origin is the document's
   // real origin ("null" for a sandboxed page, which gets nothing)
   if (location.origin !== expectedOrigin || self.origin !== expectedOrigin) return { ok: false, reason: "origin" };
-  const { usable, textual, sureCode, maybeCode, clearCode, putCode, setValue } = globalThis.pzFields;
+  const { usable, textual, codeWord, userField, clearCode, putCode, setValue } = globalThis.pzFields;
   const inputs = usable();
   const pw = inputs.filter((i) => i.type === "password");
   const looksUser = (i) => i.type === "email" || /username|email/.test(i.autocomplete || "") ||
@@ -686,13 +688,12 @@ function pzFill(expectedOrigin, username, password, code) {
   if (target) {
     const scope = target.form ? inputs.filter((i) => i.form === target.form) : inputs;
     // (a user name never goes into a field for a one-time code)
-    const before = scope.filter((i) => i !== target && textual(i) && !sureCode(i) && (target.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING)).reverse();
-    user = before.find((i) => looksUser(i) && !maybeCode(i)) || before.find((i) => !maybeCode(i)) || null;
+    user = userField(scope.filter((i) => i !== target && textual(i) && (target.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING)).reverse());
   } else {
-    user = inputs.find((i) => textual(i) && looksUser(i) && !maybeCode(i)) || null; // a page that asks for the user name first
+    user = inputs.find((i) => textual(i) && looksUser(i) && !codeWord(i)) || null; // a page that asks for the user name first
   }
   // all on one page: the code goes along when its field is certain
-  const hit = target && password && code ? clearCode(target.form) : null;
+  const hit = target && password && code ? clearCode(target.form, true) : null;
   if (user && username) setValue(user, username);
   if (target && password) setValue(target, password);
   const done = putCode(hit, code);
@@ -727,7 +728,7 @@ async function waitingCode() {
 async function watchCode(w) {
   for (let i = 0; i < 3; i++) {
     try {
-      const r = await inPage(w.tab, pzWatchCode, [w.origin, Math.max(0, w.until - Date.now())]);
+      const r = await inPage(w.tab, pzWatchCode, [w.origin, Math.max(0, w.until - Date.now()), w.pages <= 1]);
       if (r !== "watching") await dropCode();
       return;
     } catch (e) { await new Promise((res) => setTimeout(res, 300)); } // Firefox: not yet
@@ -735,14 +736,14 @@ async function watchCode(w) {
   await dropCode();
 }
 
-function pzWatchCode(origin, ms) {
+function pzWatchCode(origin, ms, after) {
   if (location.origin !== origin || self.origin !== origin) return "away";
   if (globalThis.pzCodeStop) globalThis.pzCodeStop();
   const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
   let timer = 0;
   const look = () => {
     timer = 0;
-    if (!globalThis.pzFields.clearCode()) return;
+    if (!globalThis.pzFields.clearCode(undefined, after)) return;
     stop();
     ext.runtime.sendMessage({ type: "codeField" }).catch(() => {});
   };
@@ -758,10 +759,10 @@ function pzWatchCode(origin, ms) {
 }
 
 // pzPutCode fills the code and says so in the page for a moment.
-function pzPutCode(origin, code, note) {
+function pzPutCode(origin, code, note, after) {
   if (location.origin !== origin || self.origin !== origin) return false;
   const { clearCode, putCode } = globalThis.pzFields;
-  if (!putCode(clearCode(), code)) return false;
+  if (!putCode(clearCode(undefined, after), code)) return false;
   const host = document.createElement("div");
   const box = document.createElement("div");
   box.textContent = note;
@@ -789,7 +790,7 @@ async function codeField(sender) {
     if ((it.from ? it.from.ref : "") !== w.ref || (it.from ? it.from.it.revision : 0) !== w.fromRev) return false;
     const code = await currentCode(it);
     if (!code || !S.keys) return false;
-    if (!(await inPage(w.tab, pzPutCode, [w.origin, code, t("PassZit filled in the one-time code.")]))) return false;
+    if (!(await inPage(w.tab, pzPutCode, [w.origin, code, t("PassZit filled in the one-time code."), w.pages <= 1]))) return false;
     // the popup put the code on the clipboard: not needed any more
     const { pzClipKind } = await api.storage.session.get("pzClipKind").catch(() => ({}));
     if (pzClipKind === "totp") { await api.alarms.clear("pz-clip"); await clearClipboard(); }
@@ -832,7 +833,8 @@ async function fill(id, tabId, anyHost, use, target, origin) {
   await noteLast(page.origin, id);
   await dropCode();
   if (r.pass && !r.code && here && it.data.login.totp && S.keys && consoleSecure(new URL(page.origin)) && (await settings()).fillCode !== false) {
-    const w = { tab: tab.id, origin: page.origin, id, rev: it.base.revision, ref: it.from ? it.from.ref : "", fromRev: it.from ? it.from.it.revision : 0, until: Date.now() + CODE_MS };
+    const w = { tab: tab.id, origin: page.origin, id, rev: it.base.revision, ref: it.from ? it.from.ref : "", fromRev: it.from ? it.from.it.revision : 0, until: Date.now() + CODE_MS,
+      pages: tab.status === "loading" ? -1 : 0 }; // pages loaded since then: 1 is the one after the login
     await api.storage.session.set({ pzCode: w });
     watchCode(w).catch(() => {});
   }
@@ -1150,11 +1152,9 @@ async function pendingOpen() {
   return pzOpen || null;
 }
 
-async function openUnlockWindow(p) {
+async function openUnlockWindow(p, old) {
   // a window left from an expired request names another device: closed
-  const old = await pendingOpen();
   if (old && old.window) api.windows.remove(old.window).catch(() => {});
-  await api.storage.session.set({ pzOpen: p });
   const w = await api.windows.create({ url: api.runtime.getURL("popup.html?unlock=open&open=" + p.id), type: "popup", width: 380, height: 560 }).catch(() => null);
   const cur = await pendingOpen();
   if (!cur || cur.id !== p.id) return; // answered already
@@ -1660,8 +1660,10 @@ const handlers = {
   },
   async unlocked(msg) {
     syncPairScript().catch(() => {});
+    // (both at once: ready() locks when they do not belong together)
+    const account = accountOf(await settings());
     S.keys = { accountKey: pz.unb64u(msg.keys.a), privateKey: pz.unb64u(msg.keys.p), publicKey: pz.unb64u(msg.keys.u) };
-    S.account = accountOf(await settings());
+    S.account = account;
     const open = still();
     // the server's policy allows 0–480 minutes (0: no automatic lock) and
     // 5–600 seconds; anything else (missing, damaged) gets safe defaults
@@ -2099,7 +2101,10 @@ const handlers = {
       opening = true; // two at once: one window
       try {
         if (await pendingOpenLive()) return { taken: true };
-        await openUnlockWindow({ id: pz.b64u(pz.random(12)), req, origin: page.origin, device, tabId: tab, at: Date.now() });
+        // the console waits only a moment for the answer: the window follows
+        const p = { id: pz.b64u(pz.random(12)), req, origin: page.origin, device, tabId: tab, at: Date.now() }, old = await pendingOpen();
+        await api.storage.session.set({ pzOpen: p });
+        openUnlockWindow(p, old).catch(() => {});
       } finally { opening = false; }
       return { taken: true };
     }
@@ -2134,6 +2139,14 @@ api.alarms.onAlarm.addListener(async (a) => {
 // Without such a login, or when it needs an answer, the popup opens.
 let cycle = null; // { tab, url, ids, n, at }
 
+// pzStep tells what the page asks for: "password", "code" or "user".
+function pzStep() {
+  const { usable, textual, codeWord } = globalThis.pzFields;
+  const all = usable();
+  if (all.some((i) => i.type === "password")) return "password";
+  return all.some((i) => (textual(i) || i.type === "number") && codeWord(i)) ? "code" : "user";
+}
+
 async function fillBest() {
   const popup = async () => { await api.action.openPopup().catch(() => {}); return { popup: true }; };
   if (!S.keys) return popup();
@@ -2141,13 +2154,19 @@ async function fillBest() {
   const url = await tabURL(tab);
   let ids = (url ? matchesFor(url) : []).filter((x) => x.exact && !(x.creds && x.creds.ask)).map((x) => x.id);
   if (!ids.length) return popup();
+  // the next one only where a login starts: at the step for the code (and
+  // while one waits on a page without a password) it stays the same login
+  const w = await waitingCode(), here = !!w && w.tab === tab.id;
+  const step = await inPage(tab.id, pzStep, []).catch(() => "");
+  const start = step === "password" || (step === "user" && !here);
+  if (!start && here && ids.includes(w.id)) ids = [w.id];
   let n = 0;
-  if (cycle && cycle.tab === tab.id && cycle.url === url && Date.now() - cycle.at < 10 * 1000 && cycle.ids.length === ids.length && cycle.ids.every((x) => ids.includes(x))) {
+  if (start && cycle && cycle.tab === tab.id && cycle.url === url && Date.now() - cycle.at < 10 * 1000 && cycle.ids.length === ids.length && cycle.ids.every((x) => ids.includes(x))) {
     ids = cycle.ids; // (the order of the first time: filling one puts it first)
     n = (cycle.n + 1) % ids.length;
   }
-  cycle = { tab: tab.id, url, ids, n, at: Date.now() };
   await fill(ids[n], tab.id);
+  cycle = { tab: tab.id, url, ids, n, at: Date.now() };
   return { id: ids[n] };
 }
 
@@ -2160,10 +2179,15 @@ api.commands.onCommand.addListener(async (cmd) => {
 api.tabs.onUpdated.addListener((id, info, tab) => {
   if (info.url || info.status === "complete") ready().then(() => tabBadge(tab)).catch(() => {});
   // the next page of a sign-in PassZit filled: does it ask for the code?
-  if (info.status === "complete") ready().then(waitingCode).then((w) => { if (w && w.tab === id) return watchCode(w); }).catch(() => {});
+  if (info.status === "complete") ready().then(waitingCode).then(async (w) => {
+    if (!w || w.tab !== id) return;
+    w.pages++;
+    await api.storage.session.set({ pzCode: w });
+    await watchCode(w);
+  }).catch(() => {});
 });
 
-api.tabs.onRemoved.addListener((id) => { waitingCode().then((w) => { if (w && w.tab === id) return dropCode(); }).catch(() => {}); });
+api.tabs.onRemoved.addListener((id) => { ready().then(waitingCode).then((w) => { if (w && w.tab === id) return dropCode(); }).catch(() => {}); });
 
 function syncAll() { syncCapture().catch(() => {}); syncPairScript().catch(() => {}); syncConsoleScript().catch(() => {}); syncPasskeyScripts().catch(() => {}); }
 api.runtime.onInstalled.addListener(syncAll);
