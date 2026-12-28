@@ -54,7 +54,10 @@ type Server struct {
 	RunningMgmt string
 	// ListenOverride: the address comes from a command-line option.
 	ListenOverride bool
-	Version        string
+	// ListenFailed is the saved address when the server could not use it and
+	// listens on RunningMgmt instead (ListenConsole).
+	ListenFailed string
+	Version      string
 	// SetupTokenFile holds the one-time token the first-run setup asks for.
 	SetupTokenFile string
 	// ProbeKey lets the health probe pass the allow-list (see probeRequest).
@@ -213,8 +216,8 @@ func (s *Server) SaveNetwork(ctx context.Context, n NetworkSettings) error {
 	return nil
 }
 
-// ResetMgmtAllowList restores the default console networks and forgets the
-// trusted proxies (CLI, for an administrator who locked themselves out).
+// ResetMgmtAllowList restores the default console networks, listens on all
+// addresses again (same port) and forgets the trusted proxies (CLI, for an administrator who locked themselves out).
 func ResetMgmtAllowList(ctx context.Context, st *store.Store) error {
 	n := defaultNetwork()
 	if err := st.GetSetting(ctx, settingNetwork, &n); err != nil {
@@ -222,6 +225,11 @@ func ResetMgmtAllowList(ctx context.Context, st *store.Store) error {
 	}
 	n.MgmtAllowed = append([]string(nil), netacl.DefaultManagement...)
 	n.TrustedProxies = nil
+	// on all addresses: the saved one may not exist on this server, or be only
+	// for the proxy that is no longer trusted
+	if _, port, err := splitListen(n.MgmtListen); err == nil {
+		n.MgmtListen = ":" + strconv.Itoa(port)
+	}
 	if n.Validate() != nil {
 		n = defaultNetwork()
 	}
