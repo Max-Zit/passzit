@@ -251,9 +251,14 @@ func (p *Page) Clock() Clock { return clockAt(time.Now()) }
 func clockAt(now time.Time) Clock {
 	_, off := now.Zone()
 	c := Clock{Text: now.Format(time.DateTime), MS: now.UnixMilli(), Off: off, Off2: off}
-	if _, end := now.ZoneBounds(); !end.IsZero() {
-		c.Turn = end.UnixMilli()
-		_, c.Off2 = end.Zone()
+	// (the end of a year can be such a bound without a change)
+	_, end := now.ZoneBounds()
+	for i := 0; i < 4 && !end.IsZero(); i++ {
+		if _, o := end.Zone(); o != off {
+			c.Turn, c.Off2 = end.UnixMilli(), o
+			break
+		}
+		_, end = end.ZoneBounds()
 	}
 	return c
 }
