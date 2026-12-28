@@ -2,10 +2,11 @@ package helper
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/max-zit/passzit/internal/store"
 )
@@ -49,8 +50,8 @@ func pgDumpArgs() []string {
 	return args
 }
 
-// resetSchema empties PassZit's part of the public schema before a
-// rollback restores the database backup into it. pg_restore --clean drops
+// resetStatements are what empties PassZit's part of the public schema before a
+// rollback restores the database backup into it. pg_restore --clean would drop
 // only what the backup has: tables a failed newer version created would
 // stay while schema_migrations goes back, and every later attempt would
 // stop at "already exists". So the relations the console's database user
@@ -59,17 +60,7 @@ func pgDumpArgs() []string {
 // dropped with CASCADE, so an object of another program that depends on a
 // PassZit table makes the rollback stop with an error instead of being
 // removed with it.
-func resetSchema(ctx context.Context, dbURL string, before map[string]bool) error {
-	c, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		return err
-	}
-	defer c.Close(ctx)
-	tx, err := c.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+func resetStatements(ctx context.Context, tx pgx.Tx, before map[string]bool) ([]string, error) {
 	var views, tabs, seqs []string
 	if before != nil {
 		known := []string{}
@@ -83,13 +74,13 @@ func resetSchema(ctx context.Context, dbURL string, before map[string]bool) erro
 				AND NOT (c.relname = ANY($1))
 			ORDER BY c.relname`, known)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for rows.Next() {
 			var kind, name string
 			if err := rows.Scan(&kind, &name); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
 			q := "public." + pgx.Identifier{name}.Sanitize()
 			switch kind {
@@ -105,7 +96,7 @@ func resetSchema(ctx context.Context, dbURL string, before map[string]bool) erro
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, t := range store.Tables() {
@@ -121,10 +112,53 @@ func resetSchema(ctx context.Context, dbURL string, before map[string]bool) erro
 	if len(seqs) > 0 {
 		stmts = append(stmts, "DROP SEQUENCE IF EXISTS "+strings.Join(seqs, ", "))
 	}
+	return stmts, nil
+}
+
+// checkDependants tries, in a transaction that is taken back, whether
+// PassZit's tables could be dropped by a rollback. A view, a foreign key or
+// another object of another program that depends on them stops that; it is
+// better known before the update than after it. The console may be running:
+// when its tables are in use for longer, the look is left out (the rehearsal
+// after the database backup finds it too).
+func checkDependants(ctx context.Context, dbURL string) error {
+	c, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer c.Close(ctx)
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '3s'`); err != nil {
+		return err
+	}
+	stmts, err := resetStatements(ctx, tx, nil)
+	if err != nil {
+		return err
+	}
 	for _, s := range stmts {
-		if _, err := tx.Exec(ctx, s); err != nil {
-			return fmt.Errorf("%s: %w", s, err)
+		_, err := tx.Exec(ctx, s)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "55P03" { // lock_not_available
+			return nil
+		}
+		if errors.As(err, &pe) && pe.Code == "2BP01" { // dependent_objects_still_exist
+			return &dependantsError{strings.ReplaceAll(pe.Detail, "\n", "; ")}
+		}
+		if err != nil {
+			return err
 		}
 	}
-	return tx.Commit(ctx)
+	return nil
+}
+
+// dependantsError names what depends on PassZit's tables.
+type dependantsError struct{ objects string }
+
+func (e *dependantsError) Error() string {
+	return "other objects in the database depend on PassZit's tables, so a failed update could not be taken back: " + e.objects +
+		". Remove them (they can be made again after the update), then install again"
 }

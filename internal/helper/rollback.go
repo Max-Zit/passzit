@@ -33,6 +33,10 @@ type rollbackJob struct {
 	Installed bool `json:"installed"`
 }
 
+// preparedPath is the note while an update runs: it stops nothing. A rollback
+// only has to give it its real name.
+func (h *Helper) preparedPath() string { return filepath.Join(h.CacheDir, "rollback-prepared.json") }
+
 func (h *Helper) rollbackPath() string { return filepath.Join(h.CacheDir, RollbackFile) }
 
 func (h *Helper) rollbackPending() bool {
@@ -40,14 +44,13 @@ func (h *Helper) rollbackPending() bool {
 	return err == nil
 }
 
-// saveRollback writes the note and makes sure it is on the disk before
-// anything is taken away.
-func (h *Helper) saveRollback(j rollbackJob) error {
+// saveNote writes a note and makes sure that it is on the disk.
+func (h *Helper) saveNote(path string, j rollbackJob) error {
 	b, err := json.MarshalIndent(j, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := h.rollbackPath() + ".tmp"
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the helper's own directory
 	if err != nil {
 		return err
@@ -60,9 +63,14 @@ func (h *Helper) saveRollback(j rollbackJob) error {
 		err = cerr
 	}
 	if err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, h.rollbackPath()); err != nil {
+	return h.renameNote(tmp, path)
+}
+
+func (h *Helper) renameNote(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
 		return err
 	}
 	if d, err := os.Open(h.CacheDir); err == nil {
@@ -81,8 +89,12 @@ var errNoNote = errors.New("the rollback could not begin")
 // not start.
 func (h *Helper) rollback(ctx context.Context, j rollbackJob) error {
 	if !j.Installed {
-		if err := h.saveRollback(j); err != nil {
-			return fmt.Errorf("%w: %v", errNoNote, err)
+		if !h.rollbackPending() {
+			if err := h.renameNote(h.preparedPath(), h.rollbackPath()); err != nil {
+				return fmt.Errorf("%w: %v", errNoNote, err)
+			}
+			// with the reason in it, when there is room for that
+			_ = h.saveNote(h.rollbackPath(), j)
 		}
 		if prev := packageFile(filepath.Join(h.CacheDir, "packages"), j.Version, j.Format); fileExists(prev) {
 			if err := h.installPackage(ctx, j.Format, j.Version, prev); err != nil {
@@ -95,9 +107,7 @@ func (h *Helper) rollback(ctx context.Context, j rollbackJob) error {
 			return fmt.Errorf("program: %w", err)
 		}
 		j.Installed = true
-		if err := h.saveRollback(j); err != nil {
-			return fmt.Errorf("note for the rollback: %w", err)
-		}
+		_ = h.saveNote(h.rollbackPath(), j) // else this part is done again
 	}
 	h.before = nil
 	if j.Before != nil {

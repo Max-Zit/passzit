@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/max-zit/passzit/internal/store"
+	"github.com/max-zit/passzit/internal/testdb"
 )
 
 // failingUpdate is a server whose update to 0.4.0 does not come up.
@@ -52,7 +58,7 @@ func TestRollbackFailsAndResumes(t *testing.T) {
 		return errors.New("pg_restore: no space left")
 	}
 	r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"})
-	if r.Status != "failed" || !strings.Contains(r.Message, "no space left") || !strings.Contains(r.Message, ".dump") {
+	if r.Status != "failed" || !strings.Contains(r.Message, "no space left") || !r.Rollback || !strings.Contains(r.Message, ".dump") {
 		t.Fatalf("result %+v", r)
 	}
 	if fs.ran("systemctl start passzit-server") || !fs.ran("systemctl start --no-block passzit-rollback.service") || !h.rollbackPending() {
@@ -111,19 +117,168 @@ func TestRollbackAfterPowerLoss(t *testing.T) {
 	}
 }
 
-// Without a note nothing is taken away.
-func TestRollbackNeedsNote(t *testing.T) {
+// The disk fills up during an update: the rollback has its note already and
+// only gives it its name. Without the note the update does not begin.
+func TestRollbackNoteReserved(t *testing.T) {
+	h, _ := failingUpdate(t)
+	seen := false
+	healthy := h.Healthy
+	h.Healthy = func(ctx context.Context) error {
+		seen = fileExists(h.preparedPath()) && !h.rollbackPending()
+		// from here no file can be written in the folder
+		if err := os.MkdirAll(h.rollbackPath()+".tmp", 0o700); err != nil {
+			t.Error(err)
+		}
+		return healthy(ctx)
+	}
+	restored := false
+	h.Restore = func(context.Context, string, string) error { restored = h.rollbackPending(); return nil }
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "rolled-back" || !seen || !restored || h.rollbackPending() {
+		t.Fatalf("result %+v, note before %v, note during %v", r, seen, restored)
+	}
+
 	h, fs := failingUpdate(t)
-	if err := os.MkdirAll(h.rollbackPath()+".tmp", 0o700); err != nil { // a folder in the way
+	if err := os.MkdirAll(h.preparedPath()+".tmp", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	h.Restore = func(context.Context, string, string) error { t.Error("restored"); return nil }
-	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "failed" || !strings.Contains(r.Message, "could not begin") {
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "failed" || !strings.Contains(r.Message, "nothing was changed") {
 		t.Fatalf("result %+v", r)
 	}
-	if !fs.ran("systemctl start passzit-server") {
+	if fs.ran("apt-get") || !fs.ran("systemctl start passzit-server") {
 		t.Fatalf("commands %v", fs.cmds)
 	}
+}
+
+// What a rollback could not do is known before anything changes.
+func TestUpdateNeedsWorkingRollback(t *testing.T) {
+	h, fs := failingUpdate(t)
+	h.Check = func(context.Context, string) error { return &dependantsError{"view report depends on table users"} }
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "not-started" || !strings.Contains(r.Message, "view report depends on table users") || fs.ran("systemctl stop") {
+		t.Fatalf("dependants: %+v %v", r, fs.cmds)
+	}
+	h.Check = nil
+	h.Rehearse = func(context.Context, string, string) error { return errors.New("psql: unrecognized parameter") }
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "failed" || !strings.Contains(r.Message, "nothing was changed") || fs.ran("apt-get") || !fs.ran("systemctl start passzit-server") {
+		t.Fatalf("rehearsal: %+v %v", r, fs.cmds)
+	}
+	run := h.Run
+	h.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "psql" {
+			return nil, errors.New("not found")
+		}
+		return run(ctx, name, args...)
+	}
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.4.0"}); r.Status != "not-started" || !strings.Contains(r.Message, "postgresql-client") {
+		t.Fatalf("no psql: %+v", r)
+	}
+}
+
+func TestCheckDependants(t *testing.T) {
+	ctx := t.Context()
+	dbURL := testdb.URL(t)
+	s, err := store.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	c, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	count := func() (n int) {
+		t.Helper()
+		if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	full := count()
+	if err := checkDependants(ctx, dbURL); err != nil || count() != full {
+		t.Fatalf("nothing depends: %v, %d of %d relations left", err, count(), full)
+	}
+	for _, x := range []struct{ make, drop, name string }{
+		{`CREATE SCHEMA other; CREATE VIEW other.report AS SELECT email FROM users`, `DROP SCHEMA other CASCADE`, "other.report"},
+		{`CREATE TABLE notes(id int, u bigint REFERENCES users(id))`, `DROP TABLE notes`, "notes"},
+	} {
+		if _, err := c.Exec(ctx, x.make); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkDependants(ctx, dbURL); err == nil || !strings.Contains(err.Error(), x.name) {
+			t.Fatalf("%s: %v", x.name, err)
+		}
+		if _, err := c.Exec(ctx, x.drop); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the console is busy: the update is not held up
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT count(*) FROM users`); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDependants(ctx, dbURL); err != nil {
+		t.Fatalf("tables in use: %v", err)
+	}
+}
+
+// pg_restore 17 sets transaction_timeout, which a server before 17 refuses.
+func TestCopySQL(t *testing.T) {
+	const in = "--\n-- PostgreSQL database dump\n\\restrict abc\nSET statement_timeout = 0;\nSET transaction_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n" +
+		"SET default_table_access_method = heap;\n\nCREATE TABLE public.users (\n    id bigint\n);\nCOPY public.users (a) FROM stdin;\nSET transaction_timeout = 0;\n\\.\n"
+	known := map[string]bool{"statement_timeout": true, "default_table_access_method": true}
+	var out bytes.Buffer
+	if err := copySQL(&out, strings.NewReader(in), known); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(in, "SET transaction_timeout = 0;\n", "", 1); out.String() != want {
+		t.Fatalf("got\n%s", out.String())
+	}
+	known["transaction_timeout"] = true
+	out.Reset()
+	if err := copySQL(&out, strings.NewReader(in), known); err != nil || out.String() != in {
+		t.Fatalf("a server that knows it: %v\n%s", err, out.String())
+	}
+}
+
+func TestHeldPackage(t *testing.T) {
+	h, fs := newHelper(t)
+	h.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dpkg-query" {
+			return []byte("hold ok installed 0.3.0"), nil
+		}
+		return fs.run(ctx, name, args...)
+	}
+	if err := h.installPackage(t.Context(), "deb", "0.4.0", "/x.deb"); err != nil || !fs.ran("--allow-change-held-packages") {
+		t.Fatalf("%v %v", err, fs.cmds)
+	}
+}
+
+// resetSchema runs the statements that empty PassZit's part of a database.
+func resetSchema(ctx context.Context, dbURL string, before map[string]bool) error {
+	c, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return err
+	}
+	defer c.Close(ctx)
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stmts, err := resetStatements(ctx, tx, before)
+	if err != nil {
+		return err
+	}
+	for _, s := range stmts {
+		if _, err := tx.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func TestInterruptedPackage(t *testing.T) {

@@ -76,6 +76,21 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	if err := update.Download(ctx, hc, source, req.Version, *f, pkg); err != nil {
 		return fail("%v", err)
 	}
+	// Before the console stops: could a failed update be taken back?
+	for _, prog := range []string{"pg_dump", "pg_restore", "psql"} {
+		if _, err := h.Run(ctx, prog, "--version"); err != nil {
+			return fail("%s does not run (package postgresql-client): %v", prog, err)
+		}
+	}
+	check, rehearse := checkDependants, h.rehearseRestore
+	if h.Dump != nil { // tests
+		check, rehearse = h.Check, h.Rehearse
+	}
+	if check != nil {
+		if err := check(ctx, env["PASSZIT_DB"]); err != nil {
+			return fail("%v", err)
+		}
+	}
 	// Backups for a rollback.
 	bdir := filepath.Join(h.CacheDir, "backups")
 	if err := os.MkdirAll(bdir, 0o700); err != nil {
@@ -105,6 +120,21 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	if err := copyFile(h.path(h.Binary), prevBin, 0o700); err != nil {
 		return fail("cannot keep the current program, nothing was changed: %v", err)
 	}
+	if rehearse != nil {
+		if err := rehearse(ctx, env["PASSZIT_DB"], dump); err != nil {
+			return fail("a failed update could not be taken back, nothing was changed: %v", err)
+		}
+	}
+	// The note of a rollback is written now: when the disk is full later, a
+	// new name for it is enough (rollback).
+	job := rollbackJob{Version: installed, Failed: req.Version, Cause: "the update was interrupted", Format: format, Program: prevBin, Dump: dump, Started: time.Now().UTC()}
+	for n := range h.before {
+		job.Before = append(job.Before, n)
+	}
+	sort.Strings(job.Before)
+	if err := h.saveNote(h.preparedPath(), job); err != nil {
+		return fail("cannot prepare a rollback, nothing was changed: %v", err)
+	}
 	h.prune(bdir)
 	h.logf("installing %s", f.Name)
 	stopped = false // from here it is started below, or by the rollback
@@ -116,8 +146,12 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 		ierr = h.healthy(ctx, req.Version)
 	}
 	if ierr == nil {
+		_ = os.Remove(h.preparedPath())
 		h.prunePackages(pkgDir, req.Version, installed)
 		res.Status, res.Message = "done", "PassZit "+req.Version+" is installed"
+		if h.held {
+			res.Message += " (the package is on hold: apt-mark hold)"
+		}
 		return res
 	}
 	// Roll back: the previous package (when it was installed by the helper
@@ -128,11 +162,7 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTime)
 	defer cancel()
 	_, _ = h.Run(ctx, "systemctl", "stop", "passzit-server")
-	job := rollbackJob{Version: installed, Failed: req.Version, Cause: ierr.Error(), Format: format, Program: prevBin, Dump: dump, Started: time.Now().UTC()}
-	for n := range h.before {
-		job.Before = append(job.Before, n)
-	}
-	sort.Strings(job.Before)
+	job.Cause = ierr.Error()
 	rerr := h.rollback(ctx, job)
 	res.Status, res.Message = job.outcome(rerr)
 	if errors.Is(rerr, errNoNote) {
@@ -251,36 +281,6 @@ func (h *Helper) dumpDB(ctx context.Context, dbURL, path string) error {
 	return os.Chmod(path, 0o600)
 }
 
-func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
-	env, err := pgEnv(dbURL)
-	if err != nil {
-		return err
-	}
-	var db string
-	for _, e := range env {
-		if v, ok := strings.CutPrefix(e, "PGDATABASE="); ok {
-			db = v
-		}
-	}
-	// Nothing is dropped for a backup that cannot be read.
-	list := exec.CommandContext(ctx, "pg_restore", "--list", path) // #nosec G204 -- fixed program, our own path
-	list.Env = env
-	if out, err := list.CombinedOutput(); err != nil {
-		return fmt.Errorf("the backup cannot be read: %v: %s", err, pgError(string(out)))
-	}
-	// --clean drops only what the dump has: empty PassZit's part of the
-	// schema first (see resetSchema).
-	if err := resetSchema(ctx, dbURL, h.before); err != nil {
-		return fmt.Errorf("emptying the database: %w", err)
-	}
-	cmd := exec.CommandContext(ctx, "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "-d", db, path) // #nosec G204 -- fixed program, our own path
-	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("pg_restore: %v: %s", err, pgError(string(out)))
-	}
-	return nil
-}
-
 // pgError is what the PostgreSQL programs say went wrong; the statement they
 // print after it does not help.
 func pgError(out string) string {
@@ -304,8 +304,9 @@ func (h *Helper) installedPackage(ctx context.Context) (format, version string, 
 		// "install ok half-configured 0.9.12" or "install reinstreq
 		// half-installed 0.9.12": still installed from this package, and
 		// installPackage finishes it first
-		if f := strings.Fields(string(out)); len(f) == 4 && f[0] == "install" && f[2] != "config-files" && f[2] != "not-installed" {
+		if f := strings.Fields(string(out)); len(f) == 4 && (f[0] == "install" || f[0] == "hold") && f[2] != "config-files" && f[2] != "not-installed" {
 			h.unfinished = f[2] != "installed"
+			h.held = f[0] == "hold"
 			return "deb", packageVersion(f[3]), nil
 		}
 	}
@@ -343,9 +344,9 @@ func (h *Helper) installPackage(ctx context.Context, format, version, pkg string
 	var args []string
 	switch {
 	case format == "deb" && recorded == version:
-		args = append(aptInstall(), "--reinstall", pkg)
+		args = append(h.aptInstall(), "--reinstall", pkg)
 	case format == "deb":
-		args = append(aptInstall(), "--allow-downgrades", pkg)
+		args = append(h.aptInstall(), "--allow-downgrades", pkg)
 	case recorded == version:
 		args = []string{"dnf", "reinstall", "-y", "-q", pkg}
 	case update.Newer(recorded, version):
@@ -365,9 +366,15 @@ func (h *Helper) installPackage(ctx context.Context, format, version, pkg string
 // aptInstall is apt without questions. A configuration file the server has
 // changed (/etc/passzit/server.env on every one) stays as it is: dpkg would
 // otherwise ask, find nobody and stop in the middle.
-func aptInstall() []string {
-	return []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120",
+func (h *Helper) aptInstall() []string {
+	args := []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120",
 		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install", "-y", "-q"}
+	if h.held {
+		// apt-mark hold keeps apt upgrade away from it; this update was asked
+		// for by name. It stays on hold.
+		args = append(args, "--allow-change-held-packages")
+	}
+	return args
 }
 
 // configurePending finishes what an interrupted dpkg run left behind.

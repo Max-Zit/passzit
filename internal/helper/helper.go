@@ -53,8 +53,10 @@ type Result struct {
 	Version  string    `json:"version,omitempty"`
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitempty"`
-	restart  bool      // restart the console after writing the result
-	resume   bool      // a rollback is left to finish (passzit-rollback.service)
+	// Rollback: a rollback is not finished; passzit-server does not start.
+	Rollback bool `json:"rollback,omitempty"`
+	restart  bool // restart the console after writing the result
+	resume   bool // a rollback is left to finish (passzit-rollback.service)
 }
 
 // Files in <data-dir>/helper.
@@ -95,6 +97,9 @@ type Helper struct {
 	Healthy func(ctx context.Context) error
 	// Dump and Restore back up and restore the database (tests replace them).
 	Dump, Restore func(ctx context.Context, dbURL, path string) error
+	// Check and Rehearse look, with Dump set, whether a rollback would work.
+	Check    func(ctx context.Context, dbURL string) error
+	Rehearse func(ctx context.Context, dbURL, path string) error
 
 	// hdir is the helper directory while a request is handled, opened once
 	// after checking it, so a swapped directory or link cannot redirect
@@ -105,6 +110,8 @@ type Helper struct {
 	before map[string]bool
 	// unfinished: dpkg was interrupted while it installed passzit-server.
 	unfinished bool
+	// held: the package is on hold (apt-mark hold).
+	held bool
 }
 
 // RunCommand runs a program (the real Run).
@@ -251,6 +258,7 @@ func (h *Helper) Handle(ctx context.Context) error {
 
 func (h *Helper) finish(res Result) error {
 	res.Finished = time.Now().UTC()
+	res.Rollback = h.rollbackPending()
 	h.logf("%s: %s %s", res.Action, res.Status, res.Message)
 	return h.write(res)
 }
