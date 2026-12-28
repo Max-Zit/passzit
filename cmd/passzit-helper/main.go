@@ -45,6 +45,7 @@ func main() {
 		}
 	}
 	// Started by a browser: the arguments are its origin or manifest.
+	removeOld(time.Now())
 	serve()
 }
 
@@ -141,7 +142,23 @@ func run(a *connect.Action) error {
 	}
 	cmd := exec.Command(a.Program, args...) // #nosec G204 -- a known tool with checked host, port and user
 	if a.Stdin != "" {
-		cmd.Stdin = strings.NewReader(a.Stdin)
+		// written before the start: the helper ends right after it, and the
+		// browser may stop it even earlier (a pipe holds such a short text)
+		r, w, err := os.Pipe()
+		if err != nil {
+			removeAll(files)
+			return err
+		}
+		defer r.Close()
+		_, err = w.WriteString(a.Stdin)
+		if cerr := w.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			removeAll(files)
+			return err
+		}
+		cmd.Stdin = r
 	}
 	cmd, err := startDetached(cmd, a.Console)
 	if err != nil {
@@ -192,6 +209,23 @@ func cleanup(args []string) {
 		// Only files the helper made itself.
 		if strings.HasPrefix(filepath.Base(a), "pzh-") && filepath.Dir(a) == filepath.Clean(os.TempDir()) {
 			_ = os.Remove(a) // #nosec G703 -- only our own pzh-* files in the temp folder
+		}
+	}
+}
+
+// removeOld removes temporary secrets an earlier run left behind: when the
+// computer is shut down within the seconds they exist, no clean-up runs.
+// The longest they are needed is five minutes (cleanup).
+func removeOld(now time.Time) {
+	dir := os.TempDir()
+	found, err := filepath.Glob(filepath.Join(dir, "pzh-*"))
+	if err != nil {
+		return
+	}
+	for _, f := range found {
+		// (on a shared /tmp the files of others stay: they cannot be removed)
+		if st, err := os.Lstat(f); err == nil && st.Mode().IsRegular() && now.Sub(st.ModTime()) > 5*time.Minute {
+			_ = os.Remove(f) // #nosec G703 -- only pzh-* files in the temp folder
 		}
 	}
 }
