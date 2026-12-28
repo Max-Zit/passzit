@@ -9,12 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -155,14 +155,9 @@ func (p *samlIdP) GetSession(http.ResponseWriter, *http.Request, *saml.IdpAuthnR
 		CustomAttributes: []saml.Attribute{{Name: "email", Values: []saml.AttributeValue{{Type: "xs:string", Value: "bob@example.com"}}}}}
 }
 
-// A2: the answer of the identity provider is a form its own page sends, so it
-// comes from another site.
-func TestSAMLSignInFromAnotherSite(t *testing.T) {
-	e := newEnv(t)
-	ctx := t.Context()
-	admin := e.setupAdmin()
-	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
-	e.srv.log = slog.New(slog.NewTextHandler(t.Output(), nil))
+// newSAMLIdP makes a provider at the address base (https).
+func newSAMLIdP(t *testing.T, base string) *samlIdP {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -170,10 +165,83 @@ func TestSAMLSignInFromAnotherSite(t *testing.T) {
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	cert, _ := x509.ParseCertificate(der)
-	md, _ := url.Parse("https://idp.example/metadata")
-	sso, _ := url.Parse("https://idp.example/sso")
+	md, _ := url.Parse(base + "/metadata")
+	sso, _ := url.Parse(base + "/sso")
 	idp := &samlIdP{IdentityProvider: saml.IdentityProvider{Key: key, Certificate: cert, MetadataURL: *md, SSOURL: *sso}}
 	idp.ServiceProviderProvider, idp.SessionProvider = idp, idp
+	return idp
+}
+
+// The same with the cookies of a real browser: the state has to come along
+// with a form from another site, and the confirmation to the sign-in page.
+func TestSAMLInBrowser(t *testing.T) {
+	br := browserPath()
+	if br == "" {
+		t.Skip("no Chromium-based browser found (set PASSZIT_BROWSER)")
+	}
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
+	arrived := make(chan string, 1)
+	h := e.srv.Handler()
+	console := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login" {
+			got := r.URL.RawQuery
+			if u, err := e.st.UserByEmail(r.Context(), "bob@example.com"); err == nil && ssoConfirmed(r, u) {
+				got += " confirmed"
+			}
+			select {
+			case arrived <- got:
+			default:
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer console.Close()
+	var idp *samlIdP
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { idp.ServeSSO(w, r) }))
+	defer provider.Close()
+	// another name for this computer: another site
+	idp = newSAMLIdP(t, strings.Replace(provider.URL, "127.0.0.1", "localhost", 1))
+	xmlMD, _ := xml.Marshal(idp.Metadata())
+	if code, page := admin.form("/settings/directory/sso", url.Values{"protocol": {"saml"}, "label": {"Company"}, "metadata_xml": {string(xmlMD)}, "email_claim": {"email"}}); code != http.StatusSeeOther {
+		t.Fatalf("settings: %d %s", code, page)
+	}
+	resp, err := console.Client().Get(console.URL + "/login/sso/metadata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	idp.sp = &saml.EntityDescriptor{}
+	if err := xml.NewDecoder(resp.Body).Decode(idp.sp); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, br, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--ignore-certificate-errors",
+		"--user-data-dir="+browserProfile(t), console.URL+"/login/sso") // #nosec G204 -- the test's own browser and server
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("browser: %v", err)
+	}
+	defer func() { cancel(); _ = cmd.Wait() }()
+	select {
+	case got := <-arrived:
+		if got != "sso=bob%40example.com confirmed" {
+			t.Fatalf("the browser came back with %q", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("the browser did not come back")
+	}
+}
+
+// A2: the answer of the identity provider is a form its own page sends, so it
+// comes from another site.
+func TestSAMLSignInFromAnotherSite(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	admin := e.setupAdmin()
+	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
+	idp := newSAMLIdP(t, "https://idp.example")
 	xmlMD, _ := xml.Marshal(idp.Metadata())
 	if code, page := admin.form("/settings/directory/sso", url.Values{"protocol": {"saml"}, "label": {"Company"}, "metadata_xml": {string(xmlMD)}, "email_claim": {"email"}, "required": {"1"}}); code != http.StatusSeeOther {
 		t.Fatalf("settings: %d %s", code, page)
