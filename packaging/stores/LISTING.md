@@ -28,7 +28,7 @@ Fill and save passwords and one-time codes from your own PassZit server. End-to-
 
 PassZit is a free, open-source password manager you run on your own server. This extension connects your browser to it.
 
-- Fills user name, password and the one-time code (2FA) on the website they belong to — only on the matching site.
+- Fills user name, password and the one-time code (2FA) on the website they belong to — only on the matching site. The code can follow by itself when the website asks for it.
 - Offers to save new logins and changed passwords.
 - Generates strong passwords and passphrases.
 - Searches all your vaults, including team vaults shared with you.
@@ -48,7 +48,7 @@ Fill, save and manage the logins of the user's own PassZit password manager serv
 
 - **storage:** keeps the server address, e-mail address, device token and settings (local) and the unlocked keys until the browser closes (session storage, not on disk).
 - **activeTab:** reads the address of the current tab and fills the login fields there when the user clicks the icon or presses the shortcut.
-- **scripting:** runs the fill script in the current tab when the user fills a login, and the save offer only on sites the user allowed.
+- **scripting:** runs the fill script in the current tab when the user fills a login (and, once and within two minutes, for the one-time code of that login in the same tab), and the save offer only on sites the user allowed.
 - **alarms:** locks the vault after the inactivity time the user or the server policy set (if any), clears a copied password after the set time and refreshes the vault from the server every 5 minutes.
 - **clipboardWrite:** copies a password, user name or one-time code when the user clicks Copy, and clears it again after the set time.
 - **offscreen:** clears the clipboard after the set time (service workers cannot reach the clipboard).

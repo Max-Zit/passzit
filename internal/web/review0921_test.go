@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,11 +199,11 @@ func TestSAMLInBrowser(t *testing.T) {
 		h.ServeHTTP(w, r)
 	}))
 	defer console.Close()
-	var idp *samlIdP
-	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { idp.ServeSSO(w, r) }))
+	var ready atomic.Pointer[samlIdP]
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ready.Load().ServeSSO(w, r) }))
 	defer provider.Close()
 	// another name for this computer: another site
-	idp = newSAMLIdP(t, strings.Replace(provider.URL, "127.0.0.1", "localhost", 1))
+	idp := newSAMLIdP(t, strings.Replace(provider.URL, "127.0.0.1", "localhost", 1))
 	xmlMD, _ := xml.Marshal(idp.Metadata())
 	if code, page := admin.form("/settings/directory/sso", url.Values{"protocol": {"saml"}, "label": {"Company"}, "metadata_xml": {string(xmlMD)}, "email_claim": {"email"}}); code != http.StatusSeeOther {
 		t.Fatalf("settings: %d %s", code, page)
@@ -216,6 +217,7 @@ func TestSAMLInBrowser(t *testing.T) {
 	if err := xml.NewDecoder(resp.Body).Decode(idp.sp); err != nil {
 		t.Fatal(err)
 	}
+	ready.Store(idp)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, br, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--ignore-certificate-errors",
