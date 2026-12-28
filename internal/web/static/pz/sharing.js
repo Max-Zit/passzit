@@ -171,7 +171,7 @@ async function giveVault(vaultID, s, expiresAt) {
 async function takeVault(vaultID, s) {
   await api("DELETE", "/api/vaults/" + vaultID + "/services/" + s.id);
   await C.sync(0);
-  await rotate(vaultID, { service: s.id });
+  await rotate(vaultID, { service: s.id, key: s.public_key });
 }
 
 const SERVICE_NOTE = () => t("Whoever controls that FullZit can read every login in the vaults it has, also without asking. Give it only a vault of its own, with accounts made for it that have few rights, never the main administrator logins.");
@@ -362,10 +362,12 @@ async function sealPending(force) {
 // ({ user } or { service }): when the server still lists them, nothing is
 // sealed, or the new key would go to the one it is made against.
 export async function rotate(vaultID, gone) {
+  await dropBroken(vaultID);
   rotatable(vaultID);
   needKnown();
   const { members, services } = await api("GET", "/api/vaults/" + vaultID + "/members");
-  if (gone && ((services || []).some((s) => s.id === gone.service) || members.some((m) => m.user_id === gone.user))) {
+  // (the same key under another number is the same person)
+  if (gone && ((services || []).some((s) => s.id === gone.service || s.public_key === gone.key) || members.some((m) => m.user_id === gone.user || m.public_key === gone.key))) {
     throw new Error(t("The server still lists the one who was removed, so no new key was made. Reload the page and look at the members of the vault."));
   }
   const key = pz.random(32);
@@ -404,7 +406,12 @@ export async function rotate(vaultID, gone) {
     await C.sync(C.S.revision);
     const { v, items } = rotatable(vaultID);
     const out = [];
-    for (const it of items) out.push({ id: it.id, revision: it.revision, data: await pz.sealJSON(key, it.data, pz.AAD.item(vaultID, it.id)) });
+    for (const it of items) {
+      const data = await pz.sealJSON(key, it.data, pz.AAD.item(vaultID, it.id));
+      // (written again an item can get longer, for example a number like 1e20)
+      if (data.length > MAX_ITEM) throw new Error(t("%s is too large to be sealed with a new key. Shorten or delete it, then replace the key again.", String(it.data.name || "?").slice(0, 80)));
+      out.push({ id: it.id, revision: it.revision, data });
+    }
     try {
       await api("POST", "/api/vaults/" + vaultID + "/rotate", {
         key_version: v.keyVersion, data: await pz.seal(key, pz.utf8(v.name || ""), pz.AAD.vaultName(vaultID)), members: sealed, services: servicesSealed, items: out,
@@ -413,6 +420,25 @@ export async function rotate(vaultID, gone) {
     } catch (e) {
       if (again || e.status !== 409 || e.code !== "stale") throw e;
     }
+  }
+  await C.sync(0);
+}
+
+// MAX_ITEM is the longest sealed item the server takes (store.MaxItemData).
+const MAX_ITEM = 96 * 1024;
+
+// dropBroken: one damaged item, or one somebody made so on purpose, must not
+// keep a vault from getting a new key. The manager may delete those. When
+// nothing opens, the key is wrong and not the items: then nothing is offered.
+async function dropBroken(vaultID) {
+  const v = C.S.vaults.get(vaultID);
+  if (!v || !v.key || v.rights !== "manage") return;
+  const items = [...C.S.items.values()].filter((i) => i.vault_id === vaultID), broken = items.filter((i) => !i.data);
+  if (!broken.length || broken.length === items.length) return;
+  if (!(await confirmBox(t("Items of this vault that cannot be decrypted: %d. They are damaged, and nobody can read them. The vault gets a new key only without them. Delete them for good?", broken.length), t("Delete forever"), true))) return;
+  for (const it of broken) {
+    if (!it.deleted_at) await api("POST", "/api/items/" + it.id + "/trash");
+    await api("DELETE", "/api/items/" + it.id);
   }
   await C.sync(0);
 }
@@ -567,7 +593,7 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, services, refres
         if (!(await confirmBox(t("Remove %s from this vault? The vault then gets a new key.", m.email), t("Remove"), true))) return;
         await api("DELETE", "/api/vaults/" + vaultID + "/members/" + m.user_id);
         await C.sync(0);
-        try { await rotate(vaultID, { user: m.user_id }); toast(t("Removed; the vault has a new key.")); } catch (e) { toast(e.message, true); }
+        try { await rotate(vaultID, { user: m.user_id, key: m.public_key }); toast(t("Removed; the vault has a new key.")); } catch (e) { toast(e.message, true); }
         C.render(); await refresh();
       }) }) : null)));
   }

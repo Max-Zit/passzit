@@ -45,6 +45,15 @@ window.addEventListener("pz-unlocked", check);
 // a lock in another tab, also when the server did not hear of it
 onTabs((type) => { if (type === "lock") wipe(); });
 const wakeUp = () => { if (timer && idleLeft() === 0) lock(); };
+// a session ended elsewhere (another device, an administrator): this page
+// shows nothing more of it when somebody looks at it again
+document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !hasKeys()) return;
+  try {
+    const r = await fetch("/api/revision", { credentials: "same-origin", cache: "no-store" });
+    if (r.status === 401) wipe();
+  } catch (e) { /* not reachable: nothing is known */ }
+});
 document.addEventListener("visibilitychange", wakeUp);
 window.addEventListener("focus", wakeUp);
 for (const ev of ["mousedown", "keydown", "touchstart", "wheel"]) document.addEventListener(ev, active, { passive: true });

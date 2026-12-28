@@ -9,7 +9,7 @@
   <h2>{{$.T "New recovery codes"}}</h2>
   <p>{{$.T "Keep these codes in a safe place: each one replaces the authenticator app once if you lose your phone. They are shown only now; the old codes no longer work."}}</p>
   <ul class="codes">{{range .}}<li><code>{{.}}</code></li>{{end}}</ul>
-  <p><button type="button" class="secondary" data-copy="ul.codes">{{template "icon" "copy"}}{{$.T "Copy"}}</button></p>
+  <p><button type="button" class="secondary" data-copy="ul.codes" data-secret>{{template "icon" "copy"}}{{$.T "Copy"}}</button></p>
 </section>
 {{end}}
 
@@ -52,7 +52,7 @@
   </form>
   <div id="rkey-show" hidden>
     <p class="rkey mono" id="rkey-text"></p>
-    <p class="row"><button type="button" class="secondary" data-copy="#rkey-text">{{template "icon" "copy"}}{{.T "Copy"}}</button><button type="button" class="secondary" id="rkey-print">{{template "icon" "file"}}{{.T "Print"}}</button></p>
+    <p class="row"><button type="button" class="secondary" data-copy="#rkey-text" data-secret>{{template "icon" "copy"}}{{.T "Copy"}}</button><button type="button" class="secondary" id="rkey-print">{{template "icon" "file"}}{{.T "Print"}}</button></p>
     <p class="small">{{.T "Keep it offline (printed, in a safe) — not in this vault. It is shown only now."}}</p>
   </div>
 </section>

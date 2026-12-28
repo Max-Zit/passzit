@@ -77,6 +77,42 @@
     sync();
   });
 
+  // A copied secret is cleared at the time kept for this tab, also when the
+  // page that copied it is gone (pz/common.js writes the same entry; while it
+  // is there it does the clearing, and the entry is gone when this looks).
+  var clip = {
+    timer: 0,
+    get: function () { try { var v = sessionStorage.getItem("pz.clip"); return v === null ? null : Number(v); } catch (e) { return null; } },
+    set: function (at) { try { if (at === null) sessionStorage.removeItem("pz.clip"); else sessionStorage.setItem("pz.clip", String(at)); } catch (e) { /* no storage */ } },
+    arm: function () {
+      var at = clip.get();
+      if (at === null) return;
+      clearTimeout(clip.timer);
+      clip.timer = setTimeout(clip.clear, Math.max(0, at - Date.now()) + 500);
+    },
+    clear: function () {
+      var at = clip.get();
+      if (at === null || at > Date.now() || !navigator.clipboard || !document.hasFocus()) return;
+      navigator.clipboard.writeText("").then(function () { clip.set(null); }, function () { /* the next click tries again */ });
+    }
+  };
+  clip.arm();
+  ["focus", "click", "keydown"].forEach(function (ev) { window.addEventListener(ev, function () { clip.clear(); }); });
+
+  // The clock in the side menu: the time of the server, counted from what it
+  // was when the page was made, so a wrong clock of this computer does not
+  // matter. The zone may change once meanwhile (summer time).
+  var clock = document.getElementById("clock");
+  if (clock) {
+    var at = Number(clock.getAttribute("data-ms")), ahead = at - Date.now();
+    var turn = Number(clock.getAttribute("data-turn")) || Infinity;
+    setInterval(function () {
+      var now = Date.now() + ahead;
+      var off = Number(clock.getAttribute(now >= turn ? "data-off2" : "data-off")) * 1000;
+      clock.textContent = new Date(now + off).toISOString().slice(0, 19).replace("T", " ");
+    }, 1000);
+  }
+
   document.addEventListener("click", function (ev) {
     var el = ev.target.closest("[data-theme-toggle],[data-toggle],[data-close],[data-copy]");
     if (!el) return;
@@ -93,10 +129,13 @@
     } else if (el.hasAttribute("data-copy")) {
       var src = document.querySelector(el.getAttribute("data-copy"));
       if (!src || !navigator.clipboard) return;
+      var secret = el.hasAttribute("data-secret");
       var text = src.tagName === "UL"
         ? Array.prototype.map.call(src.querySelectorAll("li"), function (li) { return li.textContent.trim(); }).join("\n")
         : src.textContent.trim();
       navigator.clipboard.writeText(text).then(function () {
+        // a recovery key or code does not stay on the clipboard for good
+        if (secret) { clip.set(Date.now() + (Number(document.body.getAttribute("data-clip")) || 30) * 1000); clip.arm(); } else clip.set(null);
         el.classList.add("done");
         setTimeout(function () { el.classList.remove("done"); }, 1500);
       });

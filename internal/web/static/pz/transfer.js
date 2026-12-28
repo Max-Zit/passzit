@@ -4,6 +4,7 @@
 // ({ type, name, folder, login: { username, password, urls, totp }, notes,
 // fields, favorite }); "folder" holds a folder name until the vault maps it.
 import * as pz from "./crypto.js";
+import { noProto } from "./crypto.js";
 import { signIns } from "./item.js";
 
 // ---- CSV (RFC 4180: quotes, doubled quotes, line breaks inside quotes)
@@ -347,7 +348,7 @@ export function detect(text) {
   const t = text.replace(/^﻿/, "").trimStart();
   if (t.startsWith("{")) {
     let data;
-    try { data = JSON.parse(t); } catch (e) { throw new Error("unknown"); }
+    try { data = noProto(JSON.parse(t)); } catch (e) { throw new Error("unknown"); }
     if (data.passzit_export === 1) return { format: "PassZit", encrypted: data };
     if (Array.isArray(data.items)) return fromBitwarden(data);
     throw new Error("unknown");
@@ -356,7 +357,38 @@ export function detect(text) {
   return fromCSV(t);
 }
 
-// dedupeKey tells items apart for "skip what is already in the vault".
+// inVault returns a function that finds an item of the vault an imported one
+// adds nothing to (or null). The same name, user name and password are not
+// enough: what is skipped may be gone with the old password manager, so
+// everything else in it has to be in the vault as well.
+export function inVault(items) {
+  const have = new Map();
+  for (const it of items) {
+    const k = dedupeKey(it.data);
+    if (!have.has(k)) have.set(k, []);
+    have.get(k).push(it);
+  }
+  return (d) => (have.get(dedupeKey(d)) || []).find((it) => covers(it.data, d)) || null;
+}
+
+function covers(have, d) {
+  const plain = (x) => String(x || "").replace(/\s+/g, " ").trim();
+  const code = (x) => String(x || "").replace(/\s+/g, "").toLowerCase();
+  const inside = (a, b, key) => { const l = new Set((a || []).map(key)); return (b || []).every((x) => l.has(key(x))); };
+  const sameLogin = (a, b) => {
+    const x = a.login || {}, y = b.login || {}, c = a.connect || {}, e = b.connect || {};
+    return (!y.totp || code(y.totp) === code(x.totp)) && inside(x.urls, (y.urls || []).filter(Boolean), plain) &&
+      (!e.tool || ["tool", "host", "port", "user"].every((k) => String(e[k] || "") === String(c[k] || "")));
+  };
+  if (!plain(have.notes).includes(plain(d.notes))) return false;
+  if (!inside(have.fields, (d.fields || []).filter((f) => f && f.value), (f) => (f.name || "") + "\u0000" + (f.value || ""))) return false;
+  if (d.passkey && d.passkey.credentialId !== (have.passkey || {}).credentialId) return false;
+  if ((d.attachments || []).length > (have.attachments || []).length || (d.doc && !have.doc)) return false;
+  const a = signIns(have), b = signIns(d);
+  return b.every((s, i) => a[i] && sameLogin(a[i].data, s.data));
+}
+
+// dedupeKey tells items apart by what every one of them has; see inVault.
 export function dedupeKey(d) {
   const l = d.login || {};
   return [d.type, (d.name || "").toLowerCase(), (l.username || "").toLowerCase(), hostName((l.urls || [])[0] || ""), l.password || "", d.type === "note" ? d.notes : "",

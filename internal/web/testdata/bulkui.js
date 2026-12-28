@@ -45,6 +45,7 @@ function drag(from, to) {
 }
 const say = (data) => w.dispatchEvent(new w.MessageEvent("message", { data, source: w, origin: w.location.origin }));
 const gone = (what) => until(what, () => !doc().querySelector("dialog[open]"));
+const openAll = () => { const b = doc().querySelector(".foldall"); if (b && b.getAttribute("aria-label") === "Close all folders") b.click(); if (doc().querySelector(".foldall")) doc().querySelector(".foldall").click(); };
 const tags = (n) => [...row(n).querySelectorAll(".vtag")].map((x) => x.textContent).join();
 const menu = () => until("the menu", () => doc().querySelector(".vmenu"));
 const lines = (m) => [...m.querySelectorAll("a")].map((a) => [...a.children].map((x) => x.textContent).filter(Boolean).join(" ")).join();
@@ -66,6 +67,7 @@ try {
   type(f.email, cfg.email); type(f.password, cfg.pw);
   f.querySelector("button.primary").click();
   await until("the vault", () => w.location.pathname.startsWith("/vault") && nav("Team") && row("Dev"));
+  openAll();
   w.addEventListener("error", (e) => errors.push(e.message));
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason && e.reason.message || e.reason)));
   w.open = (u) => { opened.push(u); return null; };

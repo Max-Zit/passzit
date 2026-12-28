@@ -478,7 +478,7 @@ export function moveDialog(what, toVault, toFolder) {
           total += todo.length;
         }
       }
-      if (folderSel.value) S.closed.delete(folderSel.value);
+      if (folderSel.value) C.showFolder(folderSel.value);
       clearMarks();
       toast(t("Moved to %s.", placeText(vault, folderSel.value)));
       running = false;

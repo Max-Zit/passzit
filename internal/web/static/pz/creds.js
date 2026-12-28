@@ -113,12 +113,13 @@ export function credentials(items, it, sign, v, choices, use) {
 // borrow is the sign-in v with the credentials of from: what is opened,
 // copied or filled. Its address stays its own.
 export function borrow(v, from) {
-  const s = from.data, l = s.login || {}, out = Object.assign({}, v);
+  const s = from.data, l = s.login || {}, c = placesOf(v).connect, out = Object.assign({}, v);
   delete out.source;
   delete out.ssh;
   out.login = { username: l.username || (s.connect && s.connect.user) || "", password: "", totp: "", urls: (v.login || {}).urls || [] };
   if (s.ssh && s.ssh.privateKey) out.ssh = s.ssh; else { out.login.password = l.password || ""; out.login.totp = l.totp || ""; }
-  if (out.connect) { out.connect = Object.assign({}, out.connect); delete out.connect.user; }
+  // exactly what the question named and targetOf holds, nothing else of it
+  if (c) out.connect = c; else delete out.connect;
   return out;
 }
 

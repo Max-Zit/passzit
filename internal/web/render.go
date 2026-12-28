@@ -236,6 +236,28 @@ func (p *Page) RoleName(r string) string {
 // Zone names the server's time zone, e.g. "CEST, UTC+02:00".
 func (p *Page) Zone() string { return time.Now().Format("MST, UTC-07:00") }
 
+// Clock is the time of the server for the side menu; app.js lets it tick.
+type Clock struct {
+	Text string
+	MS   int64 // now, Unix milliseconds
+	Off  int   // offset of the zone in seconds
+	Turn int64 // when the offset changes next (0: not known), and to what
+	Off2 int
+}
+
+// Clock returns the time of the server now.
+func (p *Page) Clock() Clock { return clockAt(time.Now()) }
+
+func clockAt(now time.Time) Clock {
+	_, off := now.Zone()
+	c := Clock{Text: now.Format(time.DateTime), MS: now.UnixMilli(), Off: off, Off2: off}
+	if _, end := now.ZoneBounds(); !end.IsZero() {
+		c.Turn = end.UnixMilli()
+		_, c.Off2 = end.Zone()
+	}
+	return c
+}
+
 var funcs = template.FuncMap{
 	"initial": func(s string) string {
 		for _, r := range s {

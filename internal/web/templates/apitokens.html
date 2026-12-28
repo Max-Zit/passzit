@@ -9,7 +9,7 @@
   <h2>{{template "icon" "key"}}{{$.T "New admin API token"}}</h2>
   <p>{{$.T "Copy the token now: it is shown only once. PassZit keeps only its hash."}}</p>
   <pre class="token" id="apitoken">{{.}}</pre>
-  <p><button type="button" class="secondary" data-copy="#apitoken">{{template "icon" "copy"}}{{$.T "Copy"}}</button></p>
+  <p><button type="button" class="secondary" data-copy="#apitoken" data-secret>{{template "icon" "copy"}}{{$.T "Copy"}}</button></p>
 </section>
 {{end}}
 <section class="panel">

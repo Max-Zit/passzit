@@ -305,6 +305,22 @@ try {
   await cm.kdfAsk("k@x.com", weak);
   if (document.querySelector("dialog[open]")) idle.push("asked again after the yes");
   expect("idle and key derivation", idle.length === 0, idle);
+  // 0.9.21: a "__proto__" somebody wrote into an item appears nowhere
+  const creds = await import("/static/pz/creds.js");
+  const ak = pz.random(32), aadX = pz.AAD.item("v", "i");
+  const evil = '{"type":"login","name":"x","login":{"urls":[]},"source":{"kind":"personal"},"connect":{"tool":"ssh","host":"h","__proto__":{"port":2222}},"logins":[{"id":"a","\\u005f_proto__":{"ssh":1}}],"__proto__":{"notes":"n"}}';
+  const opened = await pz.openJSON(ak, await pz.seal(ak, pz.utf8(evil), aadX), aadX);
+  const lent = creds.borrow(tidyItem(opened), { data: { login: { username: "u", password: "p" } } });
+  expect("no prototype from an item", opened.notes === undefined && opened.logins[0].ssh === undefined && opened.connect.port === undefined && lent.connect.port === 0 && lent.connect.host === "h" && lent.connect.tool === "ssh", { opened, lent });
+  const raw = JSON.parse(evil); // even when it was not taken out before
+  const lent2 = creds.borrow(raw, { data: { login: {} } });
+  expect("what is opened is what was asked", creds.targetOf(raw) === creds.targetOf(lent2) && lent2.connect.port === 0, lent2);
+  // an import skips only what adds nothing
+  const mine = (o, l) => ({ data: Object.assign({ type: "login", name: "Shop", notes: "a note", fields: [{ name: "PIN", value: "1" }] }, o, { login: Object.assign({ username: "u", password: "p", urls: ["https://shop.example/", "https://b.example"], totp: "JBSW Y3DP" }, l) }) });
+  const there = tr.inVault([mine({}, { totp: "" }), mine({})]);
+  const same = [{}, { notes: "" }, { fields: [] }], more = [{ notes: "another" }, { fields: [{ name: "PIN", value: "2" }] }, { passkey: { credentialId: "c" } }, { connect: { tool: "ssh", host: "h", port: 22 } }, { attachments: [{ id: "x" }] }];
+  expect("an import that adds nothing is skipped", same.every((o) => there(mine(o).data)) && there(mine({}, { totp: "jbswy3dp" }).data) && there(mine({}, { urls: ["https://shop.example/"] }).data));
+  expect("an import that adds something is kept", more.every((o) => !there(mine(o).data)) && !there(mine({}, { totp: "OTHER" }).data) && !there(mine({}, { urls: ["https://shop.example/", "https://new.example"] }).data) && !there(mine({}, { password: "x" }).data));
   // documentation pages keep plain formatting only (docs.js)
   const docs = await import("/static/pz/docs.js");
   const pic = "11111111-2222-4333-8444-555555555555";

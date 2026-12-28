@@ -4,10 +4,10 @@
 import * as pz from "./crypto.js";
 import {
   api, ApiError, t, el, icon, button, loadTexts, toast, confirmBox, copy, nextFrame,
-  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, myAccount, touch, idleLeft, kdfWeaker, wireLogout, tellTabs, onTabs, safeFileType,
+  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, myAccount, touch, idleLeft, kdfWeaker, wireLogout, clearSoon, tellTabs, onTabs, safeFileType,
 } from "./common.js";
 import { generatorPanel } from "./genui.js";
-import { detect, importEncrypted, exportEncrypted, exportCSV, dedupeKey } from "./transfer.js";
+import { detect, importEncrypted, exportEncrypted, exportCSV, inVault } from "./transfer.js";
 import { authFor, strength, isFileID, fetchFile, dropFile, unsure } from "./common.js";
 import { parse as totpParse, code as totpCode, address as totpAddress } from "./totp.js";
 import { drawQR } from "./qr.js";
@@ -39,7 +39,7 @@ const S = {
   revision: 0,
   view: "vault",      // vault, folder, trash ("all": search results, jumps)
   kind: "",           // a kind of item shown in the list (KINDS key or "fav")
-  closed: new Set(),  // folder groups closed in the list
+  open: new Set(),    // folders open in the list (loadFolders)
   cwd: "",            // the folder of the vault last opened in the list (new items go there)
   showing: false,     // the details dialog of the selected item is open
   qAll: false,        // search all vaults
@@ -51,6 +51,7 @@ const S = {
 };
 
 const TYPES = {
+  __proto__: null, // the type is a text from the item: "constructor" is none
   login: { label: "Login", icon: "key", plural: "Logins" },
   note: { label: "Secure note", icon: "note", plural: "Secure notes" },
   card: { label: "Card", icon: "card", plural: "Cards" },
@@ -65,9 +66,9 @@ async function start() {
   initSends({ dialog, fmtDate });
   initRequests({ S, render, sync, dialog, fmtDate });
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
-  initArrange({ S, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
+  initArrange({ S, showFolder, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
   initCreds({ S, itemName, hostOf, chosen: () => render() });
-  initBulk({ S, sync, render, saveItem, tieSources, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
+  initBulk({ S, showFolder, sync, render, saveItem, tieSources, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
     exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
   initSignIns({ S, sync, render, saveItem, canEditItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
   await loadTexts();
@@ -258,6 +259,7 @@ let locking = false;
 async function lock(other) {
   if (locking) return;
   locking = true;
+  clearSoon();
   wipeScreen();
   if (!other && extHere) window.postMessage({ type: "pz-lock" }, location.origin);
   if (other) clearKeys(); else { clearKeys(); tellTabs("lock"); await lockNow(); }
@@ -316,7 +318,7 @@ function stopTimers() {
 
 // a computer that slept past the time: locked before anybody touches it
 function wakeUp() { if (S.keys && idleLeft() === 0) lock(); }
-document.addEventListener("visibilitychange", wakeUp);
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; wakeUp(); poll(); }); // what happened while nobody looked, at once
 window.addEventListener("focus", wakeUp);
 
 async function poll() {
@@ -336,7 +338,11 @@ async function openVault() {
   root.replaceChildren(el("p", { class: "busy" }, el("span", { class: "spinner" }), el("span", { text: t("Opening the vault…") })));
   try {
     if (!S.acct) S.acct = await api("GET", "/api/account");
+    loadFolders();
     await sync(0);
+    // forget the folders that are gone
+    const gone = [...S.open].filter((id) => !S.items.has(id));
+    if (gone.length) setFolders(false, gone);
   } catch (e) {
     showFatal(e.message);
     return;
@@ -652,6 +658,31 @@ function folderDialog(title, name, kind) {
   });
 }
 
+// ---- which folders are open: all are closed until the user opens them. This
+// browser remembers it for the account, after a lock and a sign-out too: only
+// the random ids of the folders, no names. It never goes to the server.
+
+const FOLDERS = "pz.folders:", MAX_OPEN = 2000;
+
+function loadFolders() {
+  let list = null;
+  try { list = JSON.parse(localStorage.getItem(FOLDERS + S.acct.email.toLowerCase())); } catch (e) { /* none */ }
+  S.open = new Set(Array.isArray(list) ? list.filter(isFileID).slice(-MAX_OPEN) : []);
+}
+
+function setFolders(open, ids) {
+  for (const id of ids) { S.open.delete(id); if (open) S.open.add(id); }
+  try { localStorage.setItem(FOLDERS + S.acct.email.toLowerCase(), JSON.stringify([...S.open].slice(-MAX_OPEN))); } catch (e) { /* only for this page */ }
+}
+
+// showFolder opens a folder and the ones above it, so that what was put into
+// it can be seen.
+function showFolder(id) {
+  const ids = [];
+  for (let f = S.items.get(id); f && f.data && !ids.includes(f.id); f = S.items.get(f.data.parent)) ids.push(f.id);
+  if (ids.some((x) => !S.open.has(x))) setFolders(true, ids);
+}
+
 async function newVaultFolder(vaultID, parent) {
   // below a customer the usual next level is a site
   const up = parent ? S.items.get(parent) : null;
@@ -659,7 +690,7 @@ async function newVaultFolder(vaultID, parent) {
   if (!r) return;
   try {
     const f = await saveItem({ vault_id: vaultID }, { type: "folder", name: r.name, kind: r.kind, parent: parent || "" });
-    S.closed.delete(f.id);
+    showFolder(f.id);
     S.cwd = f.id;
     render();
   } catch (e) { toast(e.message, true); }
@@ -991,6 +1022,11 @@ function renderList() {
       v.rights !== "manage" ? button("", { class: "ghost sm", icon: "key", aria: t("Ask for more rights"), title: t("Ask for more rights"), onclick: () => openRequests(S.vault) }) : null,
       button("", { class: "ghost sm", icon: "sliders", aria: t("Members and settings"), title: t("Members and settings"), onclick: () => openVaultDialog(S.vault) })].filter(Boolean));
   }
+  const all = S.view === "vault" ? vaultFolders(S.vault).map((f) => f.id) : [];
+  if (all.length) {
+    const any = all.some((id) => S.open.has(id)), what = any ? t("Close all folders") : t("Open all folders");
+    actions.append(button("", { class: "ghost sm foldall", icon: any ? "foldin" : "foldout", aria: what, title: what, onclick: () => { setFolders(!any, all); render(); } }));
+  }
   if (S.view === "trash" || editable) {
     actions.append(button(t("Select"), { class: "sm " + (isPicking() ? "primary" : "ghost"), icon: "checks", title: t("Select several items"), onclick: () => pick(!isPicking()) }));
     actions.lastChild.setAttribute("aria-pressed", String(isPicking()));
@@ -1172,9 +1208,9 @@ function listRows() {
     for (const f of (kids.get(parent) || []).sort(byName)) {
       if (seen.has(f.id)) continue;
       seen.add(f.id);
-      const closed = S.closed.has(f.id);
+      const closed = !S.open.has(f.id);
       const open = () => {
-        if (S.cwd === f.id || closed) { if (closed) S.closed.delete(f.id); else S.closed.add(f.id); }
+        if (S.cwd === f.id || closed) setFolders(closed, [f.id]);
         S.cwd = f.id;
         render();
       };
@@ -1810,6 +1846,7 @@ function renderEditor() {
       if (e.copyOf && e.copyOf.files.length) saved = await copyFiles(e.copyOf, saved);
       S.editing = null;
       S.selected = saved.id;
+      if (saved.data && saved.data.folder) showFolder(saved.data.folder);
       toast(t("Saved."));
       render();
     } catch (x) {
@@ -2048,8 +2085,8 @@ function openImport() {
     err.hidden = false;
   };
   const show = () => {
-    const have = new Set([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)).map((i) => dedupeKey(i.data)));
-    const dup = parsed.items.filter((d) => have.has(dedupeKey(d))).length;
+    const have = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)));
+    const dup = parsed.items.filter((d) => have(d)).length;
     const folders = new Set(parsed.items.map((d) => d.folder).filter(Boolean)).size;
     summary.replaceChildren(el("p", null, el("b", { text: parsed.format }), " · ", t("%d items", parsed.items.length), " · ", t("%d folders", folders),
       dup ? " · " + t("%d already in the vault", dup) : ""),
@@ -2112,8 +2149,8 @@ function openImport() {
 }
 
 async function runImport(items, skipDupes, into, progress) {
-  const have = new Set([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)).map((i) => dedupeKey(i.data)));
-  const todo = skipDupes ? items.filter((d) => !have.has(dedupeKey(d))) : items.slice();
+  const have = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)));
+  const todo = skipDupes ? items.filter((d) => !have(d)) : items.slice();
   // folders of the personal vault by path ("A/B" makes B inside A;
   // existing ones are reused)
   const vaultID = personalVault();
@@ -2132,10 +2169,10 @@ async function runImport(items, skipDupes, into, progress) {
   const { key, keyVersion } = S.vaults.get(vaultID);
   let done = 0, tooLarge = 0;
   // credentials of other items in the file: linked to where they are now
-  const here = new Map([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)).map((i) => [dedupeKey(i.data), i.id]));
+  const here = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)));
   const newID = new Map(), used = new Set();
   for (const d of todo) if (d.exportId) newID.set(d.exportId, pz.uuid());
-  for (const d of items) if (d.exportId && !newID.has(d.exportId) && here.has(dedupeKey(d))) newID.set(d.exportId, here.get(dedupeKey(d)));
+  for (const d of items) if (d.exportId && !newID.has(d.exportId) && here(d)) newID.set(d.exportId, here(d).id);
   const linked = (s) => (s && s.kind === "item" && newID.has(s.item) ? Object.assign({}, s, { item: newID.get(s.item), vault: vaultID }) : s);
   for (let i = 0; i < todo.length; i += 200) {
     const batch = [];

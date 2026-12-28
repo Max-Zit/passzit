@@ -132,6 +132,32 @@ type config struct {
 	VaultsOK []string `json:"vaults_ok,omitempty"`
 }
 
+func (c *config) knowsKDF(server, email string) bool {
+	_, ok := c.KDF[server+"|"+strings.ToLower(strings.TrimSpace(email))]
+	return ok
+}
+
+// askWeakKDF: at the first sign-in there is nothing to compare with, so
+// something weaker than PassZit uses by itself is said, and asked where
+// somebody can answer.
+func askWeakKDF(first bool, k vaultcrypto.KDF) error {
+	if !first || !vaultcrypto.DefaultKDF.Stronger(k) {
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "Warning: the server asks for a weaker protection of the master password than PassZit uses by itself (%s, memory %d KiB, %d passes). That is right only when your administrator set it so.\n", k.Alg, k.M, k.T)
+	if !term.IsTerminal(int(os.Stdin.Fd())) { // #nosec G115 -- a file descriptor
+		return nil
+	}
+	a, err := prompt("Go on? [y/N] ")
+	if err != nil {
+		return err
+	}
+	if a = strings.ToLower(a); a != "y" && a != "yes" {
+		return errors.New("stopped: the master password was not used")
+	}
+	return nil
+}
+
 // checkKDF refuses a key derivation weaker than the account had before,
 // and remembers a stronger one (saved with the configuration).
 func (c *config) checkKDF(server, email string, k vaultcrypto.KDF) error {
@@ -194,6 +220,9 @@ type apiError struct {
 	Message string
 }
 
+// maxAnswer bounds what is read from the server.
+const maxAnswer = 1 << 30
+
 func (e *apiError) Error() string { return e.Message }
 
 func call(server, token, method, path string, body, out any) error {
@@ -216,7 +245,14 @@ func call(server, token, method, path string, body, out any) error {
 		return fmt.Errorf("the server cannot be reached: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	// all items of a user in one answer (their limit is set by the policy)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	if err != nil {
+		return fmt.Errorf("the answer of the server broke off: %w", err)
+	}
+	if len(raw) > maxAnswer {
+		return errors.New("the answer of the server is too large (more than 1 GB)")
+	}
 	if resp.StatusCode >= 300 {
 		var e struct {
 			Error   string `json:"error"`
@@ -399,7 +435,11 @@ func cmdLogin(args []string) error {
 	if err != nil {
 		return err
 	}
+	first := !c.knowsKDF(srv, *email)
 	if err := c.checkKDF(srv, *email, pre.KDF); err != nil {
+		return err
+	}
+	if err := askWeakKDF(first, pre.KDF); err != nil {
 		return err
 	}
 	mk, err := vaultcrypto.MasterKey(pw, salt, pre.KDF)

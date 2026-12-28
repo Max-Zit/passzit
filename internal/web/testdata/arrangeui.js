@@ -45,7 +45,8 @@ function drag(from, to) {
 }
 const dlg = () => { const d = top(); return d.tagName === "DIALOG" && d.querySelector("select[name=to_vault]") ? d : null; };
 const picked = (s) => s.options[s.selectedIndex].textContent;
-const gone = (what) => until(what, () => !doc().querySelector("dialog[open]"));
+const gone = async (what) => { await until(what, () => !doc().querySelector("dialog[open]")); await sleep(200); }; // (the list is drawn after the dialog)
+const openAll = () => { const b = doc().querySelector(".foldall"); if (b && b.getAttribute("aria-label") === "Close all folders") b.click(); if (doc().querySelector(".foldall")) doc().querySelector(".foldall").click(); };
 
 try {
   w = window.open("/login", "vault", "width=1400,height=850");
@@ -56,6 +57,7 @@ try {
   type(f.password, cfg.pw);
   f.querySelector("button.primary").click();
   await until("the vault", () => w.location.pathname.startsWith("/vault") && nav("Team") && row("Proxmox"));
+  openAll();
   w.addEventListener("error", (e) => errors.push(e.message));
   w.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason && e.reason.message || e.reason)));
 
@@ -141,6 +143,7 @@ try {
   step("a move that stopped goes on", names().join() === "Multi,Plain SSH", names());
   nav("Team").click();
   await until("Team", () => row("Servers"));
+  openAll();
   step("the folder is there with everything", names().join() === "Ring 1,In the ring,Ring 2,Servers,Office,Rack,Router,Proxmox,Shop", names());
   step("folders that hold each other are shown", !!row("Ring 1") && !!row("Ring 2") && !!row("In the ring"), names());
   nav("Read only").click();

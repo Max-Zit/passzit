@@ -148,6 +148,8 @@ const ICONS = {
   flag: ["M5 21V4", "M5 4h11l-2 4 2 4H5"],
   screen: ["M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z", "M8 20h8M12 16v4", "m9 10 2 2 4-4"],
   chevr: ["m9 18 6-6-6-6"],
+  foldout: ["m7 9 5-5 5 5", "m7 15 5 5 5-5"],
+  foldin: ["m7 4 5 5 5-5", "m7 20 5-5 5 5"],
   chevd: ["m6 9 6 6 6-6"],
   chevl: ["m15 18-6-6 6-6"],
   qr: ["M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z", "M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2h-2"],
@@ -251,6 +253,22 @@ export function nextFrame() {
 let clipTimer = 0;
 let clipSecret = null; // the copied secret until it is cleared
 
+// When to clear is kept for this tab: after a lock, a sign-out or on another
+// page of PassZit the one that is open then does it (app.js).
+const CLIP = "pz.clip";
+function clipAt(at) {
+  try { if (at === null) sessionStorage.removeItem(CLIP); else sessionStorage.setItem(CLIP, String(at)); } catch (e) { /* no storage */ }
+}
+
+// clearSoon: a lock does not wait for the time.
+export function clearSoon() {
+  if (clipSecret === null) return;
+  clipAt(0);
+  clearTimeout(clipTimer);
+  clipTimer = 0;
+  clearClip();
+}
+
 // clearClip empties the clipboard if it still holds the copied secret (when
 // the browser lets this page read it; otherwise it empties it anyway). A
 // page without focus may not write: then it tries again when it gets focus.
@@ -266,9 +284,12 @@ async function clearClip() {
     } catch (e) { /* reading not allowed: clear anyway */ }
     if (now === null || now === clipSecret) await navigator.clipboard.writeText("");
     clipSecret = null;
+    clipAt(null);
   } catch (e) { /* not focused after all: the next focus tries again */ }
 }
 
+// (Firefox writes to the clipboard only right after a click or a key)
+for (const ev of ["click", "keydown"]) document.addEventListener(ev, () => { if (clipSecret !== null && !clipTimer) clearClip(); });
 window.addEventListener("focus", () => { if (clipSecret !== null && !clipTimer) clearClip(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && clipSecret !== null && !clipTimer) clearClip(); });
 
@@ -283,8 +304,10 @@ export async function copy(text, secret, quiet) {
   clipTimer = 0;
   // a new copy replaces the secret on the clipboard: nothing to clear then
   clipSecret = null;
+  clipAt(null);
   if (secret) {
     const secs = +document.body.dataset.clip || 30;
+    clipAt(Date.now() + secs * 1000);
     clipSecret = text;
     clipTimer = setTimeout(() => { clipTimer = 0; clearClip(); }, secs * 1000);
     toast(t("Copied. The clipboard is cleared in %d seconds.", secs));
@@ -426,10 +449,11 @@ export function onTabs(fn) {
   if (tabs) tabs.addEventListener("message", (ev) => { if (ev.data && typeof ev.data.type === "string") fn(ev.data.type); });
 }
 
-// The sign-out button also forgets the keys of this tab.
+// The sign-out button also forgets the keys of this tab and tells the others:
+// what they show would stay on the screen until they ask the server again.
 export function wireLogout() {
   const f = document.getElementById("pz-logout");
-  if (f) f.addEventListener("submit", () => clearKeys());
+  if (f) f.addEventListener("submit", () => { clearSoon(); clearKeys(); tellTabs("lock"); });
 }
 
 // ---- weaker key derivation than before

@@ -201,7 +201,22 @@ export async function open(key, sealed, aad) {
 }
 
 export async function sealJSON(key, obj, aad) { return seal(key, utf8(JSON.stringify(obj)), aad); }
-export async function openJSON(key, sealed, aad) { return JSON.parse(fromUtf8(await open(key, sealed, aad))); }
+export async function openJSON(key, sealed, aad) { return noProto(JSON.parse(fromUtf8(await open(key, sealed, aad)))); }
+
+// noProto takes "__proto__" out of what somebody else may have written. As
+// JSON it is a value like any other, which no check sees; copied with
+// Object.assign it becomes the prototype, and what it holds appears in the
+// copy only ("connect" then goes to another port than the one shown).
+export function noProto(v) {
+  const todo = [v];
+  while (todo.length) {
+    const o = todo.pop();
+    if (!o || typeof o !== "object") continue;
+    if (Object.prototype.hasOwnProperty.call(o, "__proto__")) delete o["__proto__"];
+    for (const x of Object.values(o)) if (x && typeof x === "object") todo.push(x);
+  }
+  return v;
+}
 
 // ---- X25519 key pairs (sharing)
 

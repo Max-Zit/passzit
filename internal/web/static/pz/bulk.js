@@ -213,6 +213,7 @@ function editDialog(ids) {
       if (!Object.keys(L).some(want)) throw new Error(t("Tick what should change."));
       if (want("name") && !find.value) throw new Error(t("Enter the text to find in the names."));
       if (want("user") && want("source")) throw new Error(t("With credentials from elsewhere the items hold no user name: tick only one of the two."));
+      if (want("folder") && folder.value) C.showFolder(folder.value);
       const src = want("source") ? source.value() : null;
       const made = new Map(); // what each item becomes: a second try changes nothing twice
       o.is = (it) => made.get(it.id) === canon(it.data);
