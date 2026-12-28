@@ -169,6 +169,7 @@ form.stack.wide .panel > * + * { margin-top: 14px; }
 form.stack.wide .panel > h2 + p { margin-top: -4px; }
 form.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
 form.row > input { flex: 1 1 200px; width: auto; }
+td.actions form.inline { display: inline-block; margin: 0; }
 form.row label.inline input { width: 110px; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 label { display: grid; align-content: start; gap: 6px; font-weight: 600; font-size: 13px; }

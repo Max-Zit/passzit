@@ -14,7 +14,7 @@
     {{.T "Last backup"}}: {{.Time $b.LastRun}} —
     {{if $b.LastError}}{{.T "failed"}}: {{$b.LastError}}{{else}}{{$b.LastFile}} ({{.Bytes $b.LastBytes}}){{if eq $b.LastCopy "ok"}}, {{.T "copied to the SFTP folder"}}{{else if $b.LastCopy}}; {{$b.LastCopy}}{{end}}{{end}}
   </span></div>{{end}}
-  <form method="post" action="/settings/backup/run" class="row"><button {{if .Data.Running}}disabled{{end}}>{{template "icon" "download"}}{{.T "Back up now"}}</button></form>
+  <form method="post" action="/settings/backup/run" class="row"><button class="primary" {{if .Data.Running}}disabled{{end}}>{{template "icon" "download"}}{{.T "Back up now"}}</button></form>
 </section>
 
 <section class="panel">
@@ -57,7 +57,7 @@
     </fieldset>
     <label>{{.T "Authenticator code"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" class="mono"><small>{{.T "Needed only to change the passphrase or the SFTP copy."}}</small></label>
     <div class="row">
-      <button>{{.T "Save"}}</button>
+      <button class="primary">{{.T "Save"}}</button>
       {{if $b.SFTP.Host}}<button class="ghost" formaction="/settings/backup/test" formnovalidate>{{.T "Test the SFTP folder"}}</button>{{end}}
     </div>
   </form>

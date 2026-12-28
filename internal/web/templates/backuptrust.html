@@ -12,7 +12,7 @@
   <form method="post" action="/settings/backup/test" class="row">
     <input type="hidden" name="trust" value="1">
     <input type="hidden" name="fingerprint" value="{{index .Data "Fingerprint"}}">
-    <button>{{.T "Trust and test"}}</button>
+    <button class="primary">{{.T "Trust and test"}}</button>
     <a class="btn secondary" href="/settings/backup">{{.T "Cancel"}}</a>
   </form>
 </section>

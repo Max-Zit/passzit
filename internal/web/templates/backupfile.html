@@ -10,7 +10,7 @@
   <p class="small muted">{{.T "The file holds the secret key of the server and the whole database. Whoever has it and the backup passphrase can read the server's secrets; the vaults in it stay encrypted."}}</p>
   <form method="post" action="/settings/backup/file/{{.Data.Name}}" class="stack">
     <label>{{.T "Authenticator code"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" class="mono" autofocus></label>
-    <div class="row"><button>{{template "icon" "download"}}{{.T "Download"}}</button>
+    <div class="row"><button class="primary">{{template "icon" "download"}}{{.T "Download"}}</button>
     <a class="btn secondary" href="/settings/backup">{{.T "Back"}}</a></div>
   </form>
 </section>
