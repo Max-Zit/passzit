@@ -101,7 +101,7 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/settings/version", err.Error())
 		return
 	}
-	s.audit(r, "server.restart", "settings", "console restarted from the console (listen address %s)", s.RunningMgmt)
+	s.audit(r, "server.restart", "settings", "console restarted from the console (listen address %s)", strings.Join(s.runningAddrs(), ", "))
 	s.redirect(w, r, "/settings/version", "The console restarts and is back in a few seconds; if you changed its port, open it on the new port.")
 }
 

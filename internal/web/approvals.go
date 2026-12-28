@@ -81,6 +81,7 @@ var settingLabels = []struct{ key, label string }{
 	{"session_hours", "Session length (hours)"}, {"idle_minutes", "Sign out after inactivity (minutes)"}, {"max_attempts", "Failed sign-ins before a block"},
 	{"window_minutes", "Counting period (minutes)"}, {"block_minutes", "Block length (minutes)"}, {"invite_days", "Invitations valid for (days)"},
 	{"ext_days", "Browser extensions stay signed in (days)"}, {"ext_idle_days", "Sign extensions out after not being used for (days)"}, {"trusted_api_clients", "Trusted API clients"},
+	{"backup_enabled", "Back up every day"}, {"backup_hour", "At (server time)"}, {"backup_keep", "Keep the newest"},
 	{"passphrase", "Passphrase"}, {"sftp_enabled", "Copy every backup to another server over SFTP"}, {"sftp_host", "Server"}, {"sftp_port", "Port"}, {"sftp_user", "User"},
 	{"sftp_password", "Password"}, {"sftp_key", "Private key"}, {"sftp_dir", "Folder"},
 	{"lock_minutes", "Lock the vault after inactivity (minutes)"}, {"clipboard_seconds", "Clear copied passwords after (seconds)"}, {"min_password_length", "Minimum master password length"},

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/max-zit/passzit/internal/auth"
@@ -50,14 +51,13 @@ type Server struct {
 	certWarned string // the day the certificate expiry was last mailed
 	// MgmtACL guards the console listener.
 	MgmtACL *netacl.List
-	// RunningMgmt is the listen address the server actually uses.
+	// RunningMgmt is the listen address the server started with (see listening).
 	RunningMgmt string
 	// ListenOverride: the address comes from a command-line option.
 	ListenOverride bool
-	// ListenFailed is the saved address when the server could not use it and
-	// listens on RunningMgmt instead (ListenConsole).
-	ListenFailed string
-	Version      string
+	// listening is set while the console could not use that address (listen.go).
+	listening atomic.Pointer[listenState]
+	Version   string
 	// SetupTokenFile holds the one-time token the first-run setup asks for.
 	SetupTokenFile string
 	// ProbeKey lets the health probe pass the allow-list (see probeRequest).

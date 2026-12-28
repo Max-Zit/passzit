@@ -439,6 +439,19 @@ type backupSecrets struct {
 	Dir        string `json:"sftp_dir"`
 }
 
+// backupForm is all the page sets: a held request changes all of it, so the
+// second administrator sees all of it.
+type backupForm struct {
+	Enabled bool `json:"backup_enabled"`
+	Hour    int  `json:"backup_hour"`
+	Keep    int  `json:"backup_keep"`
+	backupSecrets
+}
+
+func formOf(b BackupSettings) backupForm {
+	return backupForm{Enabled: b.Enabled, Hour: b.Hour, Keep: b.Keep, backupSecrets: secretsOf(b)}
+}
+
 func secretsOf(b BackupSettings) backupSecrets {
 	f := b.SFTP
 	if f.Port == 0 {
@@ -454,7 +467,7 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	old := secretsOf(b)
+	old := formOf(b)
 	b.Enabled = r.PostFormValue("enabled") == "1"
 	b.Hour, _ = strconv.Atoi(r.PostFormValue("hour"))
 	b.Keep, _ = strconv.Atoi(r.PostFormValue("keep"))
@@ -511,7 +524,7 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// Whoever sets the passphrase or the folder can take the secret key and
 	// the database of the server with the next backup.
-	if now := secretsOf(b); now != old {
+	if now := formOf(b); now.backupSecrets != old.backupSecrets {
 		if msg := s.freshCode(r, "console backup"); msg != "" {
 			s.redirectErr(w, r, back, msg)
 			return

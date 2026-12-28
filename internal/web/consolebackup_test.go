@@ -250,7 +250,7 @@ func TestBackupSecretsGuarded(t *testing.T) {
 		t.Fatal(err)
 	}
 	code := admin.code()
-	admin.form("/settings/backup", form(code, append(sftp, newPass...)...))
+	admin.form("/settings/backup", form(code, append(append(sftp, newPass...), "enabled", "0", "keep", "1")...))
 	if b := backupSet(e); b.SFTP.Enabled || b.Passphrase != pass {
 		t.Fatal("changed without the second administrator")
 	}
@@ -259,7 +259,8 @@ func TestBackupSecretsGuarded(t *testing.T) {
 		t.Fatalf("approvals %+v %v", list, err)
 	}
 	shown := fmt.Sprintf("%+v", list[0].Changes)
-	if !strings.Contains(shown, "nas.example.com") || strings.Contains(shown, "secret") || strings.Contains(shown, "v1:") || !strings.Contains(shown, "Passphrase") {
+	if !strings.Contains(shown, "nas.example.com") || strings.Contains(shown, "secret") || strings.Contains(shown, "v1:") || !strings.Contains(shown, "Passphrase") ||
+		!strings.Contains(shown, "{Label:Back up every day From:On To:Off}") || !strings.Contains(shown, "{Label:Keep the newest From:4 To:1}") {
 		t.Fatalf("shown to the second administrator: %s", shown)
 	}
 	if plain, err := e.st.OpenSecret("approval.form", strings.Join(list[0].Form["sealed"], "")); err != nil || strings.Contains(plain, code) || !strings.Contains(plain, "nas.example.com") {

@@ -24,11 +24,28 @@ func (s *Server) StartCerts(ctx context.Context) {
 		s.Certs.port = port
 		s.Certs.mu.Unlock()
 	}
-	if err := s.Certs.apply(s.certSettings(ctx)); err != nil {
-		s.log.Error("console certificate", "err", err)
-		s.Certs.setErr(err.Error())
+	use := func() bool {
+		c, err := s.certSettings(ctx)
+		if err != nil {
+			s.log.Error("console certificate", "err", err)
+			return false
+		}
+		if err := s.Certs.apply(c); err != nil {
+			s.log.Error("console certificate", "err", err)
+			s.Certs.setErr(err.Error())
+		}
+		return true
 	}
+	used := use()
 	go func() {
+		for !used { // the database did not answer: the trusted certificate is still to come
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+			used = use()
+		}
 		for {
 			s.warnCertExpiry(ctx)
 			if err := s.renewCert(ctx); err != nil {
@@ -46,12 +63,27 @@ func (s *Server) StartCerts(ctx context.Context) {
 	}()
 }
 
-func (s *Server) certSettings(ctx context.Context) CertSettings {
+// certSettings reads the settings. After an error nothing may be applied:
+// "self" only means that somebody chose it, or nobody anything.
+func (s *Server) certSettings(ctx context.Context) (CertSettings, error) {
 	c := CertSettings{Mode: "self", Challenge: "http", RedirectHTTP: true}
 	if err := s.store.GetSetting(ctx, settingCert, &c); err != nil {
-		s.log.Error("certificate settings", "err", err)
+		return CertSettings{}, fmt.Errorf("the certificate settings cannot be read: %w", err)
 	}
-	return c
+	return c, nil
+}
+
+// certBack uses the saved settings again after a try with others; was are the
+// ones from before it, when the saved ones cannot be read.
+func (s *Server) certBack(ctx context.Context, was CertSettings) {
+	s.certSave.Lock()
+	defer s.certSave.Unlock()
+	c, err := s.certSettings(ctx)
+	if err != nil {
+		s.log.Error("console certificate", "err", err)
+		c = was
+	}
+	_ = s.Certs.apply(c)
 }
 
 func (s *Server) cloudflareToken(c CertSettings) string {
@@ -67,7 +99,10 @@ func (s *Server) cloudflareToken(c CertSettings) string {
 
 // renewCert renews a Let's Encrypt certificate that expires soon.
 func (s *Server) renewCert(ctx context.Context) error {
-	cfg := s.certSettings(ctx)
+	cfg, err := s.certSettings(ctx)
+	if err != nil {
+		return err
+	}
 	if cfg.Mode != "acme" {
 		return nil
 	}
@@ -89,7 +124,11 @@ func (s *Server) renewCert(ctx context.Context) error {
 func (s *Server) useRenewed(ctx context.Context, cfg CertSettings, certPEM, keyPEM []byte) (used bool, err error) {
 	s.certSave.Lock()
 	defer s.certSave.Unlock()
-	if s.certSettings(ctx) != cfg {
+	now, err := s.certSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+	if now != cfg {
 		s.log.Info("the certificate settings changed during the renewal; the renewed certificate is not used")
 		return false, nil
 	}
@@ -112,7 +151,12 @@ type certData struct {
 }
 
 func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
-	s.showCertificate(w, r, http.StatusOK, s.certSettings(r.Context()), "")
+	c, err := s.certSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.showCertificate(w, r, http.StatusOK, c, "")
 }
 
 func (s *Server) showCertificate(w http.ResponseWriter, r *http.Request, status int, c CertSettings, errMsg string) {
@@ -157,7 +201,11 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 			r.Form.Set(name, string(b))
 		}
 	}
-	old := s.certSettings(r.Context())
+	old, err := s.certSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	c := CertSettings{
 		Mode:         r.PostFormValue("mode"),
 		Hostname:     strings.ToLower(strings.TrimSpace(r.PostFormValue("hostname"))),
@@ -185,19 +233,22 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 	if s.holdForApproval(w, r, approval{"settings.certificate", "change the console certificate", back, approvalState(old), changes}) {
 		return
 	}
+	// From here it is finished also when the browser is closed (Let's Encrypt
+	// takes a while): half of it would leave other files than settings.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	var acmeCert, acmeKey []byte
 	if c.Mode == "acme" {
 		// port 80 must answer already for the HTTP check
 		if c.Challenge == "http" {
 			if err := s.Certs.apply(CertSettings{Mode: "acme", Hostname: c.Hostname, RedirectHTTP: true}); err != nil {
-				_ = s.Certs.apply(s.certSettings(r.Context()))
+				s.certBack(r.Context(), old)
 				s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
 				return
 			}
 		}
 		var err error
 		if acmeCert, acmeKey, err = s.Certs.obtainACME(r.Context(), c, token, nil); err != nil {
-			_ = s.Certs.apply(s.certSettings(r.Context()))
+			s.certBack(r.Context(), old)
 			s.Certs.setErr(err.Error())
 			s.showCertificate(w, r, http.StatusBadRequest, c, err.Error())
 			return
@@ -258,7 +309,12 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCertificateRenew(w http.ResponseWriter, r *http.Request) {
 	const back = "/settings/certificate"
-	c := s.certSettings(r.Context())
+	r = r.WithContext(context.WithoutCancel(r.Context())) // as in handleCertificateSave
+	c, err := s.certSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	if c.Mode != "acme" || s.Certs == nil {
 		s.redirectErr(w, r, back, "No Let's Encrypt certificate is set up.")
 		return
