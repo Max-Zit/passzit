@@ -43,6 +43,8 @@ contents:
     dst: /usr/lib/systemd/system/passzit-helper.path
   - src: ./packaging/linux/passzit-helper.service
     dst: /usr/lib/systemd/system/passzit-helper.service
+  - src: ./packaging/linux/passzit-rollback.service
+    dst: /usr/lib/systemd/system/passzit-rollback.service
   - src: ./packaging/appliance/passzit-setup
     dst: /usr/share/passzit/appliance/passzit-setup
     file_info:

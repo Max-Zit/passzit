@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,6 +34,9 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	// The version goes into a download address: only a plain version.
 	if !update.ValidVersion(req.Version) {
 		return fail("%q is not a version", req.Version)
+	}
+	if h.rollbackPending() {
+		return fail("the rollback of the last update is not finished; see /var/log/passzit-helper/helper.log")
 	}
 	installed := h.installedVersion(ctx)
 	if !update.Newer(req.Version, installed) {
@@ -92,9 +94,9 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 		}
 	}()
 	h.logf("backing up the database to %s", dump)
-	dumpFn, restoreFn := h.dumpDB, h.restoreDB
+	dumpFn := h.dumpDB
 	if h.Dump != nil {
-		dumpFn, restoreFn = h.Dump, h.Restore
+		dumpFn = h.Dump
 	}
 	if err := dumpFn(ctx, env["PASSZIT_DB"], dump); err != nil {
 		return fail("database backup failed, nothing was changed: %v", err)
@@ -126,27 +128,25 @@ func (h *Helper) update(ctx context.Context, req Request, res Result) Result {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTime)
 	defer cancel()
 	_, _ = h.Run(ctx, "systemctl", "stop", "passzit-server")
-	rb := []string{}
-	if prev := packageFile(pkgDir, installed, format); fileExists(prev) {
-		if err := h.installPackage(ctx, format, installed, prev); err != nil {
-			h.logf("the package of %s did not install again (%v); putting its program back", installed, err)
-		}
+	job := rollbackJob{Version: installed, Failed: req.Version, Cause: ierr.Error(), Format: format, Program: prevBin, Dump: dump, Started: time.Now().UTC()}
+	for n := range h.before {
+		job.Before = append(job.Before, n)
 	}
-	// Also without the old package the package database may still show
-	// the new version: the next Install then reinstalls it (installPackage).
-	if err := copyFile(prevBin, h.path(h.Binary), 0o755); err != nil {
-		rb = append(rb, "program: "+err.Error())
+	sort.Strings(job.Before)
+	rerr := h.rollback(ctx, job)
+	res.Status, res.Message = job.outcome(rerr)
+	if errors.Is(rerr, errNoNote) {
+		// nothing was taken away: the new program and its database fit
+		_, _ = h.Run(ctx, "systemctl", "start", "passzit-server")
+		return res
 	}
-	if err := restoreFn(ctx, env["PASSZIT_DB"], dump); err != nil {
-		rb = append(rb, "database: "+err.Error())
+	if rerr != nil {
+		// Not started: it would run on an empty or half-changed database.
+		res.resume = true
+		return res
 	}
+
 	_, _ = h.Run(ctx, "systemctl", "start", "passzit-server")
-	res.Status = "rolled-back"
-	res.Message = fmt.Sprintf("the update to %s failed (%v); version %s is running again", req.Version, ierr, installed)
-	if len(rb) > 0 {
-		res.Status = "failed"
-		res.Message += "; the rollback was incomplete: " + strings.Join(rb, "; ")
-	}
 	return res
 }
 
@@ -166,12 +166,19 @@ func (h *Helper) installedVersion(ctx context.Context) string {
 	return f[len(f)-1]
 }
 
-// env reads the console's configuration file (KEY=value lines).
+// env reads the console's configuration file.
 func (h *Helper) env() map[string]string {
+	m, _ := ReadEnvFile(h.path(h.EnvFile))
+	return m
+}
+
+// ReadEnvFile reads KEY=value lines (a systemd EnvironmentFile such as
+// /etc/passzit/server.env). The map is never nil.
+func ReadEnvFile(path string) (map[string]string, error) {
 	out := map[string]string{}
-	f, err := os.Open(h.path(h.EnvFile)) // #nosec G304 -- the console's configuration
+	f, err := os.Open(path) // #nosec G304 -- the console's configuration
 	if err != nil {
-		return out
+		return out, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -184,7 +191,17 @@ func (h *Helper) env() map[string]string {
 			out[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
-	return out
+	return out, sc.Err()
+}
+
+// pgVars are the connection parameters of a PostgreSQL URL that pg_dump and
+// pg_restore take from the environment.
+var pgVars = map[string]string{
+	"host": "PGHOST", "port": "PGPORT", "user": "PGUSER", "password": "PGPASSWORD", "dbname": "PGDATABASE", "database": "PGDATABASE",
+	"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY", "sslsni": "PGSSLSNI",
+	"sslcrl": "PGSSLCRL", "sslnegotiation": "PGSSLNEGOTIATION", "channel_binding": "PGCHANNELBINDING", "gssencmode": "PGGSSENCMODE",
+	"krbsrvname": "PGKRBSRVNAME", "options": "PGOPTIONS", "connect_timeout": "PGCONNECT_TIMEOUT", "target_session_attrs": "PGTARGETSESSIONATTRS",
+	"passfile": "PGPASSFILE",
 }
 
 // pgEnv turns a postgres:// URL into libpq variables, so the password is
@@ -192,18 +209,25 @@ func (h *Helper) env() map[string]string {
 func pgEnv(dbURL string) ([]string, error) {
 	u, err := url.Parse(dbURL)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
-		return nil, errors.New("PASSZIT_DB is not a postgres:// URL")
+		return nil, errors.New("PASSZIT_DB is not a postgres:// URL") // (without the URL: it holds the password)
 	}
-	host, port, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		host, port = u.Host, "5432"
+	port := u.Port()
+	if port == "" {
+		port = "5432"
 	}
 	pass, _ := u.User.Password()
-	env := []string{"PGHOST=" + host, "PGPORT=" + port, "PGUSER=" + u.User.Username(), "PGPASSWORD=" + pass,
-		"PGDATABASE=" + strings.TrimPrefix(u.Path, "/"), "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
-	if m := u.Query().Get("sslmode"); m != "" {
-		env = append(env, "PGSSLMODE="+m)
+	v := map[string]string{"PGHOST": u.Hostname(), "PGPORT": port, "PGUSER": u.User.Username(), "PGPASSWORD": pass,
+		"PGDATABASE": strings.TrimPrefix(u.Path, "/")}
+	for k, vals := range u.Query() {
+		if name := pgVars[k]; name != "" && len(vals) > 0 && vals[len(vals)-1] != "" {
+			v[name] = vals[len(vals)-1]
+		}
 	}
+	env := []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	for k, x := range v {
+		env = append(env, k+"="+x)
+	}
+	sort.Strings(env)
 	return env, nil
 }
 
@@ -238,12 +262,18 @@ func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
 			db = v
 		}
 	}
+	// Nothing is dropped for a backup that cannot be read.
+	list := exec.CommandContext(ctx, "pg_restore", "--list", path) // #nosec G204 -- fixed program, our own path
+	list.Env = env
+	if out, err := list.CombinedOutput(); err != nil {
+		return fmt.Errorf("the backup cannot be read: %v: %s", err, lastLines(string(out), 3))
+	}
 	// --clean drops only what the dump has: empty PassZit's part of the
 	// schema first (see resetSchema).
 	if err := resetSchema(ctx, dbURL, h.before); err != nil {
 		return fmt.Errorf("emptying the database: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "pg_restore", "--clean", "--if-exists", "--no-owner", "-d", db, path) // #nosec G204 -- fixed program, our own path
+	cmd := exec.CommandContext(ctx, "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "-d", db, path) // #nosec G204 -- fixed program, our own path
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pg_restore: %v: %s", err, lastLines(string(out), 3))
@@ -255,8 +285,12 @@ func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
 // which version the package database records for it.
 func (h *Helper) installedPackage(ctx context.Context) (format, version string, err error) {
 	if out, err := h.Run(ctx, "dpkg-query", "-W", "-f=${Status} ${Version}", "passzit-server"); err == nil {
-		// "install ok installed 0.9.12"
-		if f := strings.Fields(string(out)); len(f) == 4 && f[2] == "installed" {
+		// "install ok installed 0.9.12"; an interrupted dpkg run leaves
+		// "install ok half-configured 0.9.12" or "install reinstreq
+		// half-installed 0.9.12": still installed from this package, and
+		// installPackage finishes it first
+		if f := strings.Fields(string(out)); len(f) == 4 && f[0] == "install" && f[2] != "config-files" && f[2] != "not-installed" {
+			h.unfinished = f[2] != "installed"
 			return "deb", packageVersion(f[3]), nil
 		}
 	}
@@ -287,13 +321,16 @@ func (h *Helper) installPackage(ctx context.Context, format, version, pkg string
 	if err != nil {
 		return err
 	}
+	if format == "deb" && h.unfinished {
+		h.configurePending(ctx)
+	}
 	// (the system may be installing its own updates just now: wait for it)
 	var args []string
 	switch {
 	case format == "deb" && recorded == version:
-		args = []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "-q", "--reinstall", pkg}
+		args = append(aptInstall(), "--reinstall", pkg)
 	case format == "deb":
-		args = []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120", "install", "-y", "-q", "--allow-downgrades", pkg}
+		args = append(aptInstall(), "--allow-downgrades", pkg)
 	case recorded == version:
 		args = []string{"dnf", "reinstall", "-y", "-q", pkg}
 	case update.Newer(recorded, version):
@@ -301,8 +338,29 @@ func (h *Helper) installPackage(ctx context.Context, format, version, pkg string
 	default:
 		args = []string{"dnf", "install", "-y", "-q", pkg}
 	}
-	_, err = h.Run(ctx, args[0], args[1:]...)
+	out, err := h.Run(ctx, args[0], args[1:]...)
+	if err != nil && format == "deb" && strings.Contains(string(out)+err.Error(), "dpkg --configure -a") {
+		// another package was left half-configured: apt refuses everything until then
+		h.configurePending(ctx)
+		_, err = h.Run(ctx, args[0], args[1:]...)
+	}
 	return err
+}
+
+// aptInstall is apt without questions. A configuration file the server has
+// changed (/etc/passzit/server.env on every one) stays as it is: dpkg would
+// otherwise ask, find nobody and stop in the middle.
+func aptInstall() []string {
+	return []string{"env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=120",
+		"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install", "-y", "-q"}
+}
+
+// configurePending finishes what an interrupted dpkg run left behind.
+func (h *Helper) configurePending(ctx context.Context) {
+	h.logf("finishing an interrupted package installation")
+	if _, err := h.Run(ctx, "env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"); err != nil {
+		h.logf("dpkg --configure -a: %v", err)
+	}
 }
 
 // packageFile is where the package of a version is kept.

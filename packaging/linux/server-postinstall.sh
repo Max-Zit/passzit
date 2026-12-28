@@ -17,6 +17,7 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload || true
     systemctl enable passzit-server.service >/dev/null 2>&1 || true
     systemctl enable --now passzit-helper.path >/dev/null 2>&1 || true
+    systemctl enable passzit-rollback.service >/dev/null 2>&1 || true
     # An upgrade by hand (dpkg -i, rpm -U) runs the new version right away.
     systemctl try-restart passzit-server.service >/dev/null 2>&1 || true
 fi

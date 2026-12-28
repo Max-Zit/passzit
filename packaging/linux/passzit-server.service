@@ -3,6 +3,9 @@ Description=PassZit server (password manager: web vault, console, extension API)
 Documentation=https://github.com/Max-Zit/passzit
 Wants=network-online.target
 After=network-online.target postgresql.service
+# A rollback of an update is not finished: the database may be empty, and
+# the server would set up a new one. passzit-rollback.service goes on with it.
+ConditionPathExists=!/var/cache/passzit/rollback.json
 
 [Service]
 Type=simple

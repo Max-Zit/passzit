@@ -54,6 +54,7 @@ type Result struct {
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitempty"`
 	restart  bool      // restart the console after writing the result
+	resume   bool      // a rollback is left to finish (passzit-rollback.service)
 }
 
 // Files in <data-dir>/helper.
@@ -102,6 +103,8 @@ type Helper struct {
 	// before lists the relations in the database's public schema when an
 	// update began (see resetSchema).
 	before map[string]bool
+	// unfinished: dpkg was interrupted while it installed passzit-server.
+	unfinished bool
 }
 
 // RunCommand runs a program (the real Run).
@@ -239,6 +242,9 @@ func (h *Helper) Handle(ctx context.Context) error {
 	// The console reads the time zone and its ports when it starts.
 	if res.restart {
 		_, _ = h.Run(ctx, "systemctl", "restart", "passzit-server")
+	}
+	if res.resume {
+		_, _ = h.Run(context.WithoutCancel(ctx), "systemctl", "start", "--no-block", "passzit-rollback.service")
 	}
 	return err
 }

@@ -109,6 +109,9 @@ eval "$(awk -v fmt="$FORMAT" -v plat="$PLATFORM" '
     END { printf "REL_VERSION=%s\nPKG=%s\nPKG_SHA=%s\n", ver, pkg, pkgsum }
 ' "$WORK/manifest.json")"
 case "$REL_VERSION" in *[!0-9.]*|"") die "the release manifest has no valid version" ;; esac
+# The signature alone does not tell which release it is: an old signed one
+# could be served in place of the wanted one.
+[ -z "$VERSION" ] || [ "$REL_VERSION" = "$VERSION" ] || die "the release at $BASE is $REL_VERSION, not $VERSION"
 case "$PKG" in ""|*/*|*..*) die "the release has no $FORMAT server package for $PLATFORM" ;; esac
 say "PassZit $REL_VERSION: $PKG"
 curl -fsSL -o "$WORK/$PKG" "$BASE/$PKG" || die "download of $PKG failed"
@@ -120,7 +123,8 @@ FRESH=1
 say "Installing PassZit $REL_VERSION"
 chmod 644 "$WORK/$PKG"
 if [ $PM = apt ]; then
-    apt-get install -y -q "$WORK/$PKG"
+    # (server.env was changed by the installation: keep it, never ask)
+    apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install -y -q "$WORK/$PKG"
 else
     dnf install -y -q "$WORK/$PKG"
 fi
