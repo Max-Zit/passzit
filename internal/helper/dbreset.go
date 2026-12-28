@@ -132,7 +132,7 @@ func checkDependants(ctx context.Context, dbURL string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '3s'`); err != nil {
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
 		return err
 	}
 	stmts, err := resetStatements(ctx, tx, nil)
@@ -142,7 +142,7 @@ func checkDependants(ctx context.Context, dbURL string) error {
 	for _, s := range stmts {
 		_, err := tx.Exec(ctx, s)
 		var pe *pgconn.PgError
-		if errors.As(err, &pe) && pe.Code == "55P03" { // lock_not_available
+		if errors.As(err, &pe) && (pe.Code == "55P03" || pe.Code == "40P01") { // lock_not_available, deadlock_detected
 			return nil
 		}
 		if errors.As(err, &pe) && pe.Code == "2BP01" { // dependent_objects_still_exist

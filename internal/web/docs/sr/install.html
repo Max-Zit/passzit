@@ -18,7 +18,6 @@
 <p>Svako izdanje ima <code>.deb</code> i <code>.rpm</code> pakete za amd64 i arm64. Oni instaliraju program, ojačan systemd servis <code>passzit-server</code> (sopstveni korisnik, sistem samo za čitanje, bez dodatnih privilegija), root helper za ažuriranja i <code>/etc/passzit/server.env</code>. Tamo podesite <code>PASSZIT_DB</code> i pokrenite servis:</p>
 <pre>sudo apt install ./passzit-server_VERZIJA_amd64.deb
 sudo nano /etc/passzit/server.env      # PASSZIT_DB=postgres://…
-sudo mv -f /var/cache/passzit/rollback.json /var/cache/passzit/rollback.json.done 2&gt;/dev/null
 sudo systemctl start passzit-server</pre>
 
 <h2 id="docker">Docker</h2>
@@ -46,9 +45,11 @@ docker compose exec passzit passzit-server -setup-token</pre>
 <p>U SFTP folderu ime datoteke sadrži i kratku oznaku servera (<code>passzit-backup-1a2b3c4d-20261225-020000.pzb</code>), pa više PassZit servera može da koristi isti folder: svaki briše samo svoje stare rezervne kopije. Kopije napravljene pre verzije 0.9.16 nemaju oznaku; brišu se kao kopije tog servera sve dok u folder ne piše i neki drugi server, a inače ostaju i brišete ih sami. Ažurirajte sve servere koji dele folder: starija verzija i dalje briše kopije ostalih. Server vraćen iz rezervne kopije zadržava oznaku, pa dva servera napravljena od iste rezervne kopije moraju imati odvojene foldere. Vraćanje radi sa oba oblika imena.</p>
 <p>SFTP server koji prestane da odgovara ne zadržava sledeće rezervne kopije: kopiranje se prekida posle dva minuta tišine, ili posle ukupno pet sati, i računa se kao neuspelo. Ako su dnevne rezervne kopije uključene, a poslednja ispravna (kada je uključena SFTP kopija, poslednja koja je i kopirana) je starija od dva dana, administratori jednom dnevno dobijaju e-poruku, a dnevnik revizije unos, sve dok rezervna kopija ponovo ne uspe.</p>
 <p>Za vraćanje zaustavite servis i pokrenite vraćanje na novom ili popravljenom serveru (appliance meni to radi umesto vas):</p>
-<pre>sudo systemctl stop passzit-server passzit-rollback.service
-sudo runuser -u passzit -- passzit-server --env-file /etc/passzit/server.env --data-dir /var/lib/passzit --restore /putanja/passzit-backup-….pzb --restore-passphrase-file /putanja/lozinka.txt
-sudo systemctl start passzit-server</pre>
+<pre>sudo systemctl stop passzit-rollback.service
+sudo systemctl stop passzit-server
+sudo runuser -u passzit -- passzit-server --env-file /etc/passzit/server.env --data-dir /var/lib/passzit --restore /putanja/passzit-backup-….pzb --restore-passphrase-file /putanja/lozinka.txt &amp;&amp;
+  sudo sh -c 'N=/var/cache/passzit/rollback.json; [ ! -e $N ] || mv -f $N $N.done' &amp;&amp;
+  sudo systemctl start passzit-server</pre>
 <p>Vraćanje prvo pročita i proveri celu rezervnu kopiju, zatim zamenjuje bazu u jednom koraku i vraća datoteke — oštećena ili odsečena rezervna kopija, ili baza koja ne uspe, ne menja ništa. Zamenjuju se samo tabele PassZit-a; tabele drugih programa u istoj bazi ostaju. Sve prijave se završavaju: svi se ponovo prijavljuju, i ekstenzije u pregledaču. Prestaju i admin API tokeni i FullZit veze, tajni linkovi se uklanjaju, a otvoreni zahtevi za hitan pristup se brišu (zahtev odbijen posle rezervne kopije ne sme sam da se otvori): kontakt ga šalje ponovo. Otvorene pozivnice prestaju da važe, a izmene koje čekaju drugog administratora i zahtevi za pristup trezorima se zatvaraju (možda su posle rezervne kopije povučene ili rešene): pošaljite ih ponovo. Kodovi za oporavak iskorišćeni posle rezervne kopije ponovo rade; ko je neki iskoristio, neka napravi nove pod <i>Moj nalog</i>. Vraćaju se i aplikacije za autentifikaciju i sigurnosni ključevi uklonjeni posle rezervne kopije: aplikaciju izgubljenog telefona uklonite ponovo. Novija verzija PassZit-a migrira vraćenu bazu pri pokretanju.</p>
 <p>Konzola pravi samo šifrovane rezervne kopije. Nešifrovana datoteka rezervne kopije odbija se kada je data lozinka (to nije kopija na koju mislite — neko ju je možda podmetnuo na njeno mesto); onu koju ste sami napravili vraćate samo sa <code>--allow-unencrypted</code> i bez lozinke. Appliance meni vraća samo šifrovane rezervne kopije.</p>
 <p>Rezervna kopija sadrži sertifikat konzole starog servera. Kada novi server ima drugu adresu, pre pokretanja uklonite <code>/var/lib/passzit/tls/console.crt</code> i <code>console.key</code>: PassZit tada pravi sertifikat za svoje adrese.</p>

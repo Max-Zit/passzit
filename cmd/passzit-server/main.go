@@ -448,7 +448,7 @@ func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string, a
 		pass = strings.TrimRight(string(b), "\r\n")
 	}
 	if helper.RollbackUnfinished(dataDir) {
-		fmt.Fprintln(os.Stderr, "NOTE: an update is still being rolled back on this server, and that would replace what you restore now. Stop it first (systemctl stop passzit-rollback.service), and when the restore worked, put its note away: mv /var/cache/passzit/rollback.json /var/cache/passzit/rollback.json.done")
+		fmt.Fprintln(os.Stderr, "NOTE: a rollback of an update may still be unfinished on this server; it would replace what you restore now. Stop it first (systemctl stop passzit-rollback.service), and when the restore worked, put its note away: mv /var/cache/passzit/rollback.json /var/cache/passzit/rollback.json.done")
 	}
 	f, err := os.Open(file) // #nosec G304 -- the administrator names the file
 	if err != nil {

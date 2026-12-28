@@ -152,7 +152,7 @@ func (c *ConsoleListener) fallback(ctx context.Context, port int, have map[strin
 		if !a.IsLoopback() && !a.IsPrivate() && !cgnat.Contains(a) {
 			continue
 		}
-		if have[net.JoinHostPort(a.String(), p)] {
+		if at := net.JoinHostPort(a.String(), p); have[at] || at == c.saved { // (the saved one is taken by tryBack only)
 			continue
 		}
 		if l, err := listenTCP(ctx, net.JoinHostPort(a.String(), p)); err == nil {

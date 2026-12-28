@@ -63,7 +63,13 @@ func (h *Helper) runRestore(ctx context.Context, dbURL, path string, forGood boo
 	if err := psql.Start(); err != nil {
 		return fmt.Errorf("psql: %w", err)
 	}
-	_, werr := io.WriteString(in, "BEGIN;\n"+strings.Join(drops, ";\n")+";\n")
+	wait := ""
+	if !forGood {
+		// the console is stopped: another program that holds a table must
+		// not keep it so. Refused, the old version simply starts again.
+		wait = "SET LOCAL lock_timeout = '30s';\n"
+	}
+	_, werr := io.WriteString(in, "BEGIN;\n"+wait+strings.Join(drops, ";\n")+";\n")
 	rerr := rest.Start()
 	if rerr == nil {
 		if werr == nil {
