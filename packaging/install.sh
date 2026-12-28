@@ -39,6 +39,17 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo sh)"
+# An update that is still being rolled back: the server does not start while
+# its note is there, and the rollback would replace what is installed now.
+NOTE=/var/cache/passzit/rollback.json
+if [ -e "$NOTE" ]; then
+    die "a rollback of the last update is not finished; the server tries again every five minutes.
+  The reason is in /var/log/passzit-helper/helper.log, for example a full disk or a stopped PostgreSQL.
+  Go on with it now:   systemctl restart passzit-rollback.service
+  Or give it up (the database stays as it is now; the backup from before the update is in /var/cache/passzit/backups):
+    systemctl stop passzit-rollback.service; mv $NOTE $NOTE.done
+  Then run this again."
+fi
 case "$(uname -m)" in
     x86_64) PLATFORM=linux-amd64 ;;
     aarch64|arm64) PLATFORM=linux-arm64 ;;

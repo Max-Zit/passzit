@@ -158,11 +158,19 @@ restore_backup() {
         chgrp -h passzit "$work/backup.pzb" "$work/pass" && chmod 640 "$work/backup.pzb" "$work/pass"; }; then
         rm -rf "$work"; msg "Cannot prepare the restore."; return
     fi
+    # An unfinished rollback of an update would replace the restored database:
+    # it stops first, and its note goes away only when the restore worked.
+    note=/var/cache/passzit/rollback.json
+    systemctl stop passzit-rollback.service 2>/dev/null
     systemctl stop passzit-server
     if out=$(su passzit -s /bin/sh -c "/usr/bin/passzit-server --env-file /etc/passzit/server.env --data-dir $DATA --restore $work/backup.pzb --restore-passphrase-file $work/pass" 2>&1); then
-        rm -rf "$work"; systemctl start passzit-server; msg "$out"
+        [ ! -e "$note" ] || mv -f "$note" "$note.done"
+        rm -rf "$work"; systemctl start passzit-server; msg "$(echo "$out" | grep -v '^NOTE:')"
     else
-        rm -rf "$work"; systemctl start passzit-server; msg "The restore failed:\n\n$(echo "$out" | tail -5)"
+        rm -rf "$work"
+        # everything as before: the console starts, or its rollback goes on
+        if [ -e "$note" ]; then systemctl start --no-block passzit-rollback.service; else systemctl start passzit-server; fi
+        msg "The restore failed:\n\n$(echo "$out" | grep -v '^NOTE:' | tail -5)"
     fi
 }
 

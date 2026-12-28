@@ -84,8 +84,9 @@
   <p class="small">{{.T "A restore replaces the whole console (database, keys, certificates) with the backup. It runs on the server while PassZit is stopped:"}}</p>
   <ul class="small">
     <li>{{.T "Appliance: the setup menu (sign in on the console of the VM) → Restore a backup."}}</li>
-    <li>{{.T "Linux packages:"}}<pre>sudo systemctl stop passzit-server
+    <li>{{.T "Linux packages:"}}<pre>sudo systemctl stop passzit-server passzit-rollback.service
 sudo runuser -u passzit -- passzit-server --env-file /etc/passzit/server.env --data-dir /var/lib/passzit --restore /path/passzit-backup-….pzb
+sudo mv -f /var/cache/passzit/rollback.json /var/cache/passzit/rollback.json.done 2&gt;/dev/null
 sudo systemctl start passzit-server</pre></li>
   </ul>
   <p class="small muted">{{.T "The restore asks for the passphrase in PASSZIT_BACKUP_PASSPHRASE or a file given with -restore-passphrase-file. Browser extensions and the web vault keep working with a restored server at the same address."}}</p>
