@@ -111,7 +111,15 @@ after the other, 50 wrong ones in 24 hours close its apps for the day); login ra
 lifetime, idle timeout and a device list (sign out a device); CSRF via
 Origin/Sec-Fetch-Site; strict CSP without inline scripts/styles;
 Secure/HttpOnly/SameSite=Strict cookies; no secrets in logs; console backup
-encrypted with a backup password (the vault data is ciphertext anyway).
+encrypted with a backup password (the vault data is ciphertext anyway): a
+download, a new passphrase or another SFTP folder needs a fresh code, the last
+two also a second administrator when the four-eyes rule is on.
+
+An update that does not come up is rolled back by the root helper. It notes the
+rollback in `/var/cache/passzit/rollback.json` before it takes anything away;
+while the note is there `passzit-server.service` does not start (it would make a
+new, empty database) and `passzit-rollback.service` goes on, at boot and every
+five minutes. A server with users never makes a new `secret.key` by itself.
 
 - **Extension sessions** use a bearer token (device token + short-lived access
   token) instead of cookies, listed under the user's devices and revocable.

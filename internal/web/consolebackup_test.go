@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -40,7 +41,7 @@ func backupEnv(t *testing.T) (*env, *client, *mailbox) {
 		t.Fatal(err)
 	}
 	pass := "backup passphrase 42"
-	admin.form("/settings/backup", url.Values{"enabled": {"1"}, "hour": {"2"}, "keep": {"3"}, "passphrase": {pass}, "passphrase2": {pass}})
+	admin.form("/settings/backup", url.Values{"enabled": {"1"}, "hour": {"2"}, "keep": {"3"}, "passphrase": {pass}, "passphrase2": {pass}, "code": {admin.code()}})
 	if b := backupSet(e); !b.Enabled || b.Passphrase == "" {
 		t.Fatalf("settings: %+v", b)
 	}
@@ -196,9 +197,98 @@ func TestLocalBackupNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e.srv.pruneBackups(2)
+	e.srv.pruneBackups("passzit-backup-20261203-020000.pzb", 2)
 	l := e.srv.localBackups()
 	if len(l) != 2 || l[0].Name != "passzit-backup-00000000-20261204-020000.pzb" || l[1].Name != "passzit-backup-20261203-020000.pzb" {
 		t.Fatalf("kept %+v", l)
 	}
+	// a name from the future and one of another kind never push out the new one
+	for _, n := range []string{"passzit-backup-20991231-020000.pzb", "passzit-backup-of-last-year.pzb"} {
+		if err := os.WriteFile(filepath.Join(e.srv.backupDir(), n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.srv.pruneBackups("passzit-backup-20261203-020000.pzb", 1)
+	l = e.srv.localBackups()
+	if len(l) != 2 || e.srv.backupByName("passzit-backup-20261203-020000.pzb") == nil || e.srv.backupByName("passzit-backup-of-last-year.pzb") == nil {
+		t.Fatalf("kept %+v", l)
+	}
+}
+
+// The passphrase and the SFTP folder decide who can read a backup: they need
+// a fresh code, and a second administrator when the four-eyes rule is on.
+func TestBackupSecretsGuarded(t *testing.T) {
+	e, admin, _ := backupEnv(t)
+	ctx := t.Context()
+	pass := backupSet(e).Passphrase
+	form := func(code string, more ...string) url.Values {
+		v := url.Values{"enabled": {"1"}, "hour": {"3"}, "keep": {"4"}, "code": {code}}
+		for i := 0; i < len(more); i += 2 {
+			v.Set(more[i], more[i+1])
+		}
+		return v
+	}
+	sftp := []string{"sftp_enabled", "1", "sftp_host", "nas.example.com", "sftp_user", "b", "sftp_password", "sftp-secret"}
+	newPass := []string{"passphrase", "another passphrase 7", "passphrase2", "another passphrase 7"}
+	for _, code := range []string{"", "000000"} {
+		admin.form("/settings/backup", form(code, sftp...))
+		admin.form("/settings/backup", form(code, newPass...))
+	}
+	if b := backupSet(e); b.SFTP.Enabled || b.SFTP.Host != "" || b.Passphrase != pass || b.Hour != 2 {
+		t.Fatalf("changed without a code: %+v", b)
+	}
+	// the schedule alone needs none
+	admin.form("/settings/backup", form(""))
+	if b := backupSet(e); b.Hour != 3 || b.Keep != 4 || b.Passphrase != pass {
+		t.Fatalf("schedule: %+v", b)
+	}
+
+	second := e.secondAdmin(admin)
+	p := DefaultPolicy
+	p.KDF, p.FourEyes = fastKDF, true
+	if err := e.st.SetSetting(ctx, settingPolicy, p); err != nil {
+		t.Fatal(err)
+	}
+	code := admin.code()
+	admin.form("/settings/backup", form(code, append(sftp, newPass...)...))
+	if b := backupSet(e); b.SFTP.Enabled || b.Passphrase != pass {
+		t.Fatal("changed without the second administrator")
+	}
+	list, err := e.st.Approvals(ctx)
+	if err != nil || len(list) != 1 || list[0].Action != "settings.backup" {
+		t.Fatalf("approvals %+v %v", list, err)
+	}
+	shown := fmt.Sprintf("%+v", list[0].Changes)
+	if !strings.Contains(shown, "nas.example.com") || strings.Contains(shown, "secret") || strings.Contains(shown, "v1:") || !strings.Contains(shown, "Passphrase") {
+		t.Fatalf("shown to the second administrator: %s", shown)
+	}
+	if plain, err := e.st.OpenSecret("approval.form", strings.Join(list[0].Form["sealed"], "")); err != nil || strings.Contains(plain, code) || !strings.Contains(plain, "nas.example.com") {
+		t.Fatalf("stored form (with the code?): %v", err)
+	}
+	// a backup that runs meanwhile does not make the request stale
+	e.srv.runBackup(ctx, "test")
+	second.form(fmt.Sprintf("/approvals/%d/approve", list[0].ID), nil)
+	b := backupSet(e)
+	if !b.SFTP.Enabled || b.SFTP.Host != "nas.example.com" || b.Passphrase == pass {
+		l, _ := e.st.Approvals(ctx)
+		t.Fatalf("after the approval: %+v (%+v)", b, l[0])
+	}
+}
+
+// secondAdmin adds another administrator.
+func (e *env) secondAdmin(admin *client) *client {
+	e.t.Helper()
+	_, page := admin.form("/users/invite", url.Values{"email": {"second@example.com"}, "role": {"admin"}})
+	i := strings.Index(page, "/invite/")
+	if i < 0 {
+		e.t.Fatal("no invitation")
+	}
+	tok := page[i+8:]
+	tok = tok[:strings.IndexAny(tok, "<\"")]
+	c := e.client()
+	body := c.newAccount("second@example.com", "Second-Master-Password-1")
+	body["invite"] = tok
+	c.must("POST", "/api/invite", body, nil)
+	c.enroll()
+	return c
 }

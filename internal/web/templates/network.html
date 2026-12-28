@@ -4,6 +4,7 @@
 <div class="settings">
 {{template "settingstabs" .}}
 <div class="settings-body">
+{{if .Data.Failed}}<div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.T "The console could not listen on %s, so it listens on %s. Correct the listen address." .Data.Failed .Data.RunningMgmt}}</span></div>{{end}}
 {{if .Data.Restart}}<div class="flash warn" role="status">{{template "icon" "alert"}}<span>{{.T "The saved port differs from the running one (%s). Restart the PassZit service to use it." .Data.RunningMgmt}}</span></div>{{end}}
 {{if .Data.Override}}<div class="flash info" role="status">{{template "icon" "alert"}}<span>{{.T "The service runs with the address from its command line (%s). The address saved here is used when it starts without this option." .Data.RunningMgmt}}</span></div>{{end}}
 <form method="post" action="/settings/network" class="stack wide">

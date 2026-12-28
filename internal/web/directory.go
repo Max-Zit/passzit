@@ -1027,12 +1027,12 @@ func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 	old := s.SSO(r.Context())
-	c := SSOSettings{Protocol: r.FormValue("protocol"), Label: strings.TrimSpace(r.FormValue("label")), Issuer: strings.TrimSpace(r.FormValue("issuer")),
-		ClientID: strings.TrimSpace(r.FormValue("client_id")), ClientSecret: old.ClientSecret, MetadataURL: strings.TrimSpace(r.FormValue("metadata_url")),
-		MetadataXML: strings.TrimSpace(r.FormValue("metadata_xml")), CACert: strings.TrimSpace(r.FormValue("ca_cert")), SPKey: old.SPKey, SPCert: old.SPCert,
-		EmailClaim: strings.TrimSpace(r.FormValue("email_claim")), GroupsClaim: strings.TrimSpace(r.FormValue("groups_claim")),
-		RequireTOTP: r.FormValue("require_totp") == "1", Required: r.FormValue("required") == "1", SyncGroups: r.FormValue("sync_groups") == "1"}
-	if v := r.FormValue("client_secret"); v != "" {
+	c := SSOSettings{Protocol: r.PostFormValue("protocol"), Label: strings.TrimSpace(r.PostFormValue("label")), Issuer: strings.TrimSpace(r.PostFormValue("issuer")),
+		ClientID: strings.TrimSpace(r.PostFormValue("client_id")), ClientSecret: old.ClientSecret, MetadataURL: strings.TrimSpace(r.PostFormValue("metadata_url")),
+		MetadataXML: strings.TrimSpace(r.PostFormValue("metadata_xml")), CACert: strings.TrimSpace(r.PostFormValue("ca_cert")), SPKey: old.SPKey, SPCert: old.SPCert,
+		EmailClaim: strings.TrimSpace(r.PostFormValue("email_claim")), GroupsClaim: strings.TrimSpace(r.PostFormValue("groups_claim")),
+		RequireTOTP: r.PostFormValue("require_totp") == "1", Required: r.PostFormValue("required") == "1", SyncGroups: r.PostFormValue("sync_groups") == "1"}
+	if v := r.PostFormValue("client_secret"); v != "" {
 		c.ClientSecret = s.store.SealSecret("settings.sso.client", v)
 	} else if old.ClientSecret != "" && (c.Issuer != old.Issuer || c.CACert != old.CACert) {
 		if c.Protocol == "oidc" {
@@ -1075,14 +1075,14 @@ func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ldapFromForm(r *http.Request) LDAPSettings {
 	old := s.LDAP(r.Context())
-	c := LDAPSettings{Enabled: r.FormValue("enabled") == "1", URL: strings.TrimSpace(r.FormValue("url")), StartTLS: r.FormValue("starttls") == "1",
-		CACert: strings.TrimSpace(r.FormValue("ca_cert")), BindDN: strings.TrimSpace(r.FormValue("bind_dn")), BindPassword: old.BindPassword,
-		BaseDN: strings.TrimSpace(r.FormValue("base_dn")), UserFilter: strings.TrimSpace(r.FormValue("user_filter")),
-		NestedGroups: r.FormValue("nested_groups") == "1", SyncGroups: r.FormValue("sync_groups") == "1"}
+	c := LDAPSettings{Enabled: r.PostFormValue("enabled") == "1", URL: strings.TrimSpace(r.PostFormValue("url")), StartTLS: r.PostFormValue("starttls") == "1",
+		CACert: strings.TrimSpace(r.PostFormValue("ca_cert")), BindDN: strings.TrimSpace(r.PostFormValue("bind_dn")), BindPassword: old.BindPassword,
+		BaseDN: strings.TrimSpace(r.PostFormValue("base_dn")), UserFilter: strings.TrimSpace(r.PostFormValue("user_filter")),
+		NestedGroups: r.PostFormValue("nested_groups") == "1", SyncGroups: r.PostFormValue("sync_groups") == "1"}
 	if c.UserFilter == "" {
 		c.UserFilter = defaultUserFilter
 	}
-	if v := r.FormValue("bind_password"); v != "" {
+	if v := r.PostFormValue("bind_password"); v != "" {
 		c.BindPassword = s.store.SealSecret("settings.ldap.bind", v)
 	}
 	return c
@@ -1091,7 +1091,7 @@ func (s *Server) ldapFromForm(r *http.Request) LDAPSettings {
 func (s *Server) handleLDAPSave(w http.ResponseWriter, r *http.Request) {
 	old, c := s.LDAP(r.Context()), s.ldapFromForm(r)
 	// the saved password goes only where it was given for
-	if r.FormValue("bind_password") == "" && old.BindPassword != "" && (c.URL != old.URL || c.StartTLS != old.StartTLS || c.CACert != old.CACert || c.BindDN != old.BindDN) {
+	if r.PostFormValue("bind_password") == "" && old.BindPassword != "" && (c.URL != old.URL || c.StartTLS != old.StartTLS || c.CACert != old.CACert || c.BindDN != old.BindDN) {
 		s.redirectErr(w, r, "/settings/directory", errSecretMoved)
 		return
 	}
@@ -1113,7 +1113,7 @@ func (s *Server) handleLDAPSave(w http.ResponseWriter, r *http.Request) {
 // handleLDAPTest looks up an address with the saved settings.
 func (s *Server) handleLDAPTest(w http.ResponseWriter, r *http.Request) {
 	c := s.LDAP(r.Context())
-	email := strings.TrimSpace(r.FormValue("email"))
+	email := strings.TrimSpace(r.PostFormValue("email"))
 	if c.URL == "" || email == "" {
 		s.redirectErr(w, r, "/settings/directory", "Save the directory settings first, then enter an address to look up.")
 		return

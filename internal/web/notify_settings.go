@@ -28,17 +28,17 @@ func (s *Server) showEmail(w http.ResponseWriter, r *http.Request, status int, e
 
 func (s *Server) handleEmailSave(w http.ResponseWriter, r *http.Request) {
 	old := s.emailSettings(r.Context())
-	port, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("port")))
+	port, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("port")))
 	e := EmailSettings{
-		Enabled:  r.FormValue("enabled") == "on",
-		Host:     strings.TrimSpace(r.FormValue("host")),
+		Enabled:  r.PostFormValue("enabled") == "on",
+		Host:     strings.TrimSpace(r.PostFormValue("host")),
 		Port:     port,
-		Security: r.FormValue("security"),
-		Username: strings.TrimSpace(r.FormValue("username")),
-		From:     strings.TrimSpace(r.FormValue("from")),
-		Language: r.FormValue("language"),
+		Security: r.PostFormValue("security"),
+		Username: strings.TrimSpace(r.PostFormValue("username")),
+		From:     strings.TrimSpace(r.PostFormValue("from")),
+		Language: r.PostFormValue("language"),
 	}
-	for _, a := range strings.FieldsFunc(r.FormValue("to"), func(c rune) bool { return c == '\n' || c == ',' || c == ';' || c == '\r' }) {
+	for _, a := range strings.FieldsFunc(r.PostFormValue("to"), func(c rune) bool { return c == '\n' || c == ',' || c == ';' || c == '\r' }) {
 		if a = strings.TrimSpace(a); a != "" {
 			e.To = append(e.To, a)
 		}
@@ -49,7 +49,7 @@ func (s *Server) handleEmailSave(w http.ResponseWriter, r *http.Request) {
 	if _, ok := catalogs[e.Language]; !ok && e.Language != "en" {
 		e.Language = ""
 	}
-	if pw := r.FormValue("password"); pw != "" {
+	if pw := r.PostFormValue("password"); pw != "" {
 		e.Password = s.store.SealSecret(mailPurpose, pw)
 	} else if e.Username != "" {
 		if old.Password != "" && (e.Host != old.Host || e.Port != old.Port || e.Security != old.Security || e.Username != old.Username) {

@@ -373,14 +373,18 @@ export function inVault(items) {
 
 function covers(have, d) {
   const plain = (x) => String(x || "").replace(/\s+/g, " ").trim();
+  const lines = (x) => String(x || "").split("\n").map(plain).filter(Boolean);
+  const text = (x) => JSON.stringify(x, (k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([m], [n]) => (m < n ? -1 : 1))) : v));
   const code = (x) => String(x || "").replace(/\s+/g, "").toLowerCase();
   const inside = (a, b, key) => { const l = new Set((a || []).map(key)); return (b || []).every((x) => l.has(key(x))); };
   const sameLogin = (a, b) => {
     const x = a.login || {}, y = b.login || {}, c = a.connect || {}, e = b.connect || {};
     return (!y.totp || code(y.totp) === code(x.totp)) && inside(x.urls, (y.urls || []).filter(Boolean), plain) &&
-      (!e.tool || ["tool", "host", "port", "user"].every((k) => String(e[k] || "") === String(c[k] || "")));
+      (!(e.tool || e.host) || ["tool", "host", "port", "user"].every((k) => String(e[k] || "") === String(c[k] || ""))) &&
+      inside(a.history, b.history, (h) => (h || {}).password || "") && (!b.label || b.label === a.label) &&
+      ["source", "rotation"].every((k) => !b[k] || text(b[k]) === text(a[k]));
   };
-  if (!plain(have.notes).includes(plain(d.notes))) return false;
+  if (!inside(lines(have.notes), lines(d.notes), (x) => x)) return false;
   if (!inside(have.fields, (d.fields || []).filter((f) => f && f.value), (f) => (f.name || "") + "\u0000" + (f.value || ""))) return false;
   if (d.passkey && d.passkey.credentialId !== (have.passkey || {}).credentialId) return false;
   if ((d.attachments || []).length > (have.attachments || []).length || (d.doc && !have.doc)) return false;

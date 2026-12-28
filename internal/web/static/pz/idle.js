@@ -2,7 +2,7 @@
 // keys stay with a tab when it leaves the vault for another page of PassZit;
 // this forgets them when nobody used the browser's PassZit pages for the
 // time set (the vault page has its own timer, for the same time).
-import { hasKeys, idleLeft, touch, lockNow, clearKeys, tellTabs, onTabs } from "./common.js";
+import { hasKeys, idleLeft, touch, lockNow, clearKeys, tellTabs, onTabs, wireLogout } from "./common.js";
 
 let timer = 0, told = 0;
 
@@ -39,6 +39,7 @@ function active() {
   if (Date.now() - told > 15000) { told = Date.now(); tellTabs("activity"); }
 }
 
+wireLogout();
 check();
 // keys that come later (a new master password on My account)
 window.addEventListener("pz-unlocked", check);

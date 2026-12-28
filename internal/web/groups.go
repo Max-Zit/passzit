@@ -85,7 +85,7 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 			s.notFound(w, r)
 			return
 		}
-		for _, v := range r.Form["member"] {
+		for _, v := range r.PostForm["member"] {
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 				members = append(members, n)
 			}
@@ -93,11 +93,11 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		// A new member gets the vault keys of the group's vaults from the
 		// managers' browsers: with four-eyes on, a second administrator
 		// approves it (an administrator cannot give himself such access).
-		state := approvalState([]any{g.ID, g.Name, slices.Sorted(slices.Values(g.Members))})
+		state := approvalState([]any{g.ID, g.Name, g.Description, slices.Sorted(slices.Values(g.Members))})
 		if s.staleApproval(w, r, state, back) {
 			return
 		}
-		name := strings.TrimSpace(r.FormValue("name"))
+		name := strings.TrimSpace(r.PostFormValue("name"))
 		names := s.newGroupMembers(r, g, members)
 		// While groups follow a company directory by name, another name
 		// lets other people in: it waits like adding them.
@@ -110,6 +110,9 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 			var changes []store.ApprovalChange
 			if name != g.Name {
 				changes = append(changes, store.ApprovalChange{Label: "Name", From: g.Name, To: clip(name, 80)})
+			}
+			if desc := strings.TrimSpace(r.PostFormValue("description")); desc != g.Description {
+				changes = append(changes, store.ApprovalChange{Label: "Description", From: g.Description, To: desc})
 			}
 			emails := s.userEmails(r)
 			var out []int64
@@ -129,7 +132,7 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	gid, err := s.store.SaveGroup(r.Context(), id, r.FormValue("name"), strings.TrimSpace(r.FormValue("description")))
+	gid, err := s.store.SaveGroup(r.Context(), id, r.PostFormValue("name"), strings.TrimSpace(r.PostFormValue("description")))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.notFound(w, r)
@@ -154,11 +157,11 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		}
 		emails := s.userEmails(r)
 		s.audit(r, "group.update", fmt.Sprintf("group:%d", id), "group %q saved with %d member(s); added: %s; removed: %s",
-			r.FormValue("name"), len(members), userList(emails, added), userList(emails, removed))
+			r.PostFormValue("name"), len(members), userList(emails, added), userList(emails, removed))
 		s.redirect(w, r, back, "Saved. Vault managers give new members access when they open their vault.")
 		return
 	}
-	s.audit(r, "group.create", fmt.Sprintf("group:%d", gid), "group %q created", r.FormValue("name"))
+	s.audit(r, "group.create", fmt.Sprintf("group:%d", gid), "group %q created", r.PostFormValue("name"))
 	s.redirect(w, r, fmt.Sprintf("/groups/%d", gid), "The group is created. Choose its members.")
 }
 

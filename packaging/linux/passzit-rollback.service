@@ -1,0 +1,27 @@
+[Unit]
+Description=PassZit: finish an interrupted rollback of an update
+ConditionPathExists=/var/cache/passzit/rollback.json
+After=network-online.target postgresql.service
+Wants=network-online.target
+# The console waits for it (and does not start while the note is there).
+Before=passzit-server.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Runs as root: puts back the previous package, program and database
+# (internal/helper/rollback.go). Again after a while when it did not work,
+# for example because PostgreSQL is not running.
+ExecStart=/usr/bin/passzit-server --helper --resume --data-dir /var/lib/passzit
+Restart=on-failure
+RestartSec=5min
+TimeoutStartSec=20min
+TimeoutStopSec=16min
+KillMode=mixed
+ProtectHome=read-only
+PrivateTmp=true
+ProtectControlGroups=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

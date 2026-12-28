@@ -191,7 +191,9 @@ func TestACMEWithPebble(t *testing.T) {
 	ctx := context.Background()
 	cfg := CertSettings{Mode: "acme", Hostname: "vault.example.com", RedirectHTTP: true, ACMEEmail: "admin@example.com",
 		Challenge: "http", ACMEDirectory: ts.URL + "/dir"}
-	if err := c.obtainACME(ctx, cfg, "", ts.Client()); err != nil {
+	if cp, kp, err := c.obtainACME(ctx, cfg, "", ts.Client()); err != nil {
+		t.Fatal(err)
+	} else if err := c.saveCert(cp, kp); err != nil {
 		t.Fatal(err)
 	}
 	if k := c.loadCert(); k == nil || k.Leaf.DNSNames[0] != "vault.example.com" || !strings.Contains(k.Leaf.Issuer.CommonName, "Pebble") {
@@ -229,7 +231,9 @@ func TestACMEWithPebble(t *testing.T) {
 	defer cf.Close()
 	c.cfBase = cf.URL
 	cfg.Hostname, cfg.Challenge = "intern.example.com", "cloudflare"
-	if err := c.obtainACME(ctx, cfg, "cf-token", ts.Client()); err != nil {
+	if cp, kp, err := c.obtainACME(ctx, cfg, "cf-token", ts.Client()); err != nil {
+		t.Fatal(err)
+	} else if err := c.saveCert(cp, kp); err != nil {
 		t.Fatal(err)
 	}
 	if k := c.loadCert(); k == nil || k.Leaf.DNSNames[0] != "intern.example.com" {
@@ -239,7 +243,7 @@ func TestACMEWithPebble(t *testing.T) {
 		t.Errorf("Cloudflare calls: %v", records)
 	}
 	cfg.Hostname = "other.example.com"
-	if err := c.obtainACME(ctx, cfg, "wrong", ts.Client()); err == nil || !strings.Contains(err.Error(), "bad token") {
+	if _, _, err := c.obtainACME(ctx, cfg, "wrong", ts.Client()); err == nil || !strings.Contains(err.Error(), "bad token") {
 		t.Errorf("bad Cloudflare token: %v", err)
 	}
 }
@@ -319,5 +323,45 @@ func TestCertificateCommand(t *testing.T) {
 	}
 	if _, err := CertificateCommand(t.Context(), e.st, dir, "bogus"); err == nil {
 		t.Fatal("unknown command accepted")
+	}
+}
+
+// A certificate uploaded while a renewal runs is not overwritten by it.
+func TestRenewalKeepsUpload(t *testing.T) {
+	e := newEnv(t)
+	e.srv.DataDir = t.TempDir()
+	e.srv.Certs = NewCerts(e.srv.DataDir, selfSigned(t), slog.New(slog.DiscardHandler))
+	ca := newTestCA(t)
+	now := time.Now()
+	upC, upK := ca.leaf(t, []string{"vault.example.com"}, now.Add(-time.Hour), now.AddDate(0, 6, 0))
+	leC, leK := ca.leaf(t, []string{"vault.example.com"}, now.Add(-time.Hour), now.AddDate(0, 3, 0))
+	acme := CertSettings{Mode: "acme", Hostname: "vault.example.com", ACMEEmail: "a@example.com", Challenge: "cloudflare", CloudflareToken: "x"}
+	if err := e.st.SetSetting(t.Context(), settingCert, acme); err != nil {
+		t.Fatal(err)
+	}
+	// (port 80 switched off stays off: it was saved as nothing and read as on)
+	if got := e.srv.certSettings(t.Context()); got != acme {
+		t.Fatalf("saved %+v, read %+v", acme, got)
+	}
+	if used, err := e.srv.useRenewed(t.Context(), acme, leC, leK); err != nil || !used {
+		t.Fatalf("nothing changed: %v %v", used, err)
+	}
+	// the renewal began with acme; meanwhile a certificate is uploaded
+	if err := e.srv.Certs.saveCert(upC, upK); err != nil {
+		t.Fatal(err)
+	}
+	upload := CertSettings{Mode: "upload", Hostname: "vault.example.com"}
+	if err := e.st.SetSetting(t.Context(), settingCert, upload); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.Certs.apply(upload); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := e.srv.useRenewed(t.Context(), acme, leC, leK); err != nil || used {
+		t.Fatalf("the renewed certificate was used: %v %v", used, err)
+	}
+	want, _ := parseKeyPair(upC, upK, "", now)
+	if k := e.srv.Certs.loadCert(); k == nil || !k.Leaf.Equal(want.Leaf) {
+		t.Fatal("the uploaded certificate is gone")
 	}
 }

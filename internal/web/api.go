@@ -247,8 +247,16 @@ func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
-	if !s.events.allow(u.ID, s.now(), maxEvents) {
+	// (exports and imports apart: the web vault waits for the report of an
+	// export, so that one is refused; an import has happened by now)
+	if export := strings.HasPrefix(q.Event, "export"); export && !s.exports.allow(u.ID, s.now(), maxEvents) {
 		s.tooManyRequests(w, r)
+		return
+	} else if !export && !s.imports.allow(u.ID, s.now(), maxEvents) {
+		if s.importsMore.allow(u.ID, s.now(), 1) {
+			s.audit(r, "vault.import", "user:"+u.Email, "more than %d imports within an hour: further ones are not listed", maxEvents)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
 	s.audit(r, "vault."+q.Event, "user:"+u.Email, f, q.Count)
@@ -258,7 +266,7 @@ func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 // ---- vault data
 
 func (s *Server) apiSync(w http.ResponseWriter, r *http.Request) {
-	free, ok := s.bigAnswer(w, r)
+	free, ok := s.bigAnswer(w, r, "sync")
 	if !ok {
 		return
 	}

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -75,18 +74,29 @@ func run() error {
 	downloads := flag.String("downloads-dir", env("PASSZIT_DOWNLOADS", defaultDownloadsDir()), "folder with programs users download (maxzit-launcher.exe)")
 	devHTTP := flag.String("dev-http", "", "also serve the console over plain HTTP on this loopback address (development only)")
 	devNo2FA := flag.Bool("dev-no-2fa", env("PASSZIT_TEST_NO_2FA", "") == "yes", "sign in without the second factor (test and demo servers only; PASSZIT_TEST_NO_2FA=yes in server.env does the same; shown as a warning on every page and audited)")
-	resetACL := flag.Bool("reset-allowlist", false, "allow the console again from the private networks (10/8, 172.16/12, 192.168/16, fc00::/7) and exit")
+	resetACL := flag.Bool("reset-allowlist", false, "allow the console again from the private networks (10/8, 172.16/12, 192.168/16, fc00::/7), on all addresses of the server, and exit")
 	certCmd := flag.String("certificate", "", "info: show the console certificate; self: use the self-signed one again (e.g. after a broken upload); then exit")
 	unblock := flag.String("unblock-ip", "", "lift the sign-in block of an address (or \"all\") and exit")
+	envFile := flag.String("env-file", "", "read the settings of this file (PASSZIT_DB and others, KEY=value) that the environment does not have, e.g. /etc/passzit/server.env")
+	newKey := flag.Bool("new-secret-key", false, "make a new secret key although the server has users: only when secret.key is lost for good (two-factor sign-ins and saved passwords of the server must be set up again)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	showLicenses := flag.Bool("licenses", false, "print the license and the licenses of the built-in libraries and exit")
 	runHelper := flag.Bool("helper", false, "root helper: handle a request of the console (updates, time zone, network) and exit; started by passzit-helper.service")
+	resume := flag.Bool("resume", false, "with --helper: finish a rollback that did not end; started by passzit-rollback.service")
 	restoreFile := flag.String("restore", "", "restore this backup file (database and data files) and exit; stop the server first")
 	restorePass := flag.String("restore-passphrase-file", "", "file with the passphrase of the backup (or set PASSZIT_BACKUP_PASSPHRASE)")
 	allowPlain := flag.Bool("allow-unencrypted", false, "with --restore: also restore a backup that is not encrypted (the console writes only encrypted ones; give no passphrase)")
 	healthcheck := flag.Bool("healthcheck", false, "check that the console of this data directory answers and exit (the container's HEALTHCHECK)")
 	setupToken := flag.Bool("setup-token", false, "print the setup token of a new server and exit")
 	flag.Parse()
+	if *envFile != "" {
+		if err := loadEnvFile(*envFile); err != nil {
+			return err
+		}
+		if *dbURL == "" {
+			*dbURL = os.Getenv("PASSZIT_DB")
+		}
+	}
 
 	if *showVersion {
 		fmt.Println("passzit-server", version)
@@ -120,6 +130,9 @@ func run() error {
 		hlog := slog.New(slog.NewTextHandler(out, nil))
 		h := &helper.Helper{DataDir: *dataDir, CacheDir: "/var/cache/passzit", EnvFile: "/etc/passzit/server.env", Binary: "/usr/bin/passzit-server",
 			Run: helper.RunCommand, Log: func(format string, args ...any) { hlog.Info(fmt.Sprintf(format, args...)) }}
+		if *resume {
+			return h.Resume(ctx)
+		}
 		return h.Handle(ctx)
 	}
 
@@ -153,7 +166,7 @@ func run() error {
 		return err
 	}
 	defer st.Close()
-	key, created, err := store.LoadOrCreateSecretKey(*dataDir)
+	key, created, err := secretKey(ctx, st, *dataDir, *newKey)
 	if err != nil {
 		return fmt.Errorf("secret key: %w", err)
 	}
@@ -169,8 +182,8 @@ func run() error {
 		if err := web.ResetMgmtAllowList(ctx, st); err != nil {
 			return err
 		}
-		_ = st.Audit(ctx, "-", "local", "settings.network.reset", "settings", "console allow-list reset to the private networks, trusted proxies cleared, from the command line")
-		fmt.Println("The console allows the private networks again and trusts no reverse proxy. Restart the service if it is running.")
+		_ = st.Audit(ctx, "-", "local", "settings.network.reset", "settings", "console allow-list reset to the private networks, listening on all addresses, trusted proxies cleared, from the command line")
+		fmt.Println("The console allows the private networks again, listens on all addresses of the server and trusts no reverse proxy. Restart the service if it is running.")
 		return nil
 	case *certCmd != "":
 		out, err := web.CertificateCommand(ctx, st, *dataDir, *certCmd)
@@ -238,9 +251,13 @@ func run() error {
 	srv.Certs = web.NewCerts(*dataDir, cert, log)
 	errc := make(chan error, 2)
 	var servers []*http.Server
-	raw, err := net.Listen("tcp", net0.MgmtListen)
+	raw, used, err := web.ListenConsole(ctx, net0.MgmtListen, *listen != "", log)
 	if err != nil {
-		return fmt.Errorf("listener %s: %w", net0.MgmtListen, err)
+		return err
+	}
+	if used != net0.MgmtListen {
+		srv.ListenFailed, srv.RunningMgmt = net0.MgmtListen, used
+		_ = st.Audit(ctx, "-", "local", "server.listen", "settings", "the console cannot listen on "+net0.MgmtListen+" and listens on "+used)
 	}
 	srv.ProbeKey = auth.RandomToken(24)
 	l := tls.NewListener(&netacl.Listener{Listener: raw, List: srv.MgmtACL, Self: true, OnRefuse: func(remote string) {
@@ -261,7 +278,7 @@ func run() error {
 		go func() { errc <- dh.ListenAndServe() }()
 		log.Warn("development HTTP console (no TLS)", "addr", *devHTTP)
 	}
-	if err := helper.WriteServerInfo(*dataDir, helper.ServerInfo{Version: version, MgmtListen: net0.MgmtListen, ProbeKey: srv.ProbeKey}); err != nil {
+	if err := helper.WriteServerInfo(*dataDir, helper.ServerInfo{Version: version, MgmtListen: srv.RunningMgmt, ProbeKey: srv.ProbeKey}); err != nil {
 		log.Warn("cannot write the server information for the helper", "err", err)
 	}
 	log.Info("PassZit server started", "version", version)
@@ -424,6 +441,42 @@ func restoreBackup(ctx context.Context, file, passFile, dataDir, dbURL string, a
 	fmt.Printf("Restored the backup of %s (PassZit %s, %d files). Start the server now.\n",
 		m.Created.Local().Format("2006-01-02 15:04"), m.ServerVersion, len(m.Files))
 	return nil
+}
+
+// loadEnvFile sets what a file like /etc/passzit/server.env has and the
+// environment does not. A shell that reads the file itself (". server.env")
+// trips over an & or $ in the database address.
+func loadEnvFile(path string) error {
+	vars, err := helper.ReadEnvFile(path)
+	if err != nil {
+		return err
+	}
+	for k, v := range vars {
+		if os.Getenv(k) == "" {
+			if err := os.Setenv(k, v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// secretKey reads the server's secret key, or makes the one of a new server.
+// On a server with users a missing key is an error: with another one no
+// authenticator code would fit any more, and the backups from then on would
+// hold the wrong key.
+func secretKey(ctx context.Context, st *store.Store, dataDir string, makeNew bool) (key []byte, created bool, err error) {
+	p := filepath.Join(dataDir, store.SecretKeyFile)
+	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) && !makeNew {
+		n, err := st.UserCount(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		if n > 0 {
+			return nil, false, fmt.Errorf("%s is missing, but the server has users. Put the file back from a backup (or check that the data directory is the right one). Only if it is lost for good: start once with --new-secret-key", p)
+		}
+	}
+	return store.LoadOrCreateSecretKey(dataDir)
 }
 
 // certConfig is the console's TLS configuration with the certificate of

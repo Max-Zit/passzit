@@ -312,7 +312,7 @@ func (s *Server) apiDeleteEmergency(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiEmergencyVault(w http.ResponseWriter, r *http.Request) {
-	free, ok := s.bigAnswer(w, r)
+	free, ok := s.bigAnswer(w, r, "file")
 	if !ok {
 		return
 	}
@@ -334,7 +334,7 @@ func (s *Server) apiEmergencyVault(w http.ResponseWriter, r *http.Request) {
 
 // apiEmergencyFile gives the contact a sealed file of the opened vault.
 func (s *Server) apiEmergencyFile(w http.ResponseWriter, r *http.Request) {
-	free, ok := s.bigAnswer(w, r)
+	free, ok := s.bigAnswer(w, r, "file")
 	if !ok {
 		return
 	}

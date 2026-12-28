@@ -318,7 +318,8 @@ try {
   // an import skips only what adds nothing
   const mine = (o, l) => ({ data: Object.assign({ type: "login", name: "Shop", notes: "a note", fields: [{ name: "PIN", value: "1" }] }, o, { login: Object.assign({ username: "u", password: "p", urls: ["https://shop.example/", "https://b.example"], totp: "JBSW Y3DP" }, l) }) });
   const there = tr.inVault([mine({}, { totp: "" }), mine({})]);
-  const same = [{}, { notes: "" }, { fields: [] }], more = [{ notes: "another" }, { fields: [{ name: "PIN", value: "2" }] }, { passkey: { credentialId: "c" } }, { connect: { tool: "ssh", host: "h", port: 22 } }, { attachments: [{ id: "x" }] }];
+  const same = [{}, { notes: "" }, { fields: [] }], more = [{ notes: "another" }, { fields: [{ name: "PIN", value: "2" }] }, { passkey: { credentialId: "c" } }, { connect: { tool: "ssh", host: "h", port: 22 } }, { attachments: [{ id: "x" }] },
+    { history: [{ password: "old" }] }, { source: { kind: "personal" } }, { rotation: { days: 90 } }, { connect: { host: "h" } }, { notes: "a no" }];
   expect("an import that adds nothing is skipped", same.every((o) => there(mine(o).data)) && there(mine({}, { totp: "jbswy3dp" }).data) && there(mine({}, { urls: ["https://shop.example/"] }).data));
   expect("an import that adds something is kept", more.every((o) => !there(mine(o).data)) && !there(mine({}, { totp: "OTHER" }).data) && !there(mine({}, { urls: ["https://shop.example/", "https://new.example"] }).data) && !there(mine({}, { password: "x" }).data));
   // documentation pages keep plain formatting only (docs.js)

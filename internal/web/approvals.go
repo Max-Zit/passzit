@@ -81,6 +81,8 @@ var settingLabels = []struct{ key, label string }{
 	{"session_hours", "Session length (hours)"}, {"idle_minutes", "Sign out after inactivity (minutes)"}, {"max_attempts", "Failed sign-ins before a block"},
 	{"window_minutes", "Counting period (minutes)"}, {"block_minutes", "Block length (minutes)"}, {"invite_days", "Invitations valid for (days)"},
 	{"ext_days", "Browser extensions stay signed in (days)"}, {"ext_idle_days", "Sign extensions out after not being used for (days)"}, {"trusted_api_clients", "Trusted API clients"},
+	{"passphrase", "Passphrase"}, {"sftp_enabled", "Copy every backup to another server over SFTP"}, {"sftp_host", "Server"}, {"sftp_port", "Port"}, {"sftp_user", "User"},
+	{"sftp_password", "Password"}, {"sftp_key", "Private key"}, {"sftp_dir", "Folder"},
 	{"lock_minutes", "Lock the vault after inactivity (minutes)"}, {"clipboard_seconds", "Clear copied passwords after (seconds)"}, {"min_password_length", "Minimum master password length"},
 	{"trash_days", "Empty the trash after (days)"}, {"history_count", "Former passwords kept per item"}, {"max_file_mb", "Largest attached file (MB)"}, {"storage_mb", "Storage for files per user (MB)"},
 	{"items_mb", "Storage for items per user (MB)"},
@@ -90,9 +92,9 @@ var settingLabels = []struct{ key, label string }{
 	{"mail_username", "User name"}, {"mail_password", "Password"}, {"mail_from", "Sender address"}, {"mail_language", "Language of the administrators' mail"},
 }
 
-// secretSettings are never shown, only that they change; longSettings are
-// too long to compare by eye.
-var secretSettings = map[string]bool{"mail_password": true, "client_secret": true, "bind_password": true, "cloudflare_token": true, "metadata_xml": true, "ca_cert": true}
+// secretSettings are never shown, only that they change.
+var secretSettings = map[string]bool{"mail_password": true, "client_secret": true, "bind_password": true, "cloudflare_token": true, "metadata_xml": true, "ca_cert": true,
+	"passphrase": true, "sftp_password": true, "sftp_key": true}
 
 // settingChanges lists the settings that differ.
 func settingChanges(old, now any) []store.ApprovalChange {
@@ -112,16 +114,16 @@ func settingChanges(old, now any) []store.ApprovalChange {
 			}
 			return "Off"
 		case string:
-			return clip(x, 200)
+			return x
 		case []any:
 			p := make([]string, 0, len(x))
 			for _, e := range x {
 				p = append(p, fmt.Sprint(e))
 			}
-			return clip(strings.Join(p, ", "), 400)
+			return strings.Join(p, ", ")
 		case map[string]any:
 			b, _ := json.Marshal(x)
-			return clip(string(b), 200)
+			return string(b)
 		}
 		return fmt.Sprint(v)
 	}
@@ -167,6 +169,11 @@ func settingChanges(old, now any) []store.ApprovalChange {
 			c.To = "changed"
 		} else {
 			c.From, c.To = show(a[k]), show(b[k])
+			// a long list or text: what goes and what comes, so that a small
+			// difference cannot hide in it
+			if len(c.From)+len(c.To) > longChange {
+				c.From, c.To = longDiff(a[k], b[k], c.From, c.To)
+			}
 			if _, isBool := orAny(a[k], b[k]).(bool); isBool {
 				c.From, c.To = orDefault(c.From, "Off"), orDefault(c.To, "Off")
 			}
@@ -174,6 +181,65 @@ func settingChanges(old, now any) []store.ApprovalChange {
 		out = append(out, c)
 	}
 	return out
+}
+
+// longChange is up to how many characters both values are shown whole.
+const longChange = 600
+
+// longDiff shows of two long values only what differs, with some of what
+// stands around it. Nothing of the difference itself is left out.
+func longDiff(a, b any, from, to string) (string, string) {
+	x, isA := a.([]any)
+	y, isB := b.([]any)
+	if (isA || a == nil) && (isB || b == nil) {
+		only := func(l, other []any) string {
+			has := map[string]int{}
+			for _, e := range other {
+				has[fmt.Sprint(e)]++
+			}
+			var p []string
+			for _, e := range l {
+				if v := fmt.Sprint(e); has[v] > 0 {
+					has[v]--
+				} else {
+					p = append(p, v)
+				}
+			}
+			return strings.Join(p, ", ")
+		}
+		if gone, come := only(x, y), only(y, x); gone != "" || come != "" {
+			if gone != "" {
+				gone = "− " + gone
+			}
+			if come != "" {
+				come = "+ " + come
+			}
+			return gone, come
+		}
+		return from, to // another order
+	}
+	f, t := []rune(from), []rune(to)
+	i := 0
+	for i < len(f) && i < len(t) && f[i] == t[i] {
+		i++
+	}
+	j := 0
+	for j < len(f)-i && j < len(t)-i && f[len(f)-1-j] == t[len(t)-1-j] {
+		j++
+	}
+	const around = 40
+	cut := func(r []rune) string {
+		s, e := max(0, i-around), min(len(r), len(r)-j+around)
+		out := string(r[s:e])
+		if s > 0 {
+			out = "…" + out
+		}
+		if e < len(r) {
+			out += "…"
+		}
+		return out
+	}
+	return cut(f), cut(t)
 }
 
 func orAny(a, b any) any {
@@ -187,4 +253,26 @@ func orAny(a, b any) any {
 func (s *Server) syncsGroups(ctx context.Context) bool {
 	c, l := s.SSO(ctx), s.LDAP(ctx)
 	return c.Protocol != "" && c.SyncGroups || l.Enabled && l.SyncGroups
+}
+
+// approvedRun tells whether this is the replay of a request a second
+// administrator approved.
+func approvedRun(r *http.Request) bool {
+	_, ok := r.Context().Value(approvedKey{}).(approved)
+	return ok
+}
+
+// freshCode asks for a current authenticator code in the form field "code",
+// for changes that an open browser alone must not be able to make. msg is
+// empty when it is right. The code is taken out of the form, so a held
+// request does not keep it, and its replay needs none: the requester gave
+// one, and the second administrator decided.
+func (s *Server) freshCode(r *http.Request, what string) (msg string) {
+	if approvedRun(r) {
+		return ""
+	}
+	msg, _ = s.confirmCode(r, userFrom(r), r.PostFormValue("code"), what)
+	r.PostForm.Del("code")
+	r.Form.Del("code")
+	return msg
 }

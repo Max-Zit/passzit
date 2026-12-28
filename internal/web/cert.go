@@ -64,7 +64,7 @@ type CertSettings struct {
 	Hostname string `json:"hostname,omitempty"`
 	// RedirectHTTP serves port 80: redirects to the console and answers the
 	// Let's Encrypt HTTP challenge.
-	RedirectHTTP bool   `json:"redirect_http,omitempty"`
+	RedirectHTTP bool   `json:"redirect_http"`
 	ACMEEmail    string `json:"acme_email,omitempty"`
 	// Challenge is "http" or "cloudflare".
 	Challenge string `json:"challenge,omitempty"`
@@ -362,53 +362,53 @@ func (c *Certs) accountKey() (crypto.Signer, error) {
 	return k, os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600)
 }
 
-// obtainACME gets a certificate for cfg.Hostname and stores it; token is
-// the opened Cloudflare token.
-func (c *Certs) obtainACME(ctx context.Context, cfg CertSettings, token string, hc *http.Client) error {
+// obtainACME gets a certificate for cfg.Hostname and its key; token is the
+// opened Cloudflare token.
+func (c *Certs) obtainACME(ctx context.Context, cfg CertSettings, token string, hc *http.Client) (certPEM, keyPEM []byte, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	key, err := c.accountKey()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	cl := &acme.Client{Key: key, DirectoryURL: cfg.directory(), UserAgent: "passzit"}
 	if hc != nil {
 		cl.HTTPClient = hc
 	}
 	if _, err := cl.Register(ctx, &acme.Account{Contact: []string{"mailto:" + cfg.ACMEEmail}}, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
-		return fmt.Errorf("the account at Let's Encrypt: %w", err)
+		return nil, nil, fmt.Errorf("the account at Let's Encrypt: %w", err)
 	}
 	order, err := cl.AuthorizeOrder(ctx, acme.DomainIDs(cfg.Hostname))
 	if err != nil {
-		return fmt.Errorf("order: %w", err)
+		return nil, nil, fmt.Errorf("order: %w", err)
 	}
 	for _, u := range order.AuthzURLs {
 		z, err := cl.GetAuthorization(ctx, u)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if z.Status == acme.StatusValid {
 			continue
 		}
 		if err := c.solve(ctx, cl, cfg, token, z, hc); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	finalize, orderURI := order.FinalizeURL, order.URI
 	if order, err = cl.WaitOrder(ctx, order.URI); err != nil {
-		return fmt.Errorf("order: %w", err)
+		return nil, nil, fmt.Errorf("order: %w", err)
 	}
 	if order.FinalizeURL != "" {
 		finalize = order.FinalizeURL
 	}
 	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: cfg.Hostname}, DNSNames: []string{cfg.Hostname}}, certKey)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	der, _, err := cl.CreateOrderCert(ctx, finalize, csr, true)
 	if err != nil && orderURI != "" {
@@ -419,18 +419,18 @@ func (c *Certs) obtainACME(ctx context.Context, cfg CertSettings, token string, 
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("issue the certificate: %w", err)
+		return nil, nil, fmt.Errorf("issue the certificate: %w", err)
 	}
 	kb, err := x509.MarshalECPrivateKey(certKey)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
-	certPEM := pemEncode(der)
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb})
+	certPEM = pemEncode(der)
 	if _, err := parseKeyPair(certPEM, keyPEM, cfg.Hostname, time.Now()); err != nil {
-		return err
+		return nil, nil, err
 	}
-	return c.saveCert(certPEM, keyPEM)
+	return certPEM, keyPEM, nil
 }
 
 func (c *Certs) solve(ctx context.Context, cl *acme.Client, cfg CertSettings, token string, z *acme.Authorization, hc *http.Client) error {

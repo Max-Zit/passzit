@@ -81,7 +81,7 @@ func timeZones() []string {
 }
 
 func (s *Server) handleTimeZone(w http.ResponseWriter, r *http.Request) {
-	z := strings.TrimSpace(r.FormValue("timezone"))
+	z := strings.TrimSpace(r.PostFormValue("timezone"))
 	if err := helper.ValidTimeZone(z); err != nil {
 		s.redirectErr(w, r, "/settings/version", "Choose a time zone from the list.")
 		return
@@ -159,11 +159,11 @@ func (s *Server) handleServerNetwork(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/settings/version", "The network of this server is managed by its operating system; it can be changed here only on the PassZit appliance.")
 		return
 	}
-	c := helper.NetworkConfig{DHCP: r.FormValue("ipmode") == "dhcp", Hostname: strings.TrimSpace(r.FormValue("hostname"))}
+	c := helper.NetworkConfig{DHCP: r.PostFormValue("ipmode") == "dhcp", Hostname: strings.TrimSpace(r.PostFormValue("hostname"))}
 	if !c.DHCP {
-		c.Address = strings.TrimSpace(r.FormValue("address"))
-		c.Gateway = strings.TrimSpace(r.FormValue("gateway"))
-		for _, d := range strings.FieldsFunc(r.FormValue("dns"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' }) {
+		c.Address = strings.TrimSpace(r.PostFormValue("address"))
+		c.Gateway = strings.TrimSpace(r.PostFormValue("gateway"))
+		for _, d := range strings.FieldsFunc(r.PostFormValue("dns"), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' }) {
 			c.DNS = append(c.DNS, strings.TrimSpace(d))
 		}
 	}
@@ -454,7 +454,7 @@ func (s *Server) handleVersionInstall(w http.ResponseWriter, r *http.Request) {
 	latest := s.latestRelease(r.Context())
 	var u UpdateSettings
 	_ = s.store.GetSetting(r.Context(), settingUpdates, &u)
-	v := r.FormValue("version")
+	v := r.PostFormValue("version")
 	if latest == nil || latest.Version != v || !update.Newer(v, s.Version) {
 		s.redirectErr(w, r, "/settings/version", "There is no newer version to install.")
 		return
@@ -468,11 +468,11 @@ func (s *Server) handleVersionInstall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVersionSettings(w http.ResponseWriter, r *http.Request) {
-	u := UpdateSettings{Auto: r.FormValue("auto") == "1", Channel: update.ChannelStable}
-	if r.FormValue("channel") == update.ChannelTesting {
+	u := UpdateSettings{Auto: r.PostFormValue("auto") == "1", Channel: update.ChannelStable}
+	if r.PostFormValue("channel") == update.ChannelTesting {
 		u.Channel = update.ChannelTesting
 	}
-	u.Hour, _ = strconv.Atoi(r.FormValue("hour"))
+	u.Hour, _ = strconv.Atoi(r.PostFormValue("hour"))
 	if u.Hour < 0 || u.Hour > 23 {
 		u.Hour = 3
 	}

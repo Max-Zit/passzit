@@ -346,12 +346,13 @@ func (s *Store) itemSpace(ctx context.Context, tx pgx.Tx, quota int64, vaultID s
 		return nil
 	}
 	var used int64
-	// (what a member made and then left still counts for the member: making a
-	// vault, filling it and leaving it would go round the limit otherwise.
-	// The people left in it are not held up by that: for them it counts alone.)
+	// (a vault the maker left counts for the maker with what it held then,
+	// see migration 020; for the people left in it, it counts alone)
 	err := tx.QueryRow(ctx, `WITH me AS (SELECT `+itemPool+` AS pool, v.created_by FROM vaults v WHERE v.id=$1)
-		SELECT COALESCE(sum(octet_length(i.data)), 0) FROM items i WHERE i.vault_id IN (
-			SELECT v.id FROM vaults v, me WHERE v.id=$1 OR (v.kind='shared' AND me.pool='by '||me.created_by AND v.created_by=me.created_by))`, vaultID).Scan(&used)
+		SELECT (SELECT COALESCE(sum(octet_length(i.data)), 0) FROM items i WHERE i.vault_id IN (
+			SELECT v.id FROM vaults v, me WHERE v.id=$1 OR (v.created_by=me.created_by AND `+itemPool+`=me.pool)))
+		+ (SELECT COALESCE(sum(LEAST(v.maker_left_bytes, (SELECT COALESCE(sum(octet_length(i.data)), 0) FROM items i WHERE i.vault_id=v.id))), 0) FROM vaults v, me
+			WHERE v.maker_left_bytes > 0 AND me.pool='by '||me.created_by AND v.created_by=me.created_by AND `+itemPool+`<>me.pool)`, vaultID).Scan(&used)
 	if err != nil {
 		return err
 	}
@@ -359,6 +360,14 @@ func (s *Store) itemSpace(ctx context.Context, tx pgx.Tx, quota int64, vaultID s
 		return ErrItemQuota
 	}
 	return nil
+}
+
+// makerLeft notes what a shared vault holds when its maker is among the users
+// just taken out of it.
+func makerLeft(ctx context.Context, tx pgx.Tx, vaultID string, users []int64) error {
+	_, err := tx.Exec(ctx, `UPDATE vaults SET maker_left_bytes=(SELECT COALESCE(sum(octet_length(data)), 0) FROM items WHERE vault_id=$1)
+		WHERE id=$1 AND kind='shared' AND created_by=ANY($2)`, vaultID, users)
+	return err
 }
 
 // quota is the limit now. It is read before the transaction begins: inside,

@@ -178,18 +178,30 @@ func (h *Helper) network(ctx context.Context, req Request, res Result) Result {
 	if err != nil {
 		return fail(err)
 	}
-	path := h.path(NetworkFile)
-	old, oldErr := os.ReadFile(path)                               // #nosec G304 -- fixed path
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- /etc/systemd/network
-		return fail(err)
-	}
-	if err := os.WriteFile(path, []byte(networkFile(iface, c)), 0o644); err != nil { // #nosec G306 -- a network file
-		return fail(err)
-	}
+	// The name first: when it is refused, nothing has changed yet.
+	oldName := ""
 	if c.Hostname != "" {
+		if b, err := os.ReadFile(h.path("/etc/hostname")); err == nil { // #nosec G304 -- fixed path
+			oldName = strings.TrimSpace(string(b))
+		}
 		if _, err := h.Run(ctx, "hostnamectl", "set-hostname", c.Hostname); err != nil {
 			return fail(err)
 		}
+	}
+	nameBack := func() {
+		if oldName != "" && oldName != c.Hostname {
+			_, _ = h.Run(ctx, "hostnamectl", "set-hostname", oldName)
+		}
+	}
+	path := h.path(NetworkFile)
+	old, oldErr := os.ReadFile(path)                               // #nosec G304 -- fixed path
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- /etc/systemd/network
+		nameBack()
+		return fail(err)
+	}
+	if err := os.WriteFile(path, []byte(networkFile(iface, c)), 0o644); err != nil { // #nosec G306 -- a network file
+		nameBack()
+		return fail(err)
 	}
 	_, _ = h.Run(ctx, "networkctl", "reload")
 	_, rerr := h.Run(ctx, "networkctl", "reconfigure", iface)
@@ -197,6 +209,10 @@ func (h *Helper) network(ctx context.Context, req Request, res Result) Result {
 	// appliance off: go back to the old settings.
 	if rerr == nil && !c.DHCP {
 		rerr = h.waitGateway(ctx, c.Gateway)
+	}
+	// The same without a DHCP server in this network.
+	if rerr == nil && c.DHCP {
+		rerr = h.waitLease(ctx, iface, staticAddress(old))
 	}
 	if rerr != nil {
 		if oldErr == nil {
@@ -206,6 +222,7 @@ func (h *Helper) network(ctx context.Context, req Request, res Result) Result {
 		}
 		_, _ = h.Run(ctx, "networkctl", "reload")
 		_, _ = h.Run(ctx, "networkctl", "reconfigure", iface)
+		nameBack()
 		return fail(fmt.Errorf("the new settings did not work (%v); the previous ones are back", rerr))
 	}
 	res.Status = "done"
@@ -222,7 +239,48 @@ func (h *Helper) waitGateway(ctx context.Context, gw string) error {
 		if _, err := h.Run(ctx, "ping", "-c", "1", "-W", "2", gw); err == nil {
 			return nil
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(retryPause)
 	}
 	return errors.New("the gateway " + gw + " does not answer")
+}
+
+// retryPause is the time between two looks at the network (tests shorten it).
+var retryPause = 2 * time.Second
+
+// staticAddress is the address a network file sets ("" for DHCP).
+func staticAddress(file []byte) string {
+	for l := range strings.Lines(string(file)) {
+		if a, ok := strings.CutPrefix(strings.TrimSpace(l), "Address="); ok {
+			a, _, _ = strings.Cut(a, "/")
+			return a
+		}
+	}
+	return ""
+}
+
+// waitLease waits for an address from DHCP: one with a lifetime, or one that
+// is not the static address from before (a lease may be without an end).
+func (h *Helper) waitLease(ctx context.Context, iface, static string) error {
+	for i := 0; i < 20; i++ {
+		time.Sleep(retryPause)
+		out, err := h.Run(ctx, "ip", "-j", "-4", "addr", "show", "dev", iface, "scope", "global")
+		if err != nil {
+			continue
+		}
+		var links []struct {
+			AddrInfo []struct {
+				Local   string `json:"local"`
+				Dynamic bool   `json:"dynamic"`
+			} `json:"addr_info"`
+		}
+		_ = json.Unmarshal(out, &links)
+		for _, l := range links {
+			for _, a := range l.AddrInfo {
+				if a.Local != "" && (a.Dynamic || a.Local != static) {
+					return nil
+				}
+			}
+		}
+	}
+	return errors.New("no address came from a DHCP server")
 }

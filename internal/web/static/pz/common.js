@@ -71,12 +71,27 @@ export function isFileID(id) { return typeof id === "string" && FILE_ID.test(id)
 
 // fetchFile returns the sealed bytes of a file (from: another address that
 // gives files, such as an opened emergency access).
+// (Two at a time: a page with many pictures asks for all of them at once, and
+// the server sends each user only a few at the same time.)
 export async function fetchFile(id, from) {
   if (!isFileID(id)) throw new Error(t("This file is damaged."));
-  const r = await fetch((from || "/api/files/") + id, { credentials: "same-origin", cache: "no-store" });
-  if (!r.ok) throw new Error(t("Something went wrong (%s).", r.status));
-  return new Uint8Array(await r.arrayBuffer());
+  while (fetching >= 2) await new Promise((r) => waiting.push(r));
+  fetching++;
+  try {
+    for (let again = 0; ; again++) {
+      const r = await fetch((from || "/api/files/") + id, { credentials: "same-origin", cache: "no-store" });
+      if (r.ok) return new Uint8Array(await r.arrayBuffer());
+      if (r.status !== 503 || again === 5) throw new Error(t("Something went wrong (%s).", r.status));
+      await new Promise((go) => setTimeout(go, 2000 * (again + 1)));
+    }
+  } finally {
+    fetching--;
+    const next = waiting.shift();
+    if (next) next();
+  }
 }
+let fetching = 0;
+const waiting = [];
 
 // dropFile removes a file of an item nothing uses any more; a failure only
 // leaves it behind. The item is named: a reference somebody planted may be
@@ -453,7 +468,9 @@ export function onTabs(fn) {
 // what they show would stay on the screen until they ask the server again.
 export function wireLogout() {
   const f = document.getElementById("pz-logout");
-  if (f) f.addEventListener("submit", () => { clearSoon(); clearKeys(); tellTabs("lock"); });
+  if (!f || f.dataset.wired) return;
+  f.dataset.wired = "1";
+  f.addEventListener("submit", () => { clearSoon(); clearKeys(); tellTabs("lock"); });
 }
 
 // ---- weaker key derivation than before

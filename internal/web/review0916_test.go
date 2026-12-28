@@ -435,8 +435,9 @@ func TestSavedSecretsStayWithTheirServer(t *testing.T) {
 	admin.form("/settings/directory/ldap", ldap)
 	sso := url.Values{"protocol": {"oidc"}, "issuer": {"https://idp.example.com"}, "client_id": {"id"}, "client_secret": {"sso-secret"}}
 	admin.form("/settings/directory/sso", sso)
-	sftp := url.Values{"hour": {"3"}, "keep": {"5"}, "passphrase": {"backup-passphrase"}, "passphrase2": {"backup-passphrase"}, "sftp_enabled": {"1"}, "sftp_host": {"nas"}, "sftp_port": {"22"}, "sftp_user": {"b"}, "sftp_password": {"sftp-secret"}}
+	sftp := url.Values{"hour": {"3"}, "keep": {"5"}, "passphrase": {"backup-passphrase"}, "passphrase2": {"backup-passphrase"}, "sftp_enabled": {"1"}, "sftp_host": {"nas"}, "sftp_port": {"22"}, "sftp_user": {"b"}, "sftp_password": {"sftp-secret"}, "code": {admin.code()}}
 	admin.form("/settings/backup", sftp)
+	sftp.Del("code")
 	state := func() string {
 		m, l, o, b := e.srv.emailSettings(ctx), e.srv.LDAP(ctx), e.srv.SSO(ctx), backupSet(e)
 		if m.Password == "" || l.BindPassword == "" || o.ClientSecret == "" || b.SFTP.Password == "" {

@@ -665,6 +665,9 @@ func (s *Store) removeMember(ctx context.Context, actor int64, vaultID string, u
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if err := makerLeft(ctx, tx, vaultID, []int64{userID}); err != nil {
+		return err
+	}
 	var left int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM vault_members WHERE vault_id=$1`, vaultID).Scan(&left); err != nil {
 		return err
@@ -786,6 +789,9 @@ func (s *Store) rotateVault(ctx context.Context, actor int64, vaultID string, r 
 		return 0, err
 	}
 	if err := touchUsers(ctx, tx, ended); err != nil {
+		return 0, err
+	}
+	if err := makerLeft(ctx, tx, vaultID, ended); err != nil {
 		return 0, err
 	}
 	members, err := vaultMemberIDs(ctx, tx, vaultID)
@@ -1087,6 +1093,9 @@ func dropGroupAccess(ctx context.Context, tx pgx.Tx, groupID int64, users []int6
 	for _, p := range gone {
 		vaults[p.v] = true
 		touched = append(touched, p.u)
+		if err := makerLeft(ctx, tx, p.v, []int64{p.u}); err != nil {
+			return nil, err
+		}
 	}
 	for v := range vaults {
 		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=pz_rev() WHERE id=$1`, v); err != nil {
@@ -1630,6 +1639,9 @@ func (s *Store) expireMembersTx(ctx context.Context) (int, error) {
 	for _, p := range gone {
 		touched = append(touched, p.u)
 		vaults[p.v] = true
+		if err := makerLeft(ctx, tx, p.v, []int64{p.u}); err != nil {
+			return 0, err
+		}
 	}
 	for v := range vaults {
 		if _, err := tx.Exec(ctx, `UPDATE vaults SET needs_rotation=true, revision=pz_rev() WHERE id=$1`, v); err != nil {

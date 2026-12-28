@@ -52,7 +52,7 @@ func slowLine(w http.ResponseWriter, n int64) {
 }
 
 func (s *Server) apiGetAttachment(w http.ResponseWriter, r *http.Request) {
-	free, ok := s.bigAnswer(w, r)
+	free, ok := s.bigAnswer(w, r, "file")
 	if !ok {
 		return
 	}
@@ -145,15 +145,17 @@ const answersPerUser = 3
 
 var (
 	answersMu sync.Mutex
-	answers   = map[int64]chan struct{}{}
+	answers   = map[string]chan struct{}{}
 	// answerWait is how long a request waits for its turn (tests shorten it)
 	answerWait = 20 * time.Second
 )
 
 // bigAnswer waits for one of the user's places; free must be called when ok,
 // after the answer is written.
-func (s *Server) bigAnswer(w http.ResponseWriter, r *http.Request) (free func(), ok bool) {
-	id := userFrom(r).ID
+// Files and syncs have places of their own: pictures that load slowly do not
+// hold up the vault.
+func (s *Server) bigAnswer(w http.ResponseWriter, r *http.Request, kind string) (free func(), ok bool) {
+	id := kind + strconv.FormatInt(userFrom(r).ID, 10)
 	answersMu.Lock()
 	c := answers[id]
 	if c == nil {

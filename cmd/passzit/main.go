@@ -141,7 +141,7 @@ func (c *config) knowsKDF(server, email string) bool {
 // something weaker than PassZit uses by itself is said, and asked where
 // somebody can answer.
 func askWeakKDF(first bool, k vaultcrypto.KDF) error {
-	if !first || !vaultcrypto.DefaultKDF.Stronger(k) {
+	if !first || !vaultcrypto.Upgrades(k, vaultcrypto.DefaultKDF) {
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "Warning: the server asks for a weaker protection of the master password than PassZit uses by itself (%s, memory %d KiB, %d passes). That is right only when your administrator set it so.\n", k.Alg, k.M, k.T)

@@ -86,7 +86,16 @@ func TestItemQuota(t *testing.T) {
 	}
 	s.SetItemQuota(func(context.Context) int64 { return limit })
 	// who makes a vault, fills it and leaves it does not get new room
-	if _, err := s.db.Exec(ctx, `DELETE FROM vault_members WHERE vault_id=$1 AND user_id=$2`, v1, u[0]); err != nil {
+	if _, err := s.db.Exec(ctx, `UPDATE vault_members SET rights='manage' WHERE vault_id=$1`, v2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutMember(ctx, u[0], "a", v2, MemberChange{UserID: u[1], WrappedKey: tagSealTo(1), Rights: "manage", KeyVersion: &one}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveMember(ctx, u[0], v2, u[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE vaults SET needs_rotation=false WHERE id=$1`, v2); err != nil {
 		t.Fatal(err)
 	}
 	v3 := newUUID()
@@ -95,6 +104,13 @@ func TestItemQuota(t *testing.T) {
 	}
 	if _, err := s.PutItem(ctx, u[0], newUUID(), v3, size(1000), 0, &one); !errors.Is(err, ErrItemQuota) {
 		t.Fatalf("a new vault after leaving a full one: %v", err)
+	}
+	// what the others put into a vault the maker left does not count for the maker
+	if _, err := s.db.Exec(ctx, `UPDATE vaults SET maker_left_bytes=100 WHERE id=$1`, v2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutItem(ctx, u[0], newUUID(), v3, size(1000), 0, &one); err != nil {
+		t.Fatalf("held up by what others added: %v", err)
 	}
 	// the people left in it are not held up by that
 	if _, err := s.PutItem(ctx, u[1], newUUID(), v1, size(700), 0, &one); err != nil {

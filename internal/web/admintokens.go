@@ -77,8 +77,8 @@ func parseTokenAddrs(text string) ([]string, error) {
 
 func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	d := &apiTokensData{Name: strings.TrimSpace(r.FormValue("name")), Addrs: r.FormValue("addrs")}
-	d.DaysSel, _ = strconv.Atoi(r.FormValue("days"))
+	d := &apiTokensData{Name: strings.TrimSpace(r.PostFormValue("name")), Addrs: r.PostFormValue("addrs")}
+	d.DaysSel, _ = strconv.Atoi(r.PostFormValue("days"))
 	bad := func(msg uiMsg) { s.showAPITokens(w, r, http.StatusBadRequest, d, string(msg)) }
 	if d.Name == "" || len([]rune(d.Name)) > 60 {
 		bad(uiMsg("Give the token a name (up to 60 characters)."))
@@ -97,7 +97,7 @@ func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 		bad(uiMsg(err.Error()))
 		return
 	}
-	if msg, status := s.confirmCode(r, u, r.FormValue("code"), "admin API token"); msg != "" {
+	if msg, status := s.confirmCode(r, u, r.PostFormValue("code"), "admin API token"); msg != "" {
 		s.showAPITokens(w, r, status, d, msg)
 		return
 	}

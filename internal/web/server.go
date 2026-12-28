@@ -54,7 +54,10 @@ type Server struct {
 	RunningMgmt string
 	// ListenOverride: the address comes from a command-line option.
 	ListenOverride bool
-	Version        string
+	// ListenFailed is the saved address when the server could not use it and
+	// listens on RunningMgmt instead (ListenConsole).
+	ListenFailed string
+	Version      string
 	// SetupTokenFile holds the one-time token the first-run setup asks for.
 	SetupTokenFile string
 	// ProbeKey lets the health probe pass the allow-list (see probeRequest).
@@ -79,10 +82,12 @@ type Server struct {
 	TrueNAS bool
 	upd     updateState
 	backups backupRunner
+	// certSave: one change of the certificate files and settings at a time
+	certSave sync.Mutex
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
-	// events limits what clients report for the audit log.
-	events rateCounter
+	// what clients report for the audit log; importsMore: that there were more
+	exports, imports, importsMore rateCounter
 	// requestMails and emergencyMails limit the requests of a user that
 	// send e-mails.
 	requestMails, emergencyMails rateCounter
@@ -215,8 +220,8 @@ func (s *Server) SaveNetwork(ctx context.Context, n NetworkSettings) error {
 	return nil
 }
 
-// ResetMgmtAllowList restores the default console networks and forgets the
-// trusted proxies (CLI, for an administrator who locked themselves out).
+// ResetMgmtAllowList restores the default console networks, listens on all
+// addresses again (same port) and forgets the trusted proxies (CLI, for an administrator who locked themselves out).
 func ResetMgmtAllowList(ctx context.Context, st *store.Store) error {
 	n := defaultNetwork()
 	if err := st.GetSetting(ctx, settingNetwork, &n); err != nil {
@@ -224,6 +229,11 @@ func ResetMgmtAllowList(ctx context.Context, st *store.Store) error {
 	}
 	n.MgmtAllowed = append([]string(nil), netacl.DefaultManagement...)
 	n.TrustedProxies = nil
+	// on all addresses: the saved one may not exist on this server, or be only
+	// for the proxy that is no longer trusted
+	if _, port, err := splitListen(n.MgmtListen); err == nil {
+		n.MgmtListen = ":" + strconv.Itoa(port)
+	}
 	if n.Validate() != nil {
 		n = defaultNetwork()
 	}
@@ -614,7 +624,8 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /settings/backup/run", s.handleBackupRun)
 	admin("POST /settings/backup/test", s.handleBackupTest)
 	admin("POST /settings/backup/delete", s.handleBackupDelete)
-	admin("GET /settings/backup/file/{name}", s.handleBackupDownload)
+	admin("GET /settings/backup/file/{name}", s.handleBackupFile)
+	admin("POST /settings/backup/file/{name}", s.handleBackupDownload)
 	admin("GET /settings/security", s.handleSecurity)
 	admin("POST /settings/security", s.handleSecuritySave)
 	admin("POST /settings/security/unblock", s.handleUnblock)

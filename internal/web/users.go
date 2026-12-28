@@ -72,10 +72,10 @@ func (s *Server) publicBase(r *http.Request) string {
 }
 
 func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
-	if r.FormValue("role") == store.RoleAdmin && s.holdForApproval(w, r, approval{action: "user.invite-admin", summary: "invite " + strings.TrimSpace(r.FormValue("email")) + " as administrator", back: "/users"}) {
+	if r.PostFormValue("role") == store.RoleAdmin && s.holdForApproval(w, r, approval{action: "user.invite-admin", summary: "invite " + strings.TrimSpace(r.PostFormValue("email")) + " as administrator", back: "/users"}) {
 		return
 	}
-	d := &usersData{Email: strings.TrimSpace(r.FormValue("email")), Role: r.FormValue("role")}
+	d := &usersData{Email: strings.TrimSpace(r.PostFormValue("email")), Role: r.PostFormValue("role")}
 	days := s.security(r.Context()).InviteDays
 	tok, inv, err := s.store.CreateInvite(r.Context(), d.Email, d.Role, userFrom(r).Email, time.Duration(days)*24*time.Hour)
 	if err != nil {
@@ -88,7 +88,7 @@ func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "invite.create", "user:"+inv.Email, "invitation as %s, valid %d days", inv.Role, days)
 	link := s.publicBase(r) + "/invite/" + tok
 	mailed := false
-	if r.FormValue("send_mail") == "on" && s.emailSettings(r.Context()).Enabled {
+	if r.PostFormValue("send_mail") == "on" && s.emailSettings(r.Context()).Enabled {
 		s.notifyUser(r.Context(), inv.Email, s.lang(r, userFrom(r)), mailText{Subject: "You are invited to PassZit",
 			Lines: [][]any{{"%s invites you to the PassZit password manager of your team.", userFrom(r).Email},
 				{"Open the link below within %d days, choose your master password and set up two-factor sign-in. Only you know the master password; nobody can reset it for you.", days}}}, link)
@@ -174,7 +174,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		return
 	}
-	role, disabled := r.FormValue("role"), r.FormValue("disabled") == "1"
+	role, disabled := r.PostFormValue("role"), r.PostFormValue("disabled") == "1"
 	if u.ID == userFrom(r).ID {
 		// nobody disables themselves, not even through a held request that
 		// another administrator approves (the replay runs as that one)
@@ -188,7 +188,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	changes := settingChanges(map[string]any{"role": u.Role, "disabled": u.Disabled, "name": u.DisplayName},
-		map[string]any{"role": role, "disabled": disabled, "name": strings.TrimSpace(r.FormValue("display_name"))})
+		map[string]any{"role": role, "disabled": disabled, "name": strings.TrimSpace(r.PostFormValue("display_name"))})
 	if role == store.RoleAdmin && u.Role != store.RoleAdmin && s.holdForApproval(w, r, approval{"user.admin", "make " + u.Email + " an administrator", back, state, changes}) {
 		return
 	}
@@ -207,7 +207,7 @@ func (s *Server) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
 	if u.Disabled && !disabled && role == store.RoleAdmin && s.holdForApproval(w, r, approval{"user.enable-admin", "enable the administrator " + u.Email + " again", back, state, changes}) {
 		return
 	}
-	if err := s.store.UpdateUser(r.Context(), u.ID, r.FormValue("display_name"), role, disabled); err != nil {
+	if err := s.store.UpdateUser(r.Context(), u.ID, r.PostFormValue("display_name"), role, disabled); err != nil {
 		s.showUser(w, r, http.StatusBadRequest, u, storeErr(err))
 		return
 	}
@@ -273,7 +273,7 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		s.showUser(w, r, http.StatusBadRequest, u, "You cannot delete your own account.")
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(r.FormValue("confirm")), u.Email) {
+	if !strings.EqualFold(strings.TrimSpace(r.PostFormValue("confirm")), u.Email) {
 		s.showUser(w, r, http.StatusBadRequest, u, "Type the e-mail address of the account to confirm.")
 		return
 	}
@@ -338,7 +338,7 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	// only the name: the role and state read at the start of the request
 	// must not undo what an administrator changes at the same moment
-	if err := s.store.UpdateDisplayName(r.Context(), u.ID, r.FormValue("display_name")); err != nil {
+	if err := s.store.UpdateDisplayName(r.Context(), u.ID, r.PostFormValue("display_name")); err != nil {
 		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, storeErr(err))
 		return
 	}
@@ -360,7 +360,7 @@ func (s *Server) handleAccountProfile(w http.ResponseWriter, r *http.Request) {
 // authenticator code, so a forgotten open browser is not enough.
 func (s *Server) handleAccountCodes(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	res, _, err := s.checkApp(r, u, r.FormValue("code"), "recovery codes")
+	res, _, err := s.checkApp(r, u, r.PostFormValue("code"), "recovery codes")
 	if err != nil {
 		s.serverError(w, r, err)
 		return

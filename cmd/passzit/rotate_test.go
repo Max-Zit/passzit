@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -167,14 +166,21 @@ func (d *fakeDevice) run(ch ssh.Channel, cmd string) uint32 {
 			u[i] = binary.LittleEndian.Uint16(raw[2*i:])
 		}
 		ps := string(utf16.Decode(u))
-		// the values are the base64 strings in quotes after "& $d"
+		line, _ := bufio.NewReader(ch).ReadString('\n')
 		var args []string
-		for _, m := range regexp.MustCompile(`& \$d '([A-Za-z0-9+/=]*)'`).FindAllStringSubmatch(ps, -1) {
-			v, err := base64.StdEncoding.DecodeString(m[1])
+		for _, f := range strings.Split(strings.TrimSpace(line), " ") {
+			v, err := base64.StdEncoding.DecodeString(f)
 			if err != nil {
 				return 1
 			}
 			args = append(args, string(v))
+		}
+		// event logs keep the command line and the script: no value there
+		for _, v := range append(args, strings.Fields(line)...) {
+			if v == "" || strings.Contains(ps, v) || strings.Contains(cmd, v) {
+				_, _ = ch.Write([]byte("a value is in the command line"))
+				return 1
+			}
 		}
 		if len(args) != 3 || args[0] != d.user || !d.set(args[1], args[2]) {
 			_, _ = ch.Write([]byte("The specified network password is not correct."))

@@ -55,6 +55,7 @@
       {{if $b.SFTP.HostKey}}<p class="small muted">{{.T "Trusted host key"}}: <code class="wrap">{{$b.SFTP.HostKey}}</code></p>{{end}}
       <p class="small muted">{{.T "The folder keeps as many backups as the server."}}</p>
     </fieldset>
+    <label>{{.T "Authenticator code"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" class="mono"><small>{{.T "Needed only to change the passphrase or the SFTP copy."}}</small></label>
     <div class="row">
       <button>{{.T "Save"}}</button>
       {{if $b.SFTP.Host}}<button class="ghost" formaction="/settings/backup/test" formnovalidate>{{.T "Test the SFTP folder"}}</button>{{end}}
@@ -84,7 +85,7 @@
   <ul class="small">
     <li>{{.T "Appliance: the setup menu (sign in on the console of the VM) → Restore a backup."}}</li>
     <li>{{.T "Linux packages:"}}<pre>sudo systemctl stop passzit-server
-sudo runuser -u passzit -- sh -c 'set -a; . /etc/passzit/server.env; passzit-server -data-dir /var/lib/passzit -restore /path/passzit-backup-….pzb'
+sudo runuser -u passzit -- passzit-server --env-file /etc/passzit/server.env --data-dir /var/lib/passzit --restore /path/passzit-backup-….pzb
 sudo systemctl start passzit-server</pre></li>
   </ul>
   <p class="small muted">{{.T "The restore asks for the passphrase in PASSZIT_BACKUP_PASSPHRASE or a file given with -restore-passphrase-file. Browser extensions and the web vault keep working with a restored server at the same address."}}</p>

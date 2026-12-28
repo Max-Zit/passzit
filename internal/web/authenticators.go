@@ -394,7 +394,7 @@ func (s *Server) handleAppRename(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err == nil {
-		err = s.store.RenameAuthenticator(r.Context(), u.ID, id, r.FormValue("name"))
+		err = s.store.RenameAuthenticator(r.Context(), u.ID, id, r.PostFormValue("name"))
 	} else {
 		err = store.ErrNotFound
 	}
@@ -406,7 +406,7 @@ func (s *Server) handleAppRename(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "2fa.app.rename", "user:"+u.Email, "authenticator app is now called %q", store.FactorName(r.FormValue("name")))
+	s.audit(r, "2fa.app.rename", "user:"+u.Email, "authenticator app is now called %q", store.FactorName(r.PostFormValue("name")))
 	s.redirect(w, r, "/account#2fa", "Saved.")
 }
 

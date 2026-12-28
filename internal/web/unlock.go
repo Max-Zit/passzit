@@ -94,7 +94,7 @@ func (s *Server) apiUsedUnlockKey(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUnlockKeyDelete(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if err := s.store.DeleteUnlockKey(r.Context(), u.ID, r.FormValue("id")); err != nil {
+	if err := s.store.DeleteUnlockKey(r.Context(), u.ID, r.PostFormValue("id")); err != nil {
 		s.redirectErr(w, r, "/account", "Not found.")
 		return
 	}

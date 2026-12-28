@@ -82,17 +82,18 @@
   // is there it does the clearing, and the entry is gone when this looks).
   var clip = {
     timer: 0,
+    mine: null, // only what an earlier page left, or this file copied
     get: function () { try { var v = sessionStorage.getItem("pz.clip"); return v === null ? null : Number(v); } catch (e) { return null; } },
     set: function (at) { try { if (at === null) sessionStorage.removeItem("pz.clip"); else sessionStorage.setItem("pz.clip", String(at)); } catch (e) { /* no storage */ } },
     arm: function () {
-      var at = clip.get();
+      var at = clip.mine = clip.get();
       if (at === null) return;
       clearTimeout(clip.timer);
       clip.timer = setTimeout(clip.clear, Math.max(0, at - Date.now()) + 500);
     },
     clear: function () {
       var at = clip.get();
-      if (at === null || at > Date.now() || !navigator.clipboard || !document.hasFocus()) return;
+      if (at === null || at !== clip.mine || at > Date.now() || !navigator.clipboard || !document.hasFocus()) return;
       navigator.clipboard.writeText("").then(function () { clip.set(null); }, function () { /* the next click tries again */ });
     }
   };

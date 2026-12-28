@@ -112,6 +112,31 @@ func TestEmailSettingsNeedApproval(t *testing.T) {
 	}
 }
 
+// A small change in a long value is seen.
+func TestLongChangesAreShown(t *testing.T) {
+	var a, b []string
+	for i := range 40 {
+		a = append(a, fmt.Sprintf("administrator-%d@example.com", i))
+	}
+	b = append(append(b, a[:39]...), "evil@attacker.example")
+	c := settingChanges(mailChanges(EmailSettings{To: a}), mailChanges(EmailSettings{To: b}))
+	if len(c) != 1 || c[0].From != "− administrator-39@example.com" || c[0].To != "+ evil@attacker.example" {
+		t.Fatalf("list: %+v", c)
+	}
+	c = settingChanges(mailChanges(EmailSettings{To: a}), mailChanges(EmailSettings{To: append(b[:0:0], append(a, "one@more")...)}))
+	if len(c) != 1 || c[0].From != "" || c[0].To != "+ one@more" {
+		t.Fatalf("added: %+v", c)
+	}
+	long := strings.Repeat("(objectClass=user)", 40)
+	c = settingChanges(LDAPSettings{UserFilter: "(&" + long + "(mail=%s))"}, LDAPSettings{UserFilter: "(&" + long + "(mail=*))"})
+	if len(c) != 1 || !strings.HasSuffix(c[0].From, "(mail=%s))") || !strings.HasSuffix(c[0].To, "(mail=*))") || len(c[0].To) > 100 {
+		t.Fatalf("text: %+v", c)
+	}
+	if c = settingChanges(mailChanges(EmailSettings{To: a}), mailChanges(EmailSettings{To: a})); len(c) != 0 {
+		t.Fatalf("nothing changed: %+v", c)
+	}
+}
+
 // samlIdP is an identity provider of its own address.
 type samlIdP struct {
 	saml.IdentityProvider
@@ -356,9 +381,16 @@ func TestEventsAreLimited(t *testing.T) {
 	admin := e.setupAdmin()
 	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
 	for range maxEvents {
+		admin.must("POST", "/api/account/event", eventReq{Event: "export", Count: 1}, nil)
+	}
+	for range maxEvents + 5 { // these have happened: not refused, but not all listed
 		admin.must("POST", "/api/account/event", eventReq{Event: "import", Count: 1}, nil)
 	}
-	if code, _ := admin.do("POST", "/api/account/event", eventReq{Event: "import", Count: 1}, nil); code != http.StatusTooManyRequests {
+	var n int
+	if err := e.st.Pool().QueryRow(t.Context(), `SELECT count(*) FROM audit_log WHERE action='vault.import'`).Scan(&n); err != nil || n != maxEvents+1 {
+		t.Fatalf("%d lines (%v)", n, err)
+	}
+	if code, _ := admin.do("POST", "/api/account/event", eventReq{Event: "export", Count: 1}, nil); code != http.StatusTooManyRequests {
 		t.Fatalf("one more: %d", code)
 	}
 	bob.must("POST", "/api/account/event", eventReq{Event: "import", Count: 1}, nil)

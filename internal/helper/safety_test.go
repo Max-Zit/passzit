@@ -112,7 +112,7 @@ func TestUpdateFromMirrorTesting(t *testing.T) {
 	defer src.Close()
 	_ = os.WriteFile(filepath.Join(h.Root, "etc/passzit/server.env"), []byte("PASSZIT_DB=postgres://cz:pw@localhost/cz\nPASSZIT_UPDATE_SOURCE="+src.URL+"\n"), 0o600)
 	h.Healthy = func(context.Context) error { return nil }
-	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.5.0", Channel: update.ChannelTesting}); r.Status != "done" || !fs.ran("DPkg::Lock::Timeout=120 install") {
+	if r := h.submit(t, Request{Action: ActionUpdate, Version: "0.5.0", Channel: update.ChannelTesting}); r.Status != "done" || !fs.ran("--force-confold install -y") {
 		t.Fatalf("candidate from the mirror: %+v", r)
 	}
 	// the stable channel does not look there
