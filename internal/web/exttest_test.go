@@ -63,6 +63,34 @@ const testCodePage = `<!doctype html><meta charset="utf-8"><title>Two-step</titl
 <label>Code from your app <input name="otp" inputmode="numeric" autocomplete="one-time-code"></label>
 <button>Verify</button></form>`
 
+// testBothPage asks for everything at once, testStepPage for the code after
+// the password, without a new page (what=app: of an app, sms: by message).
+const testBothPage = `<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<form method="post" action="/testsite/done">
+<label>User <input name="user"></label>
+<label>Password <input name="pass" type="password"></label>
+<label>Two-factor code <input name="otp" inputmode="numeric" maxlength="6"></label>
+<button>Sign in</button></form>`
+
+const testStepPage = `<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<form id="f" onsubmit="return false">
+<label>E-mail <input name="user" type="email"></label>
+<label>Password <input name="pass" type="password"></label>
+<button>Sign in</button></form>
+<script>
+const app = new URLSearchParams(location.search).get("what") === "app";
+document.querySelector("button").onclick = () => setTimeout(() => {
+  document.getElementById("f").innerHTML = "<p>" + (app ? "Enter the code from your authenticator app." : "We sent a code to your phone by SMS.") + "</p><input name=otp autocomplete=one-time-code>";
+}, 500);
+</script>`
+
+// testConfirmPage asks somebody who is signed in for a code and the password.
+const testConfirmPage = `<!doctype html><meta charset="utf-8"><title>Confirm</title>
+<form method="post" action="/testsite/done" onsubmit="return false">
+<label>Code from the app <input name="code" inputmode="numeric" maxlength="7" autocomplete="one-time-code"></label>
+<label>Your password <input name="pass" type="password"></label>
+<button>Confirm</button></form>`
+
 // extFixture is a PassZit server with a test site, an account with two
 // items, and an endpoint the extension's test harness reports to.
 type extFixture struct {
@@ -98,6 +126,12 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 	mux.HandleFunc("/testsite/signup", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testSignupPage) })
 	mux.HandleFunc("/testsite/checkout", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testCheckoutPage) })
 	mux.HandleFunc("/testsite/code", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testCodePage) })
+	mux.HandleFunc("/testsite/both", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testBothPage) })
+	mux.HandleFunc("/testsite/step", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testStepPage) })
+	mux.HandleFunc("/testsite/confirm", func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, testConfirmPage) })
+	mux.HandleFunc("/testsite/blank", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>Blank</title>`)
+	})
 	mux.HandleFunc("/testsite/open", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		to, _ := json.Marshal(r.FormValue("to"))
@@ -377,7 +411,7 @@ func (f *extFixture) steps(t *testing.T) int {
 	var raw []byte
 	select {
 	case raw = <-f.result:
-	case <-time.After(160 * time.Second):
+	case <-time.After(250 * time.Second):
 		t.Fatal("the harness did not report")
 	}
 	var got struct {
@@ -431,7 +465,7 @@ func TestExtensionInBrowser(t *testing.T) {
 	if shots != "" {
 		f.query.Set("stay", "1")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 280*time.Second)
 	defer cancel()
 	toChrome, ourEnd, err := os.Pipe()
 	if err != nil {

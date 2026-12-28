@@ -10,8 +10,9 @@ export async function settings() {
   // openAllowed: "origin tool host item port user" of the console devices the user
   // lets "Open with" open with that login without asking each time;
   // vaultsOK: the shared vaults (id and a hash of the key) the user agreed
-  // to save changed website passwords in
-  const s = await api.storage.local.get({ server: "", email: "", token: "", device: "", offerSave: false, siteBadge: false, consoles: [], passkeys: false, openAllowed: [], vaultsOK: [] });
+  // to save changed website passwords in; fillCode: the one-time code
+  // follows a Fill by itself
+  const s = await api.storage.local.get({ server: "", email: "", token: "", device: "", offerSave: false, siteBadge: false, consoles: [], passkeys: false, openAllowed: [], vaultsOK: [], fillCode: true });
   if (!Array.isArray(s.consoles)) s.consoles = [];
   if (!Array.isArray(s.openAllowed)) s.openAllowed = [];
   if (!Array.isArray(s.vaultsOK)) s.vaultsOK = [];

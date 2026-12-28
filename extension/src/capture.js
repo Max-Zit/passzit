@@ -6,10 +6,7 @@
   const ext = globalThis.browser && globalThis.browser.runtime ? globalThis.browser : globalThis.chrome;
   let last = "";
 
-  function visible(el) {
-    const r = el.getBoundingClientRect();
-    return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== "hidden";
-  }
+  const { visible, sureCode, maybeCode } = globalThis.pzFields; // fields.js
 
   function read(scope) {
     const root = scope || document;
@@ -19,7 +16,10 @@
     const target = pw.length > 1 ? pw[pw.length - 1] : pw[0];
     const texts = [...root.querySelectorAll("input")].filter((i) => ["text", "email", "tel", ""].includes((i.getAttribute("type") || "").toLowerCase()) && i.value && visible(i));
     const before = texts.filter((i) => target.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING);
-    const user = before.reverse().find((i) => i.type === "email" || /user|login|mail|account/i.test((i.name || "") + (i.id || "") + (i.autocomplete || ""))) || before[0];
+    // the nearest one that looks like a user name, else the nearest one at
+    // all; never a field for a one-time code
+    const names = before.filter((i) => !sureCode(i)).reverse();
+    const user = names.find((i) => (i.type === "email" || /user|login|mail|account/i.test((i.name || "") + (i.id || "") + (i.autocomplete || ""))) && !maybeCode(i)) || names.find((i) => !maybeCode(i));
     return { username: user ? user.value.trim() : "", password: target.value };
   }
 

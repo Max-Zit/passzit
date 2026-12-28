@@ -55,6 +55,24 @@ func TestExtensionInFirefox(t *testing.T) {
 	f.check(t)
 }
 
+// TestExtensionIdleFirefox lets Firefox stop the background after 22
+// seconds without work (usually 30): "Open with" of a console, which waits for the
+// master password, must still know what was asked.
+func TestExtensionIdleFirefox(t *testing.T) {
+	ff := firefoxPath()
+	if ff == "" {
+		t.Skip("Firefox not found (set PASSZIT_FIREFOX)")
+	}
+	f := newExtFixture(t)
+	f.query.Set("mode", "idle")
+	runFirefox(t, ff, f, f.build(t, "firefox"), `user_pref("extensions.originControls.grantByDefault", true);
+user_pref("extensions.background.idle.timeout", 22000);
+`, map[string]any{}, nil)
+	if n := f.steps(t); n < 4 {
+		t.Errorf("only %d steps ran", n)
+	}
+}
+
 // TestExtensionPortFirefox starts the Firefox build like one from the
 // store, without host permissions, and lets it ask for its server's host
 // (which runs on a port other than 443) on a real click: Firefox ignores
@@ -117,7 +135,7 @@ user_pref("remote.active-protocols", 1);
 	if err := os.WriteFile(filepath.Join(profile, "user.js"), []byte(prefs), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 280*time.Second)
 	cmd := exec.CommandContext(ctx, ff, "--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", "0") // #nosec G204 -- the test's own browser
 	// newer Firefox lets WebDriver act on extension pages (the harness) only so
 	cmd.Env = append(os.Environ(), "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1")
