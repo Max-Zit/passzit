@@ -156,6 +156,17 @@ encrypted with a backup password (the vault data is ciphertext anyway).
 - **Sign-in:** local accounts, LDAP and SSO (OIDC, SAML). External sign-in only
   replaces the account password; the master password is still needed to
   decrypt.
+  The answer of a SAML provider is a form its own page sends: `POST
+  /login/sso/saml` is the one request taken from another site; it counts only
+  signed, as the answer to our own request and with the signed state cookie of
+  the browser.
+- **A session starts only while what it comes from is still true** (the checked
+  master password, the session of the web vault), decided in one transaction
+  with the account locked: a password change ends every other session, also one
+  that is being started.
+- **Four-eyes:** an administrator action takes its values from the form alone
+  (a query is refused), the held form is kept sealed, and at the approval it
+  must give exactly the change that was shown.
 - **E-mail notifications** over SMTP (adapted from BackupZit): administrators
   get mail about the server (certificate renewal, console backups, four-eyes
   requests), users about what concerns them (invitations, emergency access,
@@ -180,7 +191,10 @@ logo variant C.
   extension share one unlock: unlocking or locking one does the same to the
   other (the keys are checked against the account).
 - Clipboard is cleared after 30 s by default (policy setting; when the browser
-  allows it).
+  allows it), also after a lock or a sign-out: the time to clear is kept for the tab,
+  not the secret.
+- Folders are closed at first; which ones are open is kept in this browser
+  (`pz.folders:<e-mail>` in localStorage, random ids only).
 - **Teams:** shared vaults with per-member and per-group rights (connect and
   fill, see passwords, add and change, manage), time-limited access, access
   requests with approval (more rights for some hours, approved by managers),
