@@ -246,7 +246,7 @@ func (h *Helper) dumpDB(ctx context.Context, dbURL, path string) error {
 	cmd := exec.CommandContext(ctx, "pg_dump", append([]string{"-Fc", "-f", path}, pgDumpArgs()...)...) // #nosec G204 -- fixed program, our own path and PassZit's table names
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("pg_dump: %v: %s", err, lastLines(string(out), 3))
+		return fmt.Errorf("pg_dump: %v: %s", err, pgError(string(out)))
 	}
 	return os.Chmod(path, 0o600)
 }
@@ -266,7 +266,7 @@ func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
 	list := exec.CommandContext(ctx, "pg_restore", "--list", path) // #nosec G204 -- fixed program, our own path
 	list.Env = env
 	if out, err := list.CombinedOutput(); err != nil {
-		return fmt.Errorf("the backup cannot be read: %v: %s", err, lastLines(string(out), 3))
+		return fmt.Errorf("the backup cannot be read: %v: %s", err, pgError(string(out)))
 	}
 	// --clean drops only what the dump has: empty PassZit's part of the
 	// schema first (see resetSchema).
@@ -276,9 +276,24 @@ func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
 	cmd := exec.CommandContext(ctx, "pg_restore", "--single-transaction", "--clean", "--if-exists", "--no-owner", "-d", db, path) // #nosec G204 -- fixed program, our own path
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("pg_restore: %v: %s", err, lastLines(string(out), 3))
+		return fmt.Errorf("pg_restore: %v: %s", err, pgError(string(out)))
 	}
 	return nil
+}
+
+// pgError is what the PostgreSQL programs say went wrong; the statement they
+// print after it does not help.
+func pgError(out string) string {
+	var errs []string
+	for l := range strings.Lines(out) {
+		if l = strings.TrimSpace(l); strings.Contains(l, "error: ") {
+			errs = append(errs, l)
+		}
+	}
+	if len(errs) == 0 {
+		return lastLines(out, 3)
+	}
+	return lastLines(strings.Join(errs, "\n"), 3)
 }
 
 // installedPackage tells how passzit-server was installed (deb or rpm) and

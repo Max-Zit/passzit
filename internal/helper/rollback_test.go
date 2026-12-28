@@ -249,3 +249,13 @@ func TestNetworkGoesBack(t *testing.T) {
 		}
 	}
 }
+
+func TestPGError(t *testing.T) {
+	const out = "pg_restore: while PROCESSING TOC:\npg_restore: error: could not execute query: ERROR:  disk full\nCommand was: CREATE TABLE x (\n    a int\n);\n"
+	if got := pgError(out); got != "pg_restore: error: could not execute query: ERROR:  disk full" {
+		t.Fatal(got)
+	}
+	if got := pgError("exec format\n"); got != "exec format" {
+		t.Fatal(got)
+	}
+}
