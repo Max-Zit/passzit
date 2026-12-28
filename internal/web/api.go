@@ -228,6 +228,10 @@ var events = map[string]string{
 	"import":       "items imported (%d items)",
 }
 
+// maxEvents is how many of them one user may report per hour: each is a line
+// in the audit log.
+const maxEvents = 60
+
 func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 	var q eventReq
 	if !readJSON(w, r, 1<<10, &q) {
@@ -243,6 +247,10 @@ func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	if !s.events.allow(u.ID, s.now(), maxEvents) {
+		s.tooManyRequests(w, r)
+		return
+	}
 	s.audit(r, "vault."+q.Event, "user:"+u.Email, f, q.Count)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -250,6 +258,11 @@ func (s *Server) apiEvent(w http.ResponseWriter, r *http.Request) {
 // ---- vault data
 
 func (s *Server) apiSync(w http.ResponseWriter, r *http.Request) {
+	free, ok := s.bigAnswer(w, r)
+	if !ok {
+		return
+	}
+	defer free()
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	d, err := s.store.SyncData(r.Context(), userFrom(r).ID, max(since, 0))
 	if err != nil {

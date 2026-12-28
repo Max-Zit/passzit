@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/max-zit/passzit/internal/store"
@@ -51,6 +52,11 @@ func slowLine(w http.ResponseWriter, n int64) {
 }
 
 func (s *Server) apiGetAttachment(w http.ResponseWriter, r *http.Request) {
+	free, ok := s.bigAnswer(w, r)
+	if !ok {
+		return
+	}
+	defer free()
 	data, err := s.store.Attachment(r.Context(), userFrom(r).ID, r.PathValue("id"))
 	if err != nil {
 		s.vaultErr(w, r, err)
@@ -130,4 +136,40 @@ func (s *Server) apiBreach(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+}
+
+// answersPerUser is how many large answers (a sync, a file) one user may be
+// getting at the same time: each is held in memory until the client has read
+// it, and a client may read slowly or not at all.
+const answersPerUser = 3
+
+var (
+	answersMu sync.Mutex
+	answers   = map[int64]chan struct{}{}
+	// answerWait is how long a request waits for its turn (tests shorten it)
+	answerWait = 20 * time.Second
+)
+
+// bigAnswer waits for one of the user's places; free must be called when ok,
+// after the answer is written.
+func (s *Server) bigAnswer(w http.ResponseWriter, r *http.Request) (free func(), ok bool) {
+	id := userFrom(r).ID
+	answersMu.Lock()
+	c := answers[id]
+	if c == nil {
+		c = make(chan struct{}, answersPerUser)
+		answers[id] = c
+	}
+	answersMu.Unlock()
+	t := time.NewTimer(answerWait)
+	defer t.Stop()
+	select {
+	case c <- struct{}{}:
+		return func() { <-c }, true
+	case <-r.Context().Done():
+	case <-t.C:
+	}
+	w.Header().Set("Retry-After", "10")
+	apiError(w, http.StatusServiceUnavailable, "busy", s.msg(r, "The server is busy with other large requests. Try again in a minute."))
+	return nil, false
 }

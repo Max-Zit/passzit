@@ -62,12 +62,23 @@ func (s *Server) handleEmailSave(w http.ResponseWriter, r *http.Request) {
 		s.showEmail(w, r, http.StatusBadRequest, e, err.Error())
 		return
 	}
+	// Notices tell the administrators of changes: switching them off or
+	// sending them elsewhere is a change of its own.
+	if s.holdForApproval(w, r, approval{"settings.email", "change the e-mail settings", "/settings/email", approvalState(old), settingChanges(mailChanges(old), mailChanges(e))}) {
+		return
+	}
 	if err := s.store.SetSetting(r.Context(), settingEmail, e); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	s.audit(r, "settings.email", "settings", "e-mail %s (server %s, %d administrator addresses)", map[bool]string{true: "on", false: "off"}[e.Enabled], e.Host, len(e.To))
 	s.redirect(w, r, "/settings/email", "Saved.")
+}
+
+// mailChanges are the settings under names of their own for settingChanges.
+func mailChanges(e EmailSettings) map[string]any {
+	return map[string]any{"mail_enabled": e.Enabled, "mail_host": e.Host, "mail_port": e.Port, "mail_security": e.Security, "mail_username": e.Username,
+		"mail_password": e.Password, "mail_from": e.From, "mail_to": e.To, "mail_language": e.Language}
 }
 
 // handleEmailTest sends a test message to the signed-in administrator.

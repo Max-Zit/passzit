@@ -65,7 +65,7 @@ func TestSecurityKeys(t *testing.T) {
 	if code, _ := c.do("POST", "/api/login/key", fake.SignIn(g.RPID, origin, g.Challenge), nil); code != http.StatusUnauthorized {
 		t.Fatalf("fake key: %d", code)
 	}
-	if code, _ := c.do("POST", "/api/login/key", key.SignIn(g.RPID, origin, g.Challenge), nil); code != http.StatusUnauthorized {
+	if code, _ := c.do("POST", "/api/login/key", key.SignIn(g.RPID, origin, g.Challenge), nil); code != http.StatusConflict {
 		t.Fatalf("challenge reused after a failure: %d", code)
 	}
 	// without the password step there is nothing to answer

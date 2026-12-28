@@ -37,6 +37,9 @@ func (s *Store) SecurityKeys(ctx context.Context, userID int64) ([]SecurityKey, 
 // MaxSecurityKeys is how many keys an account may have.
 const MaxSecurityKeys = 10
 
+// ErrTooManyKeys is returned at MaxSecurityKeys.
+var ErrTooManyKeys = errors.New("at most 10 security keys")
+
 // AddSecurityKey registers a key (at most 10 per user); session as in
 // lockFactors.
 func (s *Store) AddSecurityKey(ctx context.Context, userID int64, session string, k SecurityKey) error {
@@ -56,7 +59,7 @@ func (s *Store) AddSecurityKey(ctx context.Context, userID int64, session string
 		return err
 	}
 	if n >= MaxSecurityKeys {
-		return errors.New("at most 10 security keys")
+		return ErrTooManyKeys
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO webauthn_credentials(id, user_id, name, public_key, alg, sign_count, created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
 		k.ID, userID, k.Name, k.PublicKey, k.Alg, int64(k.SignCount), s.now())

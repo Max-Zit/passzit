@@ -45,6 +45,9 @@ type User struct {
 	CreatedAt   time.Time
 	PasswordAt  time.Time
 	LastLoginAt *time.Time
+	// Proof is the stored hash the master password was checked against (only
+	// from CheckAuth): a session starts only while it is still that one.
+	Proof string `json:"-"`
 }
 
 // Prefs are a user's own choices for the vault clients (not secret).
@@ -520,7 +523,12 @@ func (s *Store) CheckAuth(ctx context.Context, email, authKey string) (*User, er
 	if !ok || disabled {
 		return nil, ErrNotFound
 	}
-	return s.UserByID(ctx, id)
+	u, err := s.UserByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	u.Proof = hash
+	return u, nil
 }
 
 // VerifyAuth checks the auth key of a signed-in user (before changes that

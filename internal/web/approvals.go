@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,8 +16,15 @@ import (
 
 // approved is the held request that runs now (in the context of its replay).
 type approved struct {
-	id    int64
-	state string
+	id              int64
+	state           string
+	action, summary string
+	changes         []store.ApprovalChange
+}
+
+// same tells whether the replay would do what the request said it does.
+func (a approved) same(h approval) bool {
+	return a.action == h.action && a.summary == h.summary && slices.Equal(a.changes, h.changes)
 }
 
 // approval is what a sensitive action tells before it may be held: what it
@@ -78,11 +86,13 @@ var settingLabels = []struct{ key, label string }{
 	{"items_mb", "Storage for items per user (MB)"},
 	{"breach_check", "Let users check their passwords against known data breaches (Have I Been Pwned)"}, {"shared_admins_only", "Only administrators may create shared vaults"},
 	{"no_export", "Users may not export their vaults"}, {"no_sends", "Users may not make secret links"}, {"kdf", "Key derivation (Argon2id)"},
+	{"mail_enabled", "Send e-mail"}, {"mail_to", "Administrators' addresses"}, {"mail_host", "SMTP server"}, {"mail_port", "Port"}, {"mail_security", "Connection"},
+	{"mail_username", "User name"}, {"mail_password", "Password"}, {"mail_from", "Sender address"}, {"mail_language", "Language of the administrators' mail"},
 }
 
 // secretSettings are never shown, only that they change; longSettings are
 // too long to compare by eye.
-var secretSettings = map[string]bool{"client_secret": true, "bind_password": true, "cloudflare_token": true, "metadata_xml": true, "ca_cert": true}
+var secretSettings = map[string]bool{"mail_password": true, "client_secret": true, "bind_password": true, "cloudflare_token": true, "metadata_xml": true, "ca_cert": true}
 
 // settingChanges lists the settings that differ.
 func settingChanges(old, now any) []store.ApprovalChange {

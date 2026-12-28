@@ -35,6 +35,8 @@ type Session struct {
 	ExpiresAt time.Time
 	IP        string
 	UserAgent string
+	// Proof: see NewSession (a sign-in that goes straight to a full session).
+	Proof string
 }
 
 // ID is a short handle of the session for its owner (part of the hash).
@@ -47,6 +49,11 @@ type NewSession struct {
 	Device        string
 	Life          time.Duration
 	IP, UserAgent string
+	// What the session is started from must still hold when it is written: a
+	// password change ends all sessions, and one that was being started at
+	// that moment must not outlive it. Proof is User.Proof of the checked
+	// master password, Parent the full session the new one comes from.
+	Proof, Parent string
 }
 
 // CreateSession starts a web session and returns the cookie value.
@@ -54,8 +61,45 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, stage string, l
 	return s.StartSession(ctx, NewSession{UserID: userID, Stage: stage, Kind: KindWeb, Life: life, IP: ip, UserAgent: ua})
 }
 
-// StartSession starts a session of any kind and returns its token.
+// StartSession starts a session of any kind and returns its token;
+// ErrNotFound when what it is started from ended meanwhile.
 func (s *Store) StartSession(ctx context.Context, n NewSession) (string, *Session, error) {
+	return s.startSession(ctx, n, "")
+}
+
+// startSession also ends the waiting sign-in the new session replaces.
+func (s *Store) startSession(ctx context.Context, n NewSession, waiting string) (string, *Session, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback(ctx)
+	// the account first, as everywhere where sessions are ended
+	var hash string
+	if err := tx.QueryRow(ctx, `SELECT auth_hash FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, n.UserID).Scan(&hash); err != nil {
+		return "", nil, notFound(err)
+	}
+	if n.Proof != "" && n.Proof != hash {
+		return "", nil, ErrNotFound
+	}
+	if n.Parent != "" {
+		var live bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash=$1 AND user_id=$2 AND stage='full')`, n.Parent, n.UserID).Scan(&live); err != nil {
+			return "", nil, err
+		}
+		if !live {
+			return "", nil, ErrNotFound
+		}
+	}
+	if waiting != "" {
+		tag, err := tx.Exec(ctx, `DELETE FROM sessions WHERE token_hash=$1`, waiting)
+		if err != nil {
+			return "", nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return "", nil, ErrNotFound
+		}
+	}
 	tok := auth.RandomToken(32)
 	if n.Kind == KindExt {
 		tok = "pzd_" + tok
@@ -71,9 +115,11 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) (string, *Sessio
 	}
 	x := &Session{Hash: auth.HashToken("session", tok), UserID: n.UserID, Stage: n.Stage, Kind: n.Kind, Device: dev, CreatedAt: now, LastSeen: now,
 		ExpiresAt: now.Add(n.Life), IP: n.IP, UserAgent: ua}
-	_, err := s.db.Exec(ctx, `INSERT INTO sessions(token_hash, user_id, stage, kind, device, created_at, last_seen, expires_at, ip, user_agent) VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)`,
-		x.Hash, x.UserID, x.Stage, x.Kind, x.Device, now, x.ExpiresAt, x.IP, ua)
-	return tok, x, err
+	if _, err := tx.Exec(ctx, `INSERT INTO sessions(token_hash, user_id, stage, kind, device, created_at, last_seen, expires_at, ip, user_agent) VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)`,
+		x.Hash, x.UserID, x.Stage, x.Kind, x.Device, now, x.ExpiresAt, x.IP, ua); err != nil {
+		return "", nil, err
+	}
+	return tok, x, tx.Commit(ctx)
 }
 
 const sessionCols = `token_hash, user_id, stage, kind, device, created_at, last_seen, expires_at, ip, user_agent`
@@ -121,18 +167,9 @@ func (s *Store) TouchSession(ctx context.Context, x *Session, ip string) error {
 // PromoteSession turns a second-factor-pending sign-in into a full session
 // under a NEW token (the pre-auth token must not become a session token).
 func (s *Store) PromoteSession(ctx context.Context, x *Session, life time.Duration) (string, error) {
-	if x.Hash != "" {
-		// a password change or a reset of the second factor ends waiting
-		// sign-ins: one it removed a moment ago must not become a session
-		tag, err := s.db.Exec(ctx, `DELETE FROM sessions WHERE token_hash=$1`, x.Hash)
-		if err != nil {
-			return "", err
-		}
-		if tag.RowsAffected() == 0 {
-			return "", ErrNotFound
-		}
-	}
-	tok, _, err := s.StartSession(ctx, NewSession{UserID: x.UserID, Stage: StageFull, Kind: x.Kind, Device: x.Device, Life: life, IP: x.IP, UserAgent: x.UserAgent})
+	// a password change or a reset of the second factor ends waiting
+	// sign-ins: one it removed a moment ago must not become a session
+	tok, _, err := s.startSession(ctx, NewSession{UserID: x.UserID, Stage: StageFull, Kind: x.Kind, Device: x.Device, Life: life, IP: x.IP, UserAgent: x.UserAgent, Proof: x.Proof}, x.Hash)
 	return tok, err
 }
 

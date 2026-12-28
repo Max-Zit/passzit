@@ -81,6 +81,8 @@ type Server struct {
 	backups backupRunner
 	// accessReports limits the item uses a user reports per hour.
 	accessReports rateCounter
+	// events limits what clients report for the audit log.
+	events rateCounter
 	// requestMails and emergencyMails limit the requests of a user that
 	// send e-mails.
 	requestMails, emergencyMails rateCounter
@@ -740,6 +742,13 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 		}
 		// the admin API takes no cookie, only its bearer token
 		if extRequest(r) || isAdminAPIPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The answer of the identity provider comes from its own page. It
+		// counts only when it is signed, answers our own request and comes
+		// with the browser's signed state (handleSAMLACS).
+		if r.Method == http.MethodPost && r.URL.Path == "/login/sso/saml" {
 			next.ServeHTTP(w, r)
 			return
 		}

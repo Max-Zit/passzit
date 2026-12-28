@@ -85,12 +85,11 @@ func (s *Server) apiExtLogin(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "directory", msg)
 		return
 	}
-	n := store.NewSession{UserID: u.ID, Kind: store.KindExt, Device: device, IP: ip, UserAgent: r.UserAgent()}
+	n := store.NewSession{UserID: u.ID, Kind: store.KindExt, Device: device, IP: ip, UserAgent: r.UserAgent(), Proof: u.Proof}
 	if s.DevNo2FA {
 		n.Stage, n.Life = store.StageFull, s.extLife(r)
 		tok, _, err := s.store.StartSession(r.Context(), n)
-		if err != nil {
-			s.serverError(w, r, err)
+		if s.sessionRefused(w, r, err) {
 			return
 		}
 		s.guard.success(u.Email)
@@ -105,8 +104,7 @@ func (s *Server) apiExtLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	n.Stage, n.Life = store.StageMFA, store.MFATimeout
 	tok, _, err := s.store.StartSession(r.Context(), n)
-	if err != nil {
-		s.serverError(w, r, err)
+	if s.sessionRefused(w, r, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, extLoginResp{Next: "2fa", Token: tok})
@@ -147,12 +145,7 @@ func (s *Server) apiExtLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, err := s.store.PromoteSession(r.Context(), x, s.extLife(r))
-	if errors.Is(err, store.ErrNotFound) {
-		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
-		return
-	}
-	if err != nil {
-		s.serverError(w, r, err)
+	if s.sessionRefused(w, r, err) {
 		return
 	}
 	_ = s.store.MarkLogin(r.Context(), u.ID)
@@ -186,10 +179,9 @@ func (s *Server) apiExtLink(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "directory", msg)
 		return
 	}
-	n := store.NewSession{UserID: u.ID, Kind: store.KindExt, Device: device, IP: clientIP(r), UserAgent: r.UserAgent(), Stage: store.StageFull, Life: s.extLife(r)}
+	n := store.NewSession{UserID: u.ID, Kind: store.KindExt, Device: device, IP: clientIP(r), UserAgent: r.UserAgent(), Stage: store.StageFull, Life: s.extLife(r), Parent: x.Hash}
 	tok, _, err := s.store.StartSession(r.Context(), n)
-	if err != nil {
-		s.serverError(w, r, err)
+	if s.sessionRefused(w, r, err) {
 		return
 	}
 	s.audit(r, "login", "user:"+u.Email, "extension %q connected from the web vault", device)

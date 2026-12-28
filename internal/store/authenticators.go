@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -44,8 +45,16 @@ func (s *Store) authenticators(ctx context.Context, userID int64) ([]Authenticat
 	})
 }
 
-// FactorName is the name of an app or key as it is kept: 60 characters.
+// FactorName is the name of an app or key as it is kept: 60 characters. It
+// goes into mails and the audit log, so characters that are not seen but
+// change how the rest reads (line breaks, writing direction) are left out.
 func FactorName(name string) string {
+	name = strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) || unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return c
+	}, name)
 	r := []rune(strings.TrimSpace(name))
 	return strings.TrimSpace(string(r[:min(len(r), 60)]))
 }

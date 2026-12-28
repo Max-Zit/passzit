@@ -312,6 +312,11 @@ func (s *Server) apiDeleteEmergency(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiEmergencyVault(w http.ResponseWriter, r *http.Request) {
+	free, ok := s.bigAnswer(w, r)
+	if !ok {
+		return
+	}
+	defer free()
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	v, err := s.store.EmergencyOpen(r.Context(), userFrom(r).ID, id)
 	if errors.Is(err, store.ErrForbidden) {
@@ -329,6 +334,11 @@ func (s *Server) apiEmergencyVault(w http.ResponseWriter, r *http.Request) {
 
 // apiEmergencyFile gives the contact a sealed file of the opened vault.
 func (s *Server) apiEmergencyFile(w http.ResponseWriter, r *http.Request) {
+	free, ok := s.bigAnswer(w, r)
+	if !ok {
+		return
+	}
+	defer free()
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	data, grantor, err := s.store.EmergencyFile(r.Context(), userFrom(r).ID, id, r.PathValue("file"))
 	if errors.Is(err, store.ErrForbidden) {
@@ -501,6 +511,12 @@ func (s *Server) holdForApproval(w http.ResponseWriter, r *http.Request, h appro
 	if s.staleApproval(w, r, h.state, back) {
 		return true
 	}
+	// what runs now must be what the second administrator read
+	if a, ok := r.Context().Value(approvedKey{}).(approved); ok && !a.same(h) {
+		s.log.Warn("an approved request would do something else than it said", "approval", a.id, "action", action)
+		s.redirectErr(w, r, back, "This was changed after the request was made, so the request no longer fits. Make the change again.")
+		return true
+	}
 	if !s.needsApproval(r) {
 		return false
 	}
@@ -599,7 +615,7 @@ func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, re
 		return false, "the stored request cannot be read", nil
 	}
 	body := form.Encode()
-	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, state: a.State})
+	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, state: a.State, action: a.Action, summary: a.Summary, changes: a.Changes})
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, a.Path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// links in the answer and in mails name the address of this console

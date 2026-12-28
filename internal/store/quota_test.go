@@ -84,4 +84,20 @@ func TestItemQuota(t *testing.T) {
 	if _, _, err := s.MoveItem(ctx, u[0], a, v2, size(1100), rev, &one); err != nil {
 		t.Fatalf("a move between vaults of the same user: %v", err)
 	}
+	s.SetItemQuota(func(context.Context) int64 { return limit })
+	// who makes a vault, fills it and leaves it does not get new room
+	if _, err := s.db.Exec(ctx, `DELETE FROM vault_members WHERE vault_id=$1 AND user_id=$2`, v1, u[0]); err != nil {
+		t.Fatal(err)
+	}
+	v3 := newUUID()
+	if err := s.CreateVault(ctx, u[0], v3, tagSeal(1), tagSealTo(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutItem(ctx, u[0], newUUID(), v3, size(1000), 0, &one); !errors.Is(err, ErrItemQuota) {
+		t.Fatalf("a new vault after leaving a full one: %v", err)
+	}
+	// the people left in it are not held up by that
+	if _, err := s.PutItem(ctx, u[1], newUUID(), v1, size(700), 0, &one); err != nil {
+		t.Fatalf("a member of the vault that was left: %v", err)
+	}
 }

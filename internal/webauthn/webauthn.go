@@ -46,9 +46,10 @@ type Credential struct {
 }
 
 type clientData struct {
-	Type      string `json:"type"`
-	Challenge string `json:"challenge"`
-	Origin    string `json:"origin"`
+	Type        string `json:"type"`
+	Challenge   string `json:"challenge"`
+	Origin      string `json:"origin"`
+	CrossOrigin bool   `json:"crossOrigin"`
 }
 
 // checkClientData verifies the type, the challenge and the origin.
@@ -63,6 +64,9 @@ func checkClientData(raw []byte, typ string, challenge []byte, origins []string)
 	got, err := B64.DecodeString(c.Challenge)
 	if err != nil || len(challenge) == 0 || subtle.ConstantTimeCompare(got, challenge) != 1 {
 		return errors.New("wrong challenge")
+	}
+	if c.CrossOrigin {
+		return errors.New("the key answered inside a frame of another site")
 	}
 	for _, o := range origins {
 		if c.Origin == o {
@@ -153,10 +157,15 @@ func parseCOSEKey(b []byte) ([]byte, int, error) {
 		pub = ed25519.PublicKey(x)
 	case kty == 3 && alg == AlgRS256:
 		n, e := bytesOf(m, -1), bytesOf(m, -2)
-		if len(n) < 256 || len(e) == 0 || len(e) > 4 {
+		// (a giant modulus would cost processor time at every sign-in)
+		if len(n) < 256 || len(n) > 512 || n[0] == 0 || len(e) == 0 || len(e) > 4 {
 			return nil, 0, errors.New("unsupported RSA key")
 		}
-		pub = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+		exp := new(big.Int).SetBytes(e).Int64()
+		if exp < 3 || exp%2 == 0 {
+			return nil, 0, errors.New("unsupported RSA key")
+		}
+		pub = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(exp)}
 	default:
 		return nil, 0, errors.New("unsupported key type")
 	}

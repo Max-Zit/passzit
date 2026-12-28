@@ -172,6 +172,13 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			s.forbidden(w, r)
 			return
 		}
+		// An administrator action takes its values from the form alone: a
+		// value in the address would be seen neither by the approval of a
+		// second administrator nor in what is kept until then.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.RawQuery != "" {
+			http.Error(w, "an administrator action takes no values in its address", http.StatusBadRequest)
+			return
+		}
 		next(w, r)
 	}
 }
@@ -394,7 +401,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.DevNo2FA {
-		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent()}
+		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Proof: u.Proof}
 		if s.finishLogin(w, r, x, u, "master password only, test mode") {
 			writeJSON(w, http.StatusOK, loginResp{Next: "done"})
 		}
@@ -404,15 +411,14 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	// second factor): with the master password that is enough.
 	if c := s.SSO(r.Context()); c.Protocol != "" && !c.RequireTOTP && ssoConfirmed(r, u) && (u.TOTPEnabled || !wantsEnroll(r)) {
 		setConfirmedCookie(w, r, "", -1)
-		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent()}
+		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Proof: u.Proof}
 		if s.finishLogin(w, r, x, u, "single sign-on ("+c.label()+") and master password") {
 			writeJSON(w, http.StatusOK, loginResp{Next: "done"})
 		}
 		return
 	}
-	tok, _, err := s.store.CreateSession(r.Context(), u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
-	if err != nil {
-		s.serverError(w, r, err)
+	tok, _, err := s.store.StartSession(r.Context(), store.NewSession{UserID: u.ID, Stage: store.StageMFA, Kind: store.KindWeb, Life: store.MFATimeout, IP: ip, UserAgent: r.UserAgent(), Proof: u.Proof})
+	if s.sessionRefused(w, r, err) {
 		return
 	}
 	s.setSessionCookie(w, r, tok, store.MFATimeout)
@@ -436,6 +442,20 @@ func (s *Server) mfaUser(r *http.Request) (*store.Session, *store.User) {
 	return x, u
 }
 
+// sessionRefused answers a session that could not start (true: stop). The
+// master password may have changed while it was being checked.
+func (s *Server) sessionRefused(w http.ResponseWriter, r *http.Request, err error) bool {
+	if errors.Is(err, store.ErrNotFound) {
+		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
+		return true
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return true
+	}
+	return false
+}
+
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Session, u *store.User, how string) bool {
 	// A complete sign-in after single sign-on links the user to that
 	// account of the identity provider (only the first time; later ones
@@ -453,12 +473,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	sec := s.security(r.Context())
 	life := time.Duration(sec.SessionHours) * time.Hour
 	tok, err := s.store.PromoteSession(r.Context(), x, life)
-	if errors.Is(err, store.ErrNotFound) {
-		apiError(w, http.StatusUnauthorized, "signed_out", s.msg(r, "The sign-in took too long. Start again."))
-		return false
-	}
-	if err != nil {
-		s.serverError(w, r, err)
+	if s.sessionRefused(w, r, err) {
 		return false
 	}
 	s.setSessionCookie(w, r, tok, life)

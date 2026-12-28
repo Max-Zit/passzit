@@ -168,10 +168,14 @@ func (s *Server) apiKeyRegister(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusConflict, "exists", s.msg(r, "This security key is registered already."))
 			return
 		}
-		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, err.Error()))
+		if errors.Is(err, store.ErrTooManyKeys) {
+			apiError(w, http.StatusConflict, "limit", s.msg(r, "at most 10 security keys"))
+			return
+		}
+		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "2fa.key.add", "user:"+u.Email, "security key %q registered", q.Name)
+	s.audit(r, "2fa.key.add", "user:"+u.Email, "security key %q registered", store.FactorName(q.Name))
 	// the owner hears of it, in case it was not them
 	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "A security key was added to your account",
 		Lines: [][]any{{"The security key %q was added to your PassZit account as a second factor (from the address %s).", orDefault(store.FactorName(q.Name), "Security key"), clientIP(r)},
@@ -264,6 +268,14 @@ func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch := s.challenges.take(x.Hash, "login", s.now())
+	if ch == nil { // it ran out, or the answer came twice: not a wrong key
+		apiError(w, http.StatusConflict, "expired", s.msg(r, "This took too long. Start again."))
+		return
+	}
+	last, ok := s.countMFA(w, r, x)
+	if !ok {
+		return
+	}
 	k, err := s.verifyKey(r, u, q, ch)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -277,6 +289,10 @@ func (s *Server) apiKeyLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.guard.fail(r.Context(), ip, u.Email, "security key")
 	s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "security key refused")
+	if last {
+		s.mfaOver(w, r, x)
+		return
+	}
 	apiError(w, http.StatusUnauthorized, "wrong", s.msg(r, "The security key was not accepted."))
 }
 

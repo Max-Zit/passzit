@@ -564,11 +564,11 @@ var ErrOwnApproval = errors.New("you cannot approve your own request")
 // withdraws it); ErrNotFound means it is not waiting any more.
 func (s *Store) TakeApproval(ctx context.Context, id int64, by, status string) (*Approval, error) {
 	var a Approval
-	var raw []byte
+	var raw, changes []byte
 	err := s.db.QueryRow(ctx, `UPDATE approvals SET status=$3, decided_by=$2, decided_at=$4 WHERE id=$1 AND status='pending' AND requested_at > $5
 		AND ($3 <> 'approved' OR lower(requested_by) <> lower($2))
-		RETURNING id, action, summary, path, form, requested_by, requested_at, status, state`, id, by, status, s.now(), s.now().Add(-24*time.Hour)).
-		Scan(&a.ID, &a.Action, &a.Summary, &a.Path, &raw, &a.RequestedBy, &a.RequestedAt, &a.Status, &a.State)
+		RETURNING id, action, summary, path, form, requested_by, requested_at, status, state, changes`, id, by, status, s.now(), s.now().Add(-24*time.Hour)).
+		Scan(&a.ID, &a.Action, &a.Summary, &a.Path, &raw, &a.RequestedBy, &a.RequestedAt, &a.Status, &a.State, &changes)
 	if errors.Is(err, pgx.ErrNoRows) && status == "approved" {
 		var own bool
 		if s.db.QueryRow(ctx, `SELECT lower(requested_by)=lower($2) FROM approvals WHERE id=$1 AND status='pending' AND requested_at > $3`, id, by, s.now().Add(-24*time.Hour)).Scan(&own) == nil && own {
@@ -577,6 +577,11 @@ func (s *Store) TakeApproval(ctx context.Context, id int64, by, status string) (
 	}
 	if err != nil {
 		return nil, notFound(err)
+	}
+	if len(changes) > 0 {
+		if err := json.Unmarshal(changes, &a.Changes); err != nil {
+			return nil, err
+		}
 	}
 	return &a, json.Unmarshal(raw, &a.Form)
 }

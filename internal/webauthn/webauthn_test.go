@@ -1,6 +1,7 @@
 package webauthn
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -181,5 +182,32 @@ func TestCBORLimits(t *testing.T) {
 	deep = append(deep, 0)
 	if _, _, err := decodeCBOR(deep); err == nil {
 		t.Error("too deep nesting accepted")
+	}
+}
+
+func TestCrossOriginRefused(t *testing.T) {
+	ch := []byte("a challenge")
+	for _, cross := range []bool{false, true} {
+		b, _ := json.Marshal(clientData{Type: "webauthn.get", Challenge: B64.EncodeToString(ch), Origin: "https://a.example", CrossOrigin: cross})
+		if err := checkClientData(b, "webauthn.get", ch, []string{"https://a.example"}); (err != nil) != cross {
+			t.Errorf("crossOrigin %v: %v", cross, err)
+		}
+	}
+}
+
+func TestRSAKeyBounds(t *testing.T) {
+	n := func(l int) []byte { b := bytes.Repeat([]byte{0xff}, l); return b }
+	for name, c := range map[string]struct {
+		n, e []byte
+		ok   bool
+	}{
+		"2048": {n(256), []byte{1, 0, 1}, true}, "4096": {n(512), []byte{1, 0, 1}, true}, "exponent 3": {n(256), []byte{3}, true},
+		"short": {n(255), []byte{1, 0, 1}, false}, "giant": {n(513), []byte{1, 0, 1}, false}, "leading zero": {append([]byte{0}, n(256)...), []byte{1, 0, 1}, false},
+		"exponent 1": {n(256), []byte{1}, false}, "even": {n(256), []byte{1, 0, 0}, false}, "no exponent": {n(256), nil, false},
+	} {
+		b := encMap(kv{encInt(1), encInt(3)}, kv{encInt(3), encInt(AlgRS256)}, kv{encInt(-1), encBytes(c.n)}, kv{encInt(-2), encBytes(c.e)})
+		if _, _, err := parseCOSEKey(b); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

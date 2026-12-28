@@ -385,7 +385,12 @@ func (s *Server) serviceProvider(ctx context.Context, c SSOSettings, r *http.Req
 	md, _ := url.Parse(base + "/login/sso/metadata")
 	acs, _ := url.Parse(base + "/login/sso/saml")
 	return &saml.ServiceProvider{EntityID: md.String(), Key: key, Certificate: cert, MetadataURL: *md, AcsURL: *acs, IDPMetadata: idp,
-		AuthnNameIDFormat: saml.UnspecifiedNameIDFormat, HTTPClient: tlsClient(c.CACert)}, nil
+		AuthnNameIDFormat: saml.UnspecifiedNameIDFormat, HTTPClient: tlsClient(c.CACert),
+		// An address some providers write into the answer is not compared: an
+		// online provider sees the public address of the office, this server the
+		// one in its network. The answer is bound to this browser by the request
+		// it answers and the signed state cookie.
+		ClientAddress: func(*http.Request) string { return "" }}, nil
 }
 
 func newSPKey() (keyPEM, certPEM string, err error) {
