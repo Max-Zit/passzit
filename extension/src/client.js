@@ -23,11 +23,17 @@ export async function bg(type, data) {
 
 const kdfKey = (server, email) => server + "|" + String(email || "").toLowerCase();
 
-export async function kdfCheck(server, email, kdf) {
+// Without an earlier value there is nothing to compare with: settings below
+// PassZit's own are then named and asked about (the error has weak: the
+// settings; accepted: those the user agreed to).
+export async function kdfCheck(server, email, kdf, accepted) {
   const { kdfSeen } = await api.storage.local.get({ kdfSeen: {} });
   const seen = kdfSeen[kdfKey(server, email)];
   if (seen && pz.kdfBelow(kdf, seen)) {
     throw new Error(t("The server asks for weaker key derivation for this account than this browser used before, so PassZit stops here. If your administrator lowered it on purpose, connect the extension with \"Connect with the web vault\" instead."));
+  }
+  if (!seen && pz.kdfBelow(kdf, pz.DEFAULT_KDF) && !(accepted && pz.validKDF(accepted) && !pz.kdfBelow(kdf, accepted))) {
+    throw Object.assign(new Error(t("The server asks for weaker protection of your master password than PassZit uses by itself. That is right only when your administrator set it so. The password was not used yet.")), { weak: kdf });
   }
 }
 
@@ -43,9 +49,9 @@ export async function kdfUsed(server, email, kdf) {
   await api.storage.local.set({ kdfSeen });
 }
 
-export async function signIn(origin, email, password, device) {
+export async function signIn(origin, email, password, device, accepted) {
   const pre = await call(origin, "", "POST", "/api/ext/prelogin", { email });
-  await kdfCheck(origin, email, pre.kdf);
+  await kdfCheck(origin, email, pre.kdf, accepted);
   const { auth, wrap } = await pz.keysFromPassword(password, pz.unb64u(pre.salt), pre.kdf);
   const res = await call(origin, "", "POST", "/api/ext/login", { email, auth: pz.b64u(auth), device });
   pz.wipe(auth);
@@ -70,10 +76,10 @@ export async function finishSignIn(origin, token, wrap) {
 }
 
 // unlock opens the vault again with the master password.
-export async function unlock(password) {
+export async function unlock(password, accepted) {
   const s = await settings();
   const acct = await call(s.server, s.token, "GET", "/api/account");
-  await kdfCheck(s.server, s.email, acct.kdf);
+  await kdfCheck(s.server, s.email, acct.kdf, accepted);
   const { auth, wrap } = await pz.keysFromPassword(password, pz.unb64u(acct.salt), acct.kdf);
   pz.wipe(auth);
   let keys;

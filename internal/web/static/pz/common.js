@@ -459,9 +459,10 @@ export function tellTabs(type) {
   try { if (tabs) tabs.postMessage({ type }); } catch (e) { /* closed */ }
 }
 
-// onTabs calls fn with the type of every message from another tab.
+// onTabs calls fn with the type of every message from another tab, and
+// whether the PassZit extension sent it (then the server does not know yet).
 export function onTabs(fn) {
-  if (tabs) tabs.addEventListener("message", (ev) => { if (ev.data && typeof ev.data.type === "string") fn(ev.data.type); });
+  if (tabs) tabs.addEventListener("message", (ev) => { if (ev.data && typeof ev.data.type === "string") fn(ev.data.type, ev.data.ext === true); });
 }
 
 // The sign-out button also forgets the keys of this tab and tells the others:

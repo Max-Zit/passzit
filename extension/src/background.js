@@ -28,6 +28,7 @@ const S = {
   loaded: false,
   account: "",       // whose keys these are: server and e-mail (sameAccount)
   locks: 0,          // raised by lock(): what began before it stores nothing after it
+  at: 0,             // when the vault here was last known to be the one of the server
   last: {},          // origin of a website → the login last filled there (memory only)
 };
 
@@ -68,7 +69,8 @@ function restore() {
 async function restoreOnce() {
   S.loaded = true;
   await loadTexts();
-  const { pz: st, pzLast } = await api.storage.session.get(["pz", "pzLast"]);
+  const { pz: st, pzLast, pzAt } = await api.storage.session.get(["pz", "pzLast", "pzAt"]);
+  S.at = Number(pzAt) || 0;
   S.last = pzLast && typeof pzLast === "object" ? pzLast : {};
   if (!st) return;
   S.keys = { accountKey: pz.unb64u(st.keys.a), privateKey: pz.unb64u(st.keys.p), publicKey: pz.unb64u(st.keys.u) };
@@ -124,7 +126,18 @@ async function server() {
 // as personal is opened again, with the account key, and then fails.
 const wrapTag = (v) => v.kind + " " + v.wrapped_key;
 
-async function sync(full) {
+// Syncs take turns: an older answer must not overwrite a newer one. A lock
+// starts a new queue, so an unlock never waits for a request of the time
+// before it (that one ends at its next step, see still).
+let syncQueue = Promise.resolve();
+function sync(full) {
+  const open = still(); // of the unlock that asked, also after the wait
+  const run = syncQueue.then(() => { open(); return syncNow(full); });
+  syncQueue = run.catch(() => {});
+  return run;
+}
+
+async function syncNow(full) {
   const open = still();
   const s = await server();
   const since = full ? 0 : S.revision;
@@ -182,7 +195,7 @@ async function sync(full) {
   const own = d.vaults.filter((v) => v.kind === "personal" && S.vaultWraps.get(v.id) === wrapTag(v)).map((v) => v.id);
   const next = own.length === 1 ? own[0] : "";
   if (next !== S.personal) {
-    if (!whole) return sync(true);
+    if (!whole) return syncNow(true);
     S.personal = next;
   }
   for (const id of d.removed) S.items.delete(id);
@@ -197,7 +210,14 @@ async function sync(full) {
   open();
   recheckPending();
   await persist();
+  await current();
   badge().catch(() => {});
+}
+
+// current notes that the vault here is the one of the server now.
+async function current() {
+  S.at = Date.now();
+  await api.storage.session.set({ pzAt: S.at }).catch(() => {});
 }
 
 async function decryptItem(it) {
@@ -230,16 +250,33 @@ async function saveAccountMemory(a) {
   await api.storage.local.set({ accounts });
 }
 
+// maybeSync gets what changed on the server. It never throws: it returns
+// null, or why the vault here may be older ({ error, at, network }).
 async function maybeSync() {
   const n = S.locks;
   try {
     const s = await server();
     const { revision } = await call(s.server, s.token, "GET", "/api/revision");
+    if (S.locks !== n) return null;
     if (revision > S.revision) await sync(false);
+    else await current();
+    return null;
   } catch (e) {
     // (an answer for the sign-in before a lock says nothing about this one)
     if (e.status === 401 && S.locks === n) await signedOut();
+    return e.locked ? null : stale(e);
   }
+}
+
+const stale = (e) => ({ error: e.message || String(e), at: S.at || 0, network: e.code === "network" });
+
+// The popup does not wait long for a server that does not answer: it shows
+// what is here and says so (the request goes on meanwhile).
+const POPUP_WAIT = 5000;
+function syncSoon() {
+  let timer = 0;
+  const late = new Promise((r) => { timer = setTimeout(() => r(stale(Object.assign(new Error(t("The server does not answer.")), { code: "network" }))), POPUP_WAIT); });
+  return Promise.race([maybeSync(), late]).finally(() => clearTimeout(timer));
 }
 
 // personalVault: new items go into the own vault, never a team vault.
@@ -316,6 +353,7 @@ function armLock() {
 // later); offers captured while locked wait for the next unlock.
 async function lock() {
   S.locks++;
+  syncQueue = Promise.resolve();
   S.keys = null;
   S.account = "";
   cycle = null;
@@ -335,6 +373,28 @@ async function lock() {
   await dropCode();
   await persist();
   await badge();
+}
+
+// lockPages locks the web vault of the server in the tabs of this browser:
+// one lock for both, when the user locks or signs out here. (Not when the
+// time without use is over: the web vault counts its own, somebody may be
+// working there.) The pages listen on this channel for each other, those of
+// servers before 0.9.23 too.
+async function lockPages() {
+  const s = await settings();
+  if (!s.server) return;
+  const origins = sameServer(s.server);
+  const tabs = await api.tabs.query({ url: origins.map(hostPattern) }).catch(() => []);
+  // (a tab that hangs does not hold up the lock here)
+  await Promise.race([new Promise((r) => setTimeout(r, 1000)), Promise.all(tabs.filter((tab) => !tab.discarded).map((tab) => api.scripting.executeScript({
+    target: { tabId: tab.id, frameIds: [0] }, world: "MAIN", injectImmediately: true, args: [origins],
+    func: (own) => {
+      if (!own.includes(location.origin)) return;
+      const c = new BroadcastChannel("pz-tabs");
+      c.postMessage({ type: "lock", ext: true });
+      c.close();
+    },
+  }).catch(() => {})))]);
 }
 
 async function signedOut() {
@@ -1681,7 +1741,7 @@ const handlers = {
     // a waiting "Open with" runs only from its own unlock window (openPending)
     return { ok: true };
   },
-  async lock() { await lock(); return { ok: true }; },
+  async lock() { await lock(); await lockPages(); return { ok: true }; },
   async logout() {
     const cur = await settings();
     try {
@@ -1689,6 +1749,7 @@ const handlers = {
       await call(s.server, s.token, "POST", "/api/ext/logout");
     } catch (e) { /* signed out anyway */ }
     await signedOut();
+    await lockPages();
     // the user signed out here: the next sign-in takes the account's key
     // derivation as it is then
     await kdfForget(cur.server, cur.email).catch(() => {});
@@ -1720,10 +1781,12 @@ const handlers = {
     a.resolve({ ok: msg.ok === true, remember: msg.remember === true, use: String(msg.use || "") });
     return { ok: true };
   },
-  async page() {
+  // fresh false: the popup just tried
+  async page(msg) {
     if (!S.keys) return { locked: true };
     armLock();
-    await maybeSync();
+    const old = msg.fresh === false ? null : await syncSoon();
+    if (!S.keys) return { locked: true }; // signed out or locked meanwhile
     const tab = await activeTab();
     const url = await tabURL(tab);
     const p = parse(url);
@@ -1733,7 +1796,7 @@ const handlers = {
     const origin = p && consoleSecure(new URL(p.origin)) ? p.origin : "";
     const active = !!origin && s.consoles.includes(origin);
     const consoleInfo = origin && (active || (tab && await consoleHint(tab))) ? { origin, active } : null;
-    return { url, tab: tab ? tab.id : 0, origin: p ? p.origin : "", older: [...S.older].map(([id, name]) => ({ id, name })), console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
+    return { stale: old, url, tab: tab ? tab.id : 0, origin: p ? p.origin : "", older: [...S.older].map(([id, name]) => ({ id, name })), console: consoleInfo, host: p ? p.hostname : "", secure: p ? p.protocol === "https:" : false, matches: p ? matchesFor(url) : [],
       forms: p && consoleSecure(new URL(p.origin)) ? formItems() : [],
       device, deviceMatches: device ? devicesFor(device) : [], helper: await helperAllowed(),
       pending: await Promise.all(livePending().map(async (x, i) => {
@@ -1787,7 +1850,7 @@ const handlers = {
     if (!(await helperAllowed())) return { ok: false, error: "permission" };
     try { return await api.runtime.sendNativeMessage(HELPER, { v: 1, ping: true }); } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   },
-  async search(msg) { if (!S.keys) return { locked: true }; armLock(); if (msg.fresh) await maybeSync(); return { items: search(msg.q) }; },
+  async search(msg) { if (!S.keys) return { locked: true }; armLock(); const old = msg.fresh ? await syncSoon() : null; if (!S.keys) return { locked: true }; return { items: search(msg.q), stale: old }; },
   // anyHost: the user confirmed in the popup a login of another host or
   // port of this site
   async fill(msg) { return await fill(msg.id, msg.tabId, msg.anyHost === true, String(msg.use || ""), String(msg.target || ""), String(msg.origin || "")); },
@@ -1961,7 +2024,20 @@ const handlers = {
     // missing value over the password; it shows "Opening …" instead
     return { onClipboard: res.copy, copied: copiedOK, clip: S.clipSeconds };
   },
-  async sync() { await sync(true); return { ok: true, count: S.items.size }; },
+  // the Reload button: everything again. stale: why not
+  async sync() {
+    if (!S.keys) return { locked: true };
+    const n = S.locks;
+    armLock();
+    try {
+      await sync(true);
+      return { ok: true, count: S.items.size };
+    } catch (e) {
+      if (e.status === 401 && S.locks === n) await signedOut();
+      if (!S.keys) return { locked: true };
+      return { ok: false, stale: stale(e) };
+    }
+  },
   // a shared vault whose earlier key came back: the user knows why
   async acceptOlder(msg) {
     const id = String(msg.id || "");

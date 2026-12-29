@@ -246,7 +246,27 @@ func newExtFixtureOn(t *testing.T, useTLS bool) *extFixture {
 		}
 	})
 	h := e.srv.Handler()
+	// /harness-sync: how the server answers when the extension wants the vault
+	var failSync atomic.Value
+	mux.HandleFunc("/harness-sync", func(w http.ResponseWriter, r *http.Request) {
+		failSync.Store(r.URL.Query().Get("how"))
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if how, _ := failSync.Load().(string); how != "" && (r.URL.Path == "/api/sync" || r.URL.Path == "/api/revision") {
+			switch how {
+			case "hang":
+				select {
+				case <-r.Context().Done():
+				case <-time.After(9 * time.Second):
+				}
+			case "busy":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":"busy","message":"The server is busy."}`)
+				return
+			}
+			panic(http.ErrAbortHandler)
+		}
 		if failSaves.Load() && r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/items/") {
 			http.Error(w, `{"error":"in trouble"}`, http.StatusBadGateway)
 			return

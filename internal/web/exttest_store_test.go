@@ -155,6 +155,12 @@ user_pref("extensions.webextOptionalPermissionPrompts", false);
 			t.Fatalf("open the popup again: %v", err)
 		}
 		wait(nc.Context, `document.body.innerText.includes("Generator") && !document.body.innerText.includes("Sign in to PassZit")`, "the popup is signed in and unlocked", 15)
+		// 5. one lock for both: the open web vault closes with the extension
+		wait(vault, `!!sessionStorage.length && !document.querySelector("input[type=password]")`, "the web vault is open", 10)
+		if _, err := eval(nc.Context, `(() => { document.getElementById("b-lock").click(); return true; })()`); err != nil {
+			t.Fatal(err)
+		}
+		wait(vault, `!!document.querySelector("main input[type=password], #vault input[type=password]")`, "the lock of the extension locks the web vault", 15)
 		f.result <- []byte(`{"steps":[{"name":"store flow","ok":true}]}`)
 	})
 	if n := f.steps(t); n != 1 {

@@ -202,7 +202,9 @@ logo variant C.
   with a key of the server session). The web vault and the
   extension share one unlock: unlocking one opens the other (the keys are
   checked against the account); a lock or sign-out in the web vault locks the
-  extension, a lock in the extension leaves an open web vault as it is.
+  extension, and the lock button or sign-out of the extension locks the web
+  vault in all tabs of the browser (BroadcastChannel "pz-tabs"). The automatic
+  lock counts for each on its own.
 - Clipboard is cleared after 30 s by default (policy setting; when the browser
   allows it), also after a lock or a sign-out: the time to clear is kept for the tab,
   not the secret.

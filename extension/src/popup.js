@@ -60,6 +60,21 @@ function toast(msg) {
 function errBox() { return el("div", { class: "err", role: "alert", hidden: true }); }
 function showErr(box, e) { box.textContent = e && e.message ? e.message : String(e || ""); box.hidden = !box.textContent; }
 
+// weakAsk shows the question about weaker key derivation in the error box;
+// go runs the sign-in or unlock again with what was agreed to.
+function weakAsk(box, e, go) {
+  showErr(box, e);
+  box.append(el("button", { type: "button", class: "secondary weakgo", onclick: () => go(e.weak) }, t("Use the weaker settings")));
+}
+
+// staleNote says that the list may be old, since when, and why.
+function staleNote(s) {
+  const d = new Date(s.at);
+  const time = d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+  return el("div", { class: "warn stale", role: "alert" }, el("b", { text: s.at ? t("Not refreshed. The list is from %s.", time) : t("Not refreshed.") }), el("div", { text: s.error }),
+    s.network ? el("div", { text: t("If your server uses its own certificate, open the web vault, accept the certificate in the browser, and reload here.") }) : null);
+}
+
 function nextFrame() { return new Promise((r) => setTimeout(r, 30)); }
 
 // ---- screens
@@ -87,7 +102,7 @@ async function start() {
   // the unlock; PassZit then shows the login it would use and asks (unless
   // the user chose not to be asked for that device)
   if (openRequest) { await bg("openPending", { id: openId }).catch(() => {}); window.close(); return; }
-  return showMain(st);
+  return showMain();
 }
 
 const openRequest = new URLSearchParams(location.search).get("unlock") === "open";
@@ -288,8 +303,7 @@ function showSignIn(st) {
     byPassword,
     el("p", { class: "small muted", style: "margin-top:10px" }, t("The browser asks once to allow PassZit to talk to your server.")));
   email.required = false; pw.required = false;
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  const submit = async (accepted) => {
     showErr(err, "");
     if (!byPassword.open) { connect.click(); return; }
     const origin = normServer(server.value);
@@ -303,16 +317,17 @@ function showSignIn(st) {
     go.textContent = t("Deriving the keys from the master password…");
     await nextFrame();
     try {
-      const res = await signIn(origin, email.value.trim(), pw.value, deviceName());
+      const res = await signIn(origin, email.value.trim(), pw.value, deviceName(), accepted);
       pw.value = "";
       if (res.next === "2fa") return showCode(origin, res.pending, res.wrap);
       start();
     } catch (e) {
-      showErr(err, e);
+      if (e.weak) weakAsk(err, e, submit); else showErr(err, e);
       go.disabled = false;
       go.textContent = t("Sign in and unlock");
     }
-  });
+  };
+  form.addEventListener("submit", (ev) => { ev.preventDefault(); submit(); });
   app.replaceChildren(form);
   server.focus();
 }
@@ -356,35 +371,37 @@ function showUnlock(st) {
     el("label", {}, t("Master password"), pw), go,
     // the web vault can unlock with Windows Hello; one unlock opens this too
     el("button", { type: "button", class: "ghost", onclick: () => { openVault(); window.close(); } }, icon("external"), t("Unlock in the web vault (Windows Hello)")));
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  const submit = async (accepted) => {
     showErr(err, "");
     go.disabled = true;
     await nextFrame();
     try {
-      await unlock(pw.value);
+      await unlock(pw.value, accepted);
       pw.value = "";
       start();
     } catch (e) {
       if (e.status === 401) { await saveSettings({ token: "" }); start(); return; }
-      showErr(err, e);
+      if (e.weak) weakAsk(err, e, submit); else { showErr(err, e); pw.select(); }
       go.disabled = false;
-      pw.select();
     }
-  });
+  };
+  form.addEventListener("submit", (ev) => { ev.preventDefault(); submit(); });
   app.replaceChildren(form);
   pw.focus();
 }
 
-async function showMain() {
+// done: what the Reload button came back with.
+async function showMain(done) {
   const tabs = el("div", { class: "tabs" },
     [["site", t("This site")], ["all", t("Search")], ["gen", t("Generator")]].map(([k, label]) => el("button", { type: "button", class: tab === k ? "on" : "", onclick: () => { tab = k; showMain(); } }, label)));
   const body = el("div");
   app.replaceChildren(tabs, body);
   if (tab === "gen") return body.append(generator());
   if (tab === "all") return body.append(searchPane());
-  const p = await bg("page");
+  const p = await bg("page", { fresh: !done });
   if (p.locked) return start();
+  const old = done ? done.stale : p.stale;
+  if (old) body.append(staleNote(old));
   pageHost = p.host || "";
   pageTab = { tabId: p.tab, origin: p.origin };
   const key = await shortcut();
@@ -406,7 +423,16 @@ async function showMain() {
   }
   body.append(el("div", { class: "foot" },
     el("a", { href: "#", onclick: (e) => { e.preventDefault(); openVault(); } }, t("Open the web vault")),
-    el("button", { type: "button", class: "iconbtn", title: t("Reload"), "aria-label": t("Reload"), onclick: async () => { await bg("sync"); showMain(); } }, icon("refresh"))));
+    el("button", { type: "button", class: "iconbtn", title: t("Reload"), "aria-label": t("Reload"), onclick: async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true;
+      b.classList.add("busyic");
+      const r = await bg("sync").catch((e) => ({ stale: { error: e.message, at: 0 } }));
+      if (r.locked) return start();
+      if (tab !== "site") return; // looking at something else meanwhile
+      await showMain(r);
+      if (r.ok) toast(t("The list is up to date."));
+    } }, icon("refresh"))));
   // Enter fills the best one (with the question, if it needs one)
   if (best && !p.pending.length && !(p.older || []).length) { best.focus({ preventScroll: true }); focusedAt = performance.now(); }
 }
@@ -668,6 +694,7 @@ function offer(o) {
 
 function searchPane() {
   const box = el("div");
+  const note = el("div");
   const q = el("input", { type: "search", placeholder: t("Search the vault"), "aria-label": t("Search the vault") });
   const list = el("div");
   let asked = 0, shown = 0;
@@ -685,11 +712,14 @@ function searchPane() {
     list.replaceChildren(itemList(r.items, false, t("Nothing found.")));
   };
   q.addEventListener("input", run);
-  box.append(q, el("div", { style: "height:8px" }), list);
+  box.append(q, el("div", { style: "height:8px" }), note, list);
   setTimeout(() => q.focus(), 0);
   run();
   // what was changed elsewhere since the last look, once it is here
-  bg("search", { q: "", fresh: true }).then(run).catch(() => {});
+  bg("search", { q: "", fresh: true }).then((r) => {
+    if (r.stale) note.replaceChildren(staleNote(r.stale));
+    return run();
+  }).catch(() => {});
   return box;
 }
 

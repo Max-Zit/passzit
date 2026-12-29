@@ -43,8 +43,9 @@ wireLogout();
 check();
 // keys that come later (a new master password on My account)
 window.addEventListener("pz-unlocked", check);
-// a lock in another tab, also when the server did not hear of it
-onTabs((type) => { if (type === "lock") wipe(); });
+// a lock in another tab, also when the server did not hear of it, or in the
+// PassZit extension
+onTabs((type, ext) => { if (type !== "lock") return; const had = hasKeys(); wipe(); if (ext && had) lockNow(); });
 const wakeUp = () => { if (timer && idleLeft() === 0) lock(); };
 // a session ended elsewhere (another device, an administrator): this page
 // shows nothing more of it when somebody looks at it again

@@ -2,7 +2,13 @@
 // background through the same calls as the popup, against a test server,
 // and reports the results to it. Run by internal/web TestExtensionInBrowser.
 import { api, settings, saveSettings, sameServer, hostPattern, hostAllowed } from "../ext.js";
-import { bg, signIn, unlock, kdfUsed } from "../client.js";
+import { bg, signIn as signInReal, unlock as unlockReal, kdfUsed } from "../client.js";
+
+// the test server uses quick, weak key derivation: agreed to, but for the
+// steps about the question itself
+const QUICK = { alg: "argon2id", m: 19 * 1024, t: 2, p: 1 };
+const signIn = (origin, email, pw, device) => signInReal(origin, email, pw, device, QUICK);
+const unlock = (pw) => unlockReal(pw, QUICK);
 
 const q = new URLSearchParams(location.search);
 const extra = +(q.get("extra") || 0) + +(q.get("signs") || 0); // more items, and further sign-ins of one of them
@@ -60,6 +66,48 @@ async function device(body) {
   const r = await fetch(server + "/harness-device", { method: "POST", body: JSON.stringify(body) });
   if (!r.ok) throw new Error("harness-device: " + r.status);
   return r.text();
+}
+
+// reloadSteps: the popup's Reload with a server that works, that is busy and
+// that does not answer.
+async function reloadSteps() {
+  const fail = (how) => fetch(server + "/harness-sync?how=" + how).then((r) => r.text());
+  const until = async (fn, ms) => { for (let i = 0; i < ms / 50; i++) { const v = fn(); if (v) return v; await sleep(50); } return null; };
+  const frame = document.createElement("iframe");
+  frame.src = "/popup.html";
+  frame.style.cssText = "width:360px;height:560px";
+  document.body.append(frame);
+  const $ = (s) => frame.contentDocument && frame.contentDocument.querySelector(s);
+  const click = () => $(".foot .iconbtn").click();
+  await until(() => $(".foot .iconbtn"), 8000);
+  step("popup: no note while the server answers", !$(".stale"));
+  const users = async () => (await bg("search", { q: "" })).items.map((i) => i.username);
+  await device({ sign: "ssh1", set: { username: "just-changed" } });
+  const before = (await users()).includes("just-changed");
+  click();
+  const busy = !!$(".busyic") && $(".foot .iconbtn").disabled;
+  const said = await until(() => $(".toast"), 8000);
+  step("popup: Reload shows that it works and that it is done", busy && !!said && !$(".busyic") && !$(".stale"), busy + " " + (said && said.textContent));
+  step("popup: Reload brings the change", !before && (await users()).includes("just-changed"));
+  for (const how of ["busy", "drop"]) {
+    await fail(how);
+    click();
+    const note = await until(() => !$(".busyic") && $(".stale"), 8000); // (not the one from before)
+    step("popup: Reload says why nothing came (" + how + ")", !!note && !$(".busyic") && !$(".foot .iconbtn").disabled && !/%s|1970/.test(note.textContent) && /\d/.test(note.textContent), note && note.textContent);
+    step("popup: the vault stays usable (" + how + ")", (await users()).includes("just-changed"));
+  }
+  const p = await bg("page");
+  step("opening the popup without the server says so", !!p.stale && p.stale.network && p.stale.at > 0, JSON.stringify(p.stale));
+  // a server that never answers holds the popup up for a moment only
+  await fail("hang");
+  const t0 = performance.now(), h = await bg("page"), ms = Math.round(performance.now() - t0);
+  step("a server that hangs does not hold up the popup", !!h.stale && ms > 3000 && ms < 8000, ms + " ms");
+  await fail("");
+  click();
+  step("popup: the note goes once the server is back", !!(await until(() => $(".toast") && !$(".stale"), 8000)));
+  await device({ sign: "ssh1", set: { username: "bzadmin" } });
+  await bg("sync");
+  frame.remove();
 }
 
 // mode=optional: the extension starts without host permissions, like one
@@ -385,6 +433,11 @@ if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") =
     try { await signIn(server, email, pw + "x", "Harness"); } catch (e) { return e.message; }
     throw new Error("signed in with a wrong password");
   });
+  // the first sign-in here with weaker key derivation than PassZit's own:
+  // asked, and a yes to other settings does not count for these
+  const weak = async (accepted) => { try { await signInReal(server, email, pw, "Harness", accepted); return "signed in"; } catch (e) { return e.weak ? JSON.stringify(e.weak) : e.message; } };
+  const w1 = await weak(), w2 = await weak({ alg: "argon2id", m: 32 * 1024, t: 2, p: 1 });
+  step("weak key derivation at the first sign-in is asked about", w1 === JSON.stringify(QUICK) && w2 === w1 && !(await bg("status")).signedIn, w1 + " " + w2);
   await signIn(server, email, pw, "Harness Chrome");
   const st = await bg("status");
   step("signed in and unlocked", st.signedIn && st.unlocked);
@@ -702,6 +755,16 @@ if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") =
   let open = false;
   for (let i = 0; i < 30 && !open; i++) { await sleep(100); open = (await bg("status")).unlocked; }
   step("unlocking the page unlocks the extension", open);
+  // locking here locks the pages of the server too; the time without use not
+  const heard = () => { window.pzHeard = []; const c = new BroadcastChannel("pz-tabs"); c.onmessage = (e) => window.pzHeard.push(e.data); return true; };
+  await inPage(heard, []);
+  await bg("lock");
+  await sleep(300);
+  const told = await inPage(() => window.pzHeard, []);
+  step("locking the extension tells the pages of the server", told.some((m) => m.type === "lock" && m.ext === true), JSON.stringify(told));
+  await unlock(pw);
+  // the Reload button of the popup: the change comes, and what goes wrong is said
+  await reloadSteps();
   // a MaxZit console (WatchZit) the user added: "Open with" of a device with
   // a saved login is taken by PassZit, others are left to the console
   const consoleSite = server.replace("127.0.0.1", "localhost");

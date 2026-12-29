@@ -288,8 +288,8 @@ function wipeScreen() {
   root.replaceChildren();
 }
 
-onTabs((type) => {
-  if (type === "lock" && S.keys) lock(true);
+onTabs((type, ext) => {
+  if (type === "lock" && S.keys) lock(!ext);
   if (type === "activity" && S.keys) activity(true);
 });
 

@@ -102,7 +102,7 @@ wireStrength();
 wireReveal();
 wireLogout();
 // a lock in a vault tab: this page forgets the keys it read too
-onTabs((type) => { if (type === "lock") { clearKeys(); wipe(); leave(); } });
+onTabs((type, ext) => { if (type === "lock") { if (ext) lockNow(); clearKeys(); wipe(); leave(); } });
 // what works with keys this page has read goes at once, not with the reload
 window.addEventListener("pz-wipe", wipe);
 function wipe() {
