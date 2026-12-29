@@ -17,6 +17,7 @@ import (
 // approved is the held request that runs now (in the context of its replay).
 type approved struct {
 	id              int64
+	by              string // who asked for it
 	state           string
 	action, summary string
 	changes         []store.ApprovalChange
@@ -26,6 +27,10 @@ type approved struct {
 func (a approved) same(h approval) bool {
 	return a.action == h.action && a.summary == h.summary && slices.Equal(a.changes, h.changes)
 }
+
+// errRequesterGone is the result of an approved request of somebody who is no
+// administrator any more.
+const errRequesterGone = "the administrator who asked for it is not an active administrator any more"
 
 // approval is what a sensitive action tells before it may be held: what it
 // does, what it changes, and the state it was decided in.
@@ -252,8 +257,9 @@ func orAny(a, b any) any {
 
 // syncsGroups tells whether groups follow a company directory by name.
 func (s *Server) syncsGroups(ctx context.Context) bool {
-	c, l := s.SSO(ctx), s.LDAP(ctx)
-	return c.Protocol != "" && c.SyncGroups || l.Enabled && l.SyncGroups
+	c, err := s.ssoSettings(ctx)
+	l, lerr := s.ldapSettings(ctx)
+	return err != nil || lerr != nil || c.Protocol != "" && c.SyncGroups || l.Enabled && l.SyncGroups
 }
 
 // approvedRun tells whether this is the replay of a request a second

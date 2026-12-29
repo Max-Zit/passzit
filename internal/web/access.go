@@ -51,6 +51,9 @@ func (s *Server) apiCreateSend(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Your administrator does not allow secret links."))
 		return
 	}
+	if !s.ownActionOK(w, r) {
+		return
+	}
 	var q createSendReq
 	limit := int64(p.MaxFileMB)<<20*4/3 + 4096
 	release, ok := s.upload(w, r, limit)
@@ -118,6 +121,9 @@ func (s *Server) apiSends(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiDeleteSend(w http.ResponseWriter, r *http.Request) {
+	if !s.ownActionOK(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	if err := s.store.DeleteSend(r.Context(), userFrom(r).ID, id); err != nil {
 		s.vaultErr(w, r, err)
@@ -394,6 +400,19 @@ const maxAccessReports = 600
 // emergency access) one user may make per hour.
 const maxRequestMails = 20
 
+// maxOwnActions is how often per hour a user may do what writes a line to the
+// audit log and has no other limit (vaults, secret links, quick unlock).
+const maxOwnActions = 300
+
+// ownActionOK counts such an action; false: refused and answered.
+func (s *Server) ownActionOK(w http.ResponseWriter, r *http.Request) bool {
+	if s.ownActions.allow(userFrom(r).ID, s.now(), maxOwnActions) {
+		return true
+	}
+	s.tooManyRequests(w, r)
+	return false
+}
+
 func (s *Server) tooManyRequests(w http.ResponseWriter, r *http.Request) {
 	apiError(w, http.StatusTooManyRequests, "busy", s.msg(r, "You made many requests in the last hour. Try again later."))
 }
@@ -488,7 +507,11 @@ type approvedKey struct{}
 // needsApproval tells whether an action must wait for a second
 // administrator (the policy is on and there is another active one).
 func (s *Server) needsApproval(r *http.Request) bool {
-	if _, ok := r.Context().Value(approvedKey{}).(approved); ok || !s.policy(r.Context()).FourEyes {
+	if approvedRun(r) {
+		return false
+	}
+	// (rules that cannot be read are not "no four-eyes principle")
+	if p, err := s.policyNow(r.Context()); err == nil && !p.FourEyes {
 		return false
 	}
 	users, err := s.store.Users(r.Context())
@@ -582,7 +605,7 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, back, "This request is no longer waiting.")
 		return
 	}
-	ok, result, page := false, "the administrator who asked for it is not an active administrator any more", []byte(nil)
+	ok, result, page := false, errRequesterGone, []byte(nil)
 	if s.requesterActive(r.Context(), a.RequestedBy) {
 		ok, result, page = s.replayApproved(r, a)
 	}
@@ -615,7 +638,7 @@ func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, re
 		return false, "the stored request cannot be read", nil
 	}
 	body := form.Encode()
-	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, state: a.State, action: a.Action, summary: a.Summary, changes: a.Changes})
+	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, by: a.RequestedBy, state: a.State, action: a.Action, summary: a.Summary, changes: a.Changes})
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, a.Path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// links in the answer and in mails name the address of this console

@@ -218,47 +218,54 @@ type factorReq struct {
 // without a second factor (single sign-on) confirms with the password alone
 // where bare allows it.
 func (s *Server) confirmFactor(w http.ResponseWriter, r *http.Request, q factorReq, what string, bare bool) bool {
+	_, ok := s.confirmFactorHash(w, r, q, what, bare)
+	return ok
+}
+
+// confirmFactorHash is confirmFactor and returns the stored hash the password
+// was checked against.
+func (s *Server) confirmFactorHash(w http.ResponseWriter, r *http.Request, q factorReq, what string, bare bool) (checked string, ok bool) {
 	u, x := userFrom(r), sessionFrom(r)
 	if x.Kind != store.KindWeb {
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Change the second factor in the web vault."))
-		return false
+		return "", false
 	}
 	if !u.TOTPEnabled && !bare {
 		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
-		return false
+		return "", false
 	}
-	if !s.checkCurrent(w, r, q.CurrentAuth) {
-		return false
+	if checked, ok = s.checkCurrentHash(w, r, q.CurrentAuth); !ok {
+		return "", false
 	}
 	if !u.TOTPEnabled {
-		return true
+		return checked, true
 	}
 	if q.Key != nil {
 		ch := s.challenges.take(x.Hash, "confirm", s.now())
 		k, err := s.verifyKey(r, u, *q.Key, ch)
 		if err != nil {
 			s.serverError(w, r, err)
-			return false
+			return "", false
 		}
 		if k == nil {
 			s.guard.fail(r.Context(), clientIP(r), u.Email, what)
 			s.audit(r, "2fa.failed", "user:"+u.Email, "security key refused (%s)", what)
 			apiError(w, http.StatusForbidden, "wrong", s.msg(r, "The security key was not accepted."))
-			return false
+			return "", false
 		}
-		return true
+		return checked, true
 	}
 	res, _, err := s.checkCode(r, u, q.Code, what)
 	if err != nil {
 		s.serverError(w, r, err)
-		return false
+		return "", false
 	}
 	if res != codeRight {
 		s.audit(r, "2fa.failed", "user:"+u.Email, "wrong second-factor code (%s)", what)
 		apiError(w, http.StatusForbidden, "wrong", s.msg(r, res.text()))
-		return false
+		return "", false
 	}
-	return true
+	return checked, true
 }
 
 // apiFactorKeyStart offers a security key instead of a code for confirmFactor.

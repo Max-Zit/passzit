@@ -103,7 +103,7 @@ func TestVaultInBrowser(t *testing.T) {
 	raw := vaultcrypto.Random(20)
 	cur, _ := admin.authKey(admin.email, admin.pw)
 	rw, _ := vaultcrypto.Seal(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryWrap), admin.keys.account, vaultcrypto.AADAccountKey())
-	admin.must("POST", "/api/account/recovery", recoveryReq{CurrentAuth: cur, RecoveryAuth: b64(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryAuth)), RecoveryWrappedKey: rw}, nil)
+	admin.must("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: cur}, RecoveryAuth: b64(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryAuth)), RecoveryWrappedKey: rw}, nil)
 
 	mux := http.NewServeMux()
 	fail := 0

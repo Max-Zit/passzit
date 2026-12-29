@@ -46,6 +46,10 @@ func TestCredentialsInBrowser(t *testing.T) {
 	put(team, from(newLogin("Linked here", "", "", connectTo("rdp", "10.2.2.3")), team, teamAdmin, "Team admin"))
 	put(team, from(newLogin("Linked there", "", "", connectTo("rdp", "10.2.2.4")), other, otherAdmin, "Other admin"))
 	put(team, from(newLogin("Linked to nothing", "", "", connectTo("rdp", "10.2.2.5")), newUUID(), newUUID(), "Lost admin"))
+	// written by another member who knows the id of an item of the own vault
+	put(team, from(newLogin("Planted", "", "", nil, "https://attacker.example"), pv, domain, "Wiki account"))
+	put(team, from(newLogin("Planted copy", "", "", nil, "https://attacker.example"), pv, domain, "Wiki account"))
+	put(team, from(newLogin("Goes along", "", "", connectTo("rdp", "10.2.2.7")), team, teamAdmin, "Team admin"))
 	own := newLogin("Own password", "me", "Own-1", connectTo("ssh", "10.2.2.6"))
 	own["rotation"] = map[string]any{"method": "linux", "days": 30}
 	ownID := put(team, own)
@@ -119,6 +123,21 @@ func TestCredentialsInBrowser(t *testing.T) {
 	l := named(all, "Mine linked")
 	if s := l["source"].(map[string]any); s["kind"] != "personal" || s["item"] != nil || s["name"] != nil {
 		t.Errorf("a link into the own vault went along: %v", s)
+	}
+	// the other way round: a link of the team that leads into the own vault is
+	// no permission there, also in a duplicate; one to another item of the
+	// team stays (and asks)
+	for _, n := range []string{"Planted", "Planted copy (copy)"} {
+		p := named(all, n)
+		if p == nil {
+			t.Fatalf("%s is not there", n)
+		}
+		if s := p["source"].(map[string]any); s["kind"] != "personal" || s["item"] != nil {
+			t.Errorf("%s: a planted link went along: %v", n, s)
+		}
+	}
+	if s := named(all, "Goes along")["source"].(map[string]any); s["item"] != teamAdmin {
+		t.Errorf("the link to an item of the team: %v", s)
 	}
 	// what the user chose is on the server, but nothing of it can be read there
 	data, _, err := e.st.CredChoices(t.Context(), 1)

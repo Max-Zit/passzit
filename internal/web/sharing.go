@@ -55,6 +55,9 @@ func (s *Server) apiCreateVault(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusForbidden, "forbidden", s.msg(r, "Only administrators may create shared vaults."))
 		return
 	}
+	if !s.ownActionOK(w, r) {
+		return
+	}
 	var q createVaultReq
 	if !readJSON(w, r, 8<<10, &q) {
 		return
@@ -74,6 +77,9 @@ type renameVaultReq struct {
 }
 
 func (s *Server) apiRenameVault(w http.ResponseWriter, r *http.Request) {
+	if !s.ownActionOK(w, r) {
+		return
+	}
 	var q renameVaultReq
 	if !readJSON(w, r, 4<<10, &q) {
 		return
@@ -88,6 +94,9 @@ func (s *Server) apiRenameVault(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiDeleteVault(w http.ResponseWriter, r *http.Request) {
+	if !s.ownActionOK(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	if err := s.store.DeleteVault(r.Context(), userFrom(r).ID, id); err != nil {
 		s.sharingErr(w, r, err)
@@ -135,6 +144,10 @@ func (s *Server) apiPutMember(w http.ResponseWriter, r *http.Request) {
 	res, err := s.store.PutMember(r.Context(), u.ID, u.Email, id, q)
 	if err != nil {
 		s.sharingErr(w, r, err)
+		return
+	}
+	if res.Unchanged {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
 	// the rights as stored, not as asked: through a group they come from

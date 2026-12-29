@@ -232,6 +232,27 @@ try {
   await press("Remove");
   await until("one app", () => list() === "My phone");
   step("the app is removed", true);
+  // the recovery key: the second one needs a code too
+  const rec = async (id, code) => {
+    (await until("the button", () => { const b = doc().getElementById(id); return b && !b.hidden && b; })).click();
+    await until("the question", () => doc().querySelector("dialog[open] [name=password]"));
+    type(top().querySelector("[name=password]"), cfg.pw); type(top().querySelector("[name=code]"), code);
+    top().querySelector("button[type=submit]").click();
+  };
+  const now = async () => (await fetch("/drive/code")).text();
+  const rkey = () => { const x = doc().getElementById("rkey-text"); return shown(x) ? x.textContent : ""; };
+  await rec("rkey-new", await now());
+  const key1 = await until("the recovery key", rkey);
+  await rec("rkey-new", "000000");
+  await until("the error", () => { const x = top().querySelector(".flash.err"); return x && !x.hidden && /code is wrong/i.test(x.textContent); });
+  step("no new recovery key with a wrong code", rkey() === key1);
+  await press("Cancel");
+  await rec("rkey-new", await now());
+  await until("another recovery key", () => rkey() && rkey() !== key1);
+  step("a new recovery key", /^[A-Z2-7]{4}(-[A-Z2-7]{4}){7}$/.test(rkey()), rkey().length);
+  await rec("rkey-remove", await now());
+  await until("no recovery key", () => w.location.hash === "#recovery" && doc().getElementById("rkey-new") && !doc().getElementById("rkey-remove"));
+  step("the recovery key is removed", true);
   step("nothing failed on the account page", !errors.length, errors.join(" | "));
 } catch (e) {
   step("driver", false, e && e.stack || e);

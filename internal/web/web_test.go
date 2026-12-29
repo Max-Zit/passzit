@@ -555,10 +555,10 @@ func TestRecoveryAndPasswordChange(t *testing.T) {
 	raw, _ := vaultcrypto.ParseRecoveryKey(rk)
 	ra := b64(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryAuth))
 	rw, _ := vaultcrypto.Seal(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryWrap), admin.keys.account, vaultcrypto.AADAccountKey())
-	if code, _ := admin.do("POST", "/api/account/recovery", recoveryReq{CurrentAuth: b64(vaultcrypto.Random(32)), RecoveryAuth: ra, RecoveryWrappedKey: rw}, nil); code != http.StatusForbidden {
+	if code, _ := admin.do("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: b64(vaultcrypto.Random(32))}, RecoveryAuth: ra, RecoveryWrappedKey: rw}, nil); code != http.StatusForbidden {
 		t.Fatalf("recovery key without the master password: %d", code)
 	}
-	admin.must("POST", "/api/account/recovery", recoveryReq{CurrentAuth: curAuth, RecoveryAuth: ra, RecoveryWrappedKey: rw}, nil)
+	admin.must("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: curAuth}, RecoveryAuth: ra, RecoveryWrappedKey: rw}, nil)
 
 	// change the master password
 	newPw := "Changed-Master-Password-2"

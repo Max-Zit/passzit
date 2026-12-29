@@ -466,11 +466,17 @@ export function onTabs(fn) {
 
 // The sign-out button also forgets the keys of this tab and tells the others:
 // what they show would stay on the screen until they ask the server again.
-export function wireLogout() {
+// before (optional) runs first and may take a moment.
+export function wireLogout(before) {
   const f = document.getElementById("pz-logout");
   if (!f || f.dataset.wired) return;
   f.dataset.wired = "1";
-  f.addEventListener("submit", () => { clearSoon(); clearKeys(); tellTabs("lock"); });
+  f.addEventListener("submit", async (ev) => {
+    clearSoon(); clearKeys(); tellTabs("lock");
+    if (!before) return;
+    ev.preventDefault();
+    try { await before(); } finally { f.submit(); }
+  });
 }
 
 // ---- weaker key derivation than before

@@ -19,7 +19,7 @@ import { initDocs, docField } from "./docs.js";
 import { helloKeys, helloLabel, unlockWithHello } from "./hello.js";
 import { tidyItem, vaultKeyState, vaultKeySeen, signIns, signInData, withSignIn, hasKey } from "./item.js";
 import { sourceOf } from "./creds.js";
-import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, usedBy, tieSources, linkedBy } from "./credui.js";
+import { initCreds, loadChoices, forgetChoices, credentialsFor, sourceControls, sourceText, using, usedBy, tieSources, entering, linkedBy } from "./credui.js";
 import { initSignIns, toolName, toolIcon, TOOLS, kindsOf, kindTag, kindIcon, signInTags, signInName, connectionsOf, sitesOf, usersOf, searchText, choices, loginControls, connectControls, keyControls, newPassword, keepsCode, moreSignIns } from "./signins.js";
 import { initArrange, vaultGrid, holdRender, markBar, refreshMarks, clearMarks, clickItem, dragItem, dragFolder, dropPlace, moveDialog, popMenu, leaveArrange, isPicking, pick, itemBox, folderBox, mark, canMove } from "./arrange.js";
 import { initBulk, cleanUp } from "./bulk.js";
@@ -72,7 +72,12 @@ async function start() {
     exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
   initSignIns({ S, sync, render, saveItem, canEditItem, itemOp, uploadFile, openFile, clearMarks, openGenerator, historyCount, fmtDate, itemName, safeHref, hostOf });
   await loadTexts();
-  wireLogout();
+  // signing out locks the extension too; its bridge needs this page a moment more
+  wireLogout(async () => {
+    if (!extHere) return;
+    window.postMessage({ type: "pz-lock" }, location.origin);
+    await new Promise((r) => setTimeout(r, 200));
+  });
   let keys = null;
   try { keys = await loadKeys(); } catch (e) { showFatal(e.message); return; }
   // one unlock: the PassZit extension of this browser may already be open
@@ -566,12 +571,14 @@ async function saveItem(item, data) {
 
 // moveItem seals an item with the key of another vault and moves it there
 // (its files go with it).
+const cameFrom = new Map(); // item id → the vault this page moved it out of
 async function moveItem(item, toVault, data) {
   const v = S.vaults.get(toVault);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
-  data = tieSources(data, toVault);
+  data = tieSources(entering(data, toVault, item.vault_id, item.data, cameFrom), toVault);
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(toVault, item.id));
   const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision, key_version: v.keyVersion });
+  cameFrom.set(item.id, item.vault_id);
   const saved = Object.assign({}, item, { vault_id: toVault, revision: res.revision, updated_at: new Date().toISOString(), data, key: v.key });
   S.items.set(item.id, saved);
   ownRevision(res.revision);
@@ -1789,7 +1796,7 @@ function renderEditor() {
     const old = e.item && e.item.data;
     // Keep what this editor does not show (for example the TOTP secret of an import).
     let pwChanged = false;
-    const out = Object.assign({}, old || {}, {
+    let out = Object.assign({}, old || {}, {
       type: type.value, name: name.value.trim(), folder: folder.value, favorite: fav.checked, notes: notes.value,
       fields: [...fields.children].map((r) => r.pzField()).filter((f) => f.name || f.value),
       history: old && old.history ? old.history.slice() : [],
@@ -1840,6 +1847,7 @@ function renderEditor() {
     save.disabled = true;
     try {
       const target = vaultSel.value || curVault;
+      if (e.copyOf) out = entering(out, target, e.copyOf.it.vault_id, e.copyOf.it.data);
       let saved = e.item && target !== e.item.vault_id ? await moveItem(e.item, target, out) : await saveItem(e.item || { vault_id: target }, out);
       if (pwChanged) reportUse(saved, "changed");
 
@@ -2174,6 +2182,9 @@ async function runImport(items, skipDupes, into, progress) {
   for (const d of todo) if (d.exportId) newID.set(d.exportId, pz.uuid());
   for (const d of items) if (d.exportId && !newID.has(d.exportId) && here(d)) newID.set(d.exportId, here(d).id);
   const linked = (s) => (s && s.kind === "item" && newID.has(s.item) ? Object.assign({}, s, { item: newID.get(s.item), vault: vaultID }) : s);
+  // (a file may name items of this vault that are not in it)
+  const known = new Set(newID.values());
+  const own = (s) => (s && s.kind === "item" && !known.has(s.item) ? { kind: "personal" } : s);
   for (let i = 0; i < todo.length; i += 200) {
     const batch = [];
     for (const d of todo.slice(i, i + 200)) {
@@ -2183,8 +2194,8 @@ async function runImport(items, skipDupes, into, progress) {
       if (!id || used.has(id)) id = pz.uuid(); // (a file made by hand may name one twice)
       used.add(id);
       delete data.exportId;
-      if (data.source) data.source = linked(data.source);
-      if (Array.isArray(data.logins)) data.logins = data.logins.map((e) => (e.source ? Object.assign({}, e, { source: linked(e.source) }) : e));
+      if (data.source) data.source = own(linked(data.source));
+      if (Array.isArray(data.logins)) data.logins = data.logins.map((e) => (e.source ? Object.assign({}, e, { source: own(linked(e.source)) }) : e));
       const sealed = await pz.sealJSON(key, data, pz.AAD.item(vaultID, id));
       // the server refuses a whole batch for one item over its limit: such
       // an item is left out here and counted instead

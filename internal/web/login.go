@@ -183,6 +183,50 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// adminChangeWait is how long a change of an administrator waits for another
+// one that is under way.
+const adminChangeWait = 20 * time.Second
+
+// adminChange lets one change of an administrator run at a time. Every such
+// handler reads the present state, decides from it (does a second
+// administrator have to approve this?) and writes; two of them at once would
+// decide from what the other one is just replacing. An administrator whose
+// role is being taken away could so write it back. The session, the account
+// and its role are read again once it is this request's turn.
+func (s *Server) adminChange(next http.HandlerFunc) http.HandlerFunc {
+	fresh := s.loadSession(s.requireUser(s.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		// the one who asked for an approved change may have lost the role
+		// since handleApprovalDecide looked
+		if a, ok := r.Context().Value(approvedKey{}).(approved); ok && !s.requesterActive(r.Context(), a.by) {
+			s.redirectErr(w, r, "/approvals", errRequesterGone)
+			return
+		}
+		next(w, r)
+	})))
+	return func(w http.ResponseWriter, r *http.Request) {
+		// the whole form first: a slow sender must not keep the others waiting
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "the form cannot be read", http.StatusBadRequest)
+			return
+		}
+		wait := time.NewTimer(adminChangeWait)
+		defer wait.Stop()
+		select {
+		case s.adminTurn <- struct{}{}:
+			defer func() { <-s.adminTurn }()
+		case <-r.Context().Done():
+			return
+		case <-wait.C:
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, s.msg(r, "Another change is still being saved. Try again in a moment."), http.StatusServiceUnavailable)
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxUser, (*store.User)(nil))
+		ctx = context.WithValue(ctx, ctxSession, (*store.Session)(nil))
+		fresh.ServeHTTP(w, r.WithContext(ctx))
+	}
+}
+
 // safeNext keeps only local paths (no open redirects).
 func safeNext(p string) string {
 	// Browsers drop tabs and newlines from URLs, so "/<TAB>/evil.example"
@@ -359,7 +403,7 @@ type loginReq struct {
 }
 
 type loginResp struct {
-	Next string `json:"next"` // "2fa", "enroll" or "done"
+	Next string `json:"next"` // "2fa", "enroll", "done"; "login": sign in on the sign-in page
 }
 
 func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
@@ -460,7 +504,7 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	// A complete sign-in after single sign-on links the user to that
 	// account of the identity provider (only the first time; later ones
 	// must be the same account).
-	if subject, ok := ssoConfirmation(r, u); ok && subject != "" {
+	if subject, ok := ssoConfirmation(r, u); ok {
 		if err := s.store.LinkSSO(r.Context(), u.ID, subject); errors.Is(err, store.ErrSSOOtherAccount) {
 			s.auditAs(r, u.Email, "login.failed", "user:"+u.Email, "single sign-on with another account of the identity provider refused")
 			apiError(w, http.StatusForbidden, "sso", s.msg(r, string(errSSOOther)))
@@ -592,14 +636,21 @@ func (s *Server) apiEnrollStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, enrollResp{Secret: secret, URI: uri, QR: qr})
 }
 
-// mayEnroll: an account linked to the identity provider sets up an
+// mayEnroll: an account that comes through the identity provider sets up an
 // authenticator app only after the provider confirmed the person. With the
 // master password alone somebody else could add an app of their own and so
 // go around the provider for good. Administrators may (the provider can be
 // down), and the others hear of it (apiEnrollFinish).
 func (s *Server) mayEnroll(w http.ResponseWriter, r *http.Request, u *store.User) bool {
-	c := s.SSO(r.Context())
-	if c.Protocol == "" || !u.SSOLinked || u.IsAdmin() || ssoConfirmed(r, u) {
+	c, err := s.ssoSettings(r.Context())
+	if u.IsAdmin() || ssoConfirmed(r, u) {
+		return true
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return false
+	}
+	if c.Protocol == "" || !u.UsesSSO() {
 		return true
 	}
 	apiError(w, http.StatusForbidden, "sso", s.msg(r, "Sign in with %s first.", c.label()))
@@ -645,12 +696,11 @@ func (s *Server) apiEnrollFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plain, hashed := auth.NewRecoveryCodes()
-	if err := s.store.EnableTOTP(r.Context(), u.ID, secret, step, hashed); err != nil {
-		s.serverError(w, r, err)
+	if err := s.store.EnableTOTP(r.Context(), u.ID, x.Hash, secret, step, hashed); s.sessionRefused(w, r, err) {
 		return
 	}
 	s.auditAs(r, u.Email, "2fa.enable", "user:"+u.Email, "authenticator app set up")
-	if c := s.SSO(r.Context()); c.Protocol != "" && u.SSOLinked && !ssoConfirmed(r, u) {
+	if c := s.SSO(r.Context()); c.Protocol != "" && u.UsesSSO() && !ssoConfirmed(r, u) {
 		s.notifyAdmins(r.Context(), mailText{Subject: "Authenticator app set up without single sign-on",
 			Lines: [][]any{{"The administrator %s set up an authenticator app with the master password only, without %s. If this was not the administrator, reset the two-factor sign-in of the account now.", u.Email, c.label()}}}, "/users")
 	}
@@ -766,6 +816,13 @@ func (s *Server) apiInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u.Email, "user.create", "user:"+u.Email, "account created from the invitation of %s", inv.CreatedBy)
+	// The same conditions as at every sign-in: an invitation is no way around
+	// the identity provider or the directory.
+	if msg := s.directoryCheck(r, u, true); msg != "" {
+		s.flash(w, r, "!"+s.msg(r, "Your account is created.")+" "+msg)
+		writeJSON(w, http.StatusOK, loginResp{Next: "login"})
+		return
+	}
 	s.afterAccount(w, r, u)
 }
 
@@ -902,7 +959,13 @@ func (s *Server) apiRecoverFinish(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
 		return
 	}
+	// (the recovery key and the second factor were right: whoever guessed
+	// codes is out)
+	s.guard.forgetCodes(u.Email)
 	s.revokeTokensAfter(r, u.ID, u.Email)
+	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "Your PassZit master password was changed",
+		Lines: [][]any{{"A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.", clientIP(r)},
+			{"If this was not you, tell your administrator at once."}}}, "/login")
 	s.auditAs(r, u.Email, "recover", "user:"+u.Email, "new master password set with the recovery key; all sessions ended")
 	writeJSON(w, http.StatusOK, loginResp{Next: "login"})
 }
@@ -1139,7 +1202,9 @@ func (g *loginGuard) codesOver(username string) bool {
 	return len(prune(slices.Clone(g.codes[k]), g.now().Add(-24*time.Hour))) >= maxWrongCodes
 }
 
-// forgetCodes: after a new master password or a reset, who guessed is out.
+// forgetCodes: after a recovery or a reset by an administrator, who guessed is
+// out. A new master password alone does not do it: whoever guesses knows the
+// present one and could set it again.
 func (g *loginGuard) forgetCodes(username string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

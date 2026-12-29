@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/max-zit/passzit/internal/auth"
 	"github.com/max-zit/passzit/internal/store"
@@ -137,6 +138,9 @@ func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.revokeTokensAfter(r, u.ID, u.Email)
 	s.audit(r, "password.change", "user:"+u.Email, "master password changed; other sessions ended")
+	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "Your PassZit master password was changed",
+		Lines: [][]any{{"The master password of your PassZit account was changed (from the address %s). All other sessions were signed out.", clientIP(r)},
+			{"If this was not you, tell your administrator at once."}}}, "/login")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -173,30 +177,54 @@ func (s *Server) apiUpgradeKDF(w http.ResponseWriter, r *http.Request) {
 }
 
 type recoveryReq struct {
-	CurrentAuth        string `json:"current_auth"`
+	factorReq
 	RecoveryAuth       string `json:"recovery_auth"`
 	RecoveryWrappedKey string `json:"recovery_wrapped_key"`
 }
 
+// firstRecovery is how long after an account was made its first recovery key
+// needs the master password only: the sign-up offers one right after the
+// second factor was set up.
+const firstRecovery = time.Hour
+
 // apiSetRecovery creates, replaces or (empty values) removes the recovery key.
+// Like the other ways into an account it asks for the second factor, and the
+// user hears of it.
 func (s *Server) apiSetRecovery(w http.ResponseWriter, r *http.Request) {
 	var q recoveryReq
-	if !readJSON(w, r, 2<<10, &q) {
+	if !readJSON(w, r, 64<<10, &q) {
 		return
 	}
-	if !s.checkCurrent(w, r, q.CurrentAuth) {
+	u, x := userFrom(r), sessionFrom(r)
+	var checked string
+	var ok bool
+	if !u.HasRecovery && s.now().Sub(u.CreatedAt) < firstRecovery {
+		checked, ok = s.checkCurrentHash(w, r, q.CurrentAuth)
+	} else {
+		checked, ok = s.confirmFactorHash(w, r, q.factorReq, "recovery key", true)
+	}
+	if !ok {
 		return
 	}
-	u := userFrom(r)
-	if err := s.store.SetRecovery(r.Context(), u.ID, q.RecoveryAuth, q.RecoveryWrappedKey); err != nil {
+	if err := s.store.SetRecovery(r.Context(), u.ID, q.RecoveryAuth, q.RecoveryWrappedKey, x.Hash, checked); err != nil {
+		if errors.Is(err, store.ErrStale) {
+			apiError(w, http.StatusConflict, "stale", s.msg(r, "The master password was changed elsewhere a moment ago. Sign in again."))
+			return
+		}
 		apiError(w, http.StatusBadRequest, "invalid", s.msg(r, storeErr(err)))
 		return
 	}
+	m := mailText{Subject: "A recovery key was made for your PassZit account",
+		Lines: [][]any{{"A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.", clientIP(r)}}}
 	if q.RecoveryAuth == "" {
 		s.audit(r, "recovery.remove", "user:"+u.Email, "recovery key removed")
+		m = mailText{Subject: "The recovery key of your PassZit account was removed",
+			Lines: [][]any{{"The recovery key of your PassZit account was removed (from the address %s).", clientIP(r)}}}
 	} else {
 		s.audit(r, "recovery.set", "user:"+u.Email, "new recovery key created")
 	}
+	m.Lines = append(m.Lines, []any{"If this was not you, change your master password, make a new recovery key and tell your administrator."})
+	s.notifyUser(r.Context(), u.Email, u.Lang, m, "/account#recovery")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

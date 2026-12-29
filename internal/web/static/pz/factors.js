@@ -1,6 +1,7 @@
 // The second factors of the account (My account → Two-factor sign-in): add,
 // name and remove authenticator apps, add and remove security keys. Adding and
-// removing ask for the master password and a factor the account has already.
+// removing ask for the master password and a factor the account has already;
+// so does the recovery key (account.js).
 import { api, t, el, button, icon, showError, nextFrame, myAccount, authFor, loadTexts } from "./common.js";
 import { qrSVG } from "./qr.js";
 import { keysSupported, askKey, registerKey } from "./keys.js";
@@ -40,7 +41,7 @@ const cancel = () => button(t("Cancel"), { class: "ghost", onclick: (ev) => ev.c
 
 // prove asks for the master password and an existing second factor and gives
 // them to send, which makes the change. more: further fields before them.
-function prove(title, text, yes, danger, send, more) {
+export function prove(title, text, yes, danger, send, more) {
   const pw = el("input", { name: "password", type: "password", required: true, autocomplete: "current-password" });
   const code = el("input", { name: "code", autocomplete: "one-time-code", spellcheck: "false", class: "code", maxlength: 40 });
   const useKey = totp && hasKeys && keysSupported() ? button(t("Use a security key"), { class: "secondary", icon: "a-usb" }) : null;
@@ -58,7 +59,7 @@ function prove(title, text, yes, danger, send, more) {
         throw e;
       }
     } else if (totp) proof.code = code.value.trim();
-    try { await send(proof, d); } catch (e) { code.value = ""; throw e; }
+    try { await send(proof, d, pw.value); } catch (e) { code.value = ""; throw e; }
   });
   form.addEventListener("submit", () => go(false));
   if (useKey) useKey.addEventListener("click", () => go(true));

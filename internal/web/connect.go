@@ -301,7 +301,7 @@ func (s *Server) showConnect(w http.ResponseWriter, r *http.Request, status int,
 // connectLife is how many days the tokens last: less when the approver's
 // account belongs to a directory or an identity provider.
 func (s *Server) connectLife(r *http.Request, u *store.User) int {
-	if u.SSOLinked || s.LDAP(r.Context()).Enabled {
+	if l, err := s.ldapSettings(r.Context()); u.UsesSSO() || err != nil || l.Enabled {
 		return connectDaysOther
 	}
 	return connectDays

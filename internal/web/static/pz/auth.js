@@ -49,6 +49,8 @@ function checkNewPassword(f) {
 async function afterPassword(next) {
   if (next === "2fa") { step("2fa"); return; }
   if (next === "enroll") { await showEnroll(); return; }
+  // a new account that signs in another way first (the page says which)
+  if (next === "login") { pending = null; location.replace("/login"); return; }
   if (!pending && acct) { await unlockAfterLogin(); return; } // test servers without a second factor
   await finish();
 }

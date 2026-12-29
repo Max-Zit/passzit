@@ -447,6 +447,9 @@ type MemberResult struct {
 	// TemporaryEnded: the member had temporary rights and the change
 	// ended them.
 	TemporaryEnded bool
+	// Unchanged: the group's access was to be finished, but the user has the
+	// vault in another way by now.
+	Unchanged bool
 }
 
 // PutMember adds a member to a shared vault or changes the rights or end
@@ -509,7 +512,8 @@ func (s *Store) putMember(ctx context.Context, actor int64, actorName, vaultID s
 	var cur string
 	var base *string
 	var until, expires *time.Time
-	err = tx.QueryRow(ctx, `SELECT rights, base_rights, rights_until, expires_at FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, c.UserID).Scan(&cur, &base, &until, &expires)
+	var group *int64
+	err = tx.QueryRow(ctx, `SELECT group_id, rights, base_rights, rights_until, expires_at FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, c.UserID).Scan(&group, &cur, &base, &until, &expires)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if disabled {
@@ -531,6 +535,11 @@ func (s *Store) putMember(ctx context.Context, actor int64, actorName, vaultID s
 		res = MemberResult{Added: true, Rights: c.Rights, ExpiresAt: exp}
 	case err != nil:
 		return res, err
+	case c.GroupID != nil && (group == nil || *group != *c.GroupID):
+		// Added directly (or through another group) since the manager's
+		// browser read the list of who waits: that decision stands. The
+		// group's rights on such a membership would outlive the group.
+		return MemberResult{Rights: cur, Unchanged: true}, nil
 	default:
 		res, err = s.changeMember(ctx, tx, vaultID, c, end, cur, base, until, expires)
 	}

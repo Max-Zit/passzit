@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -118,11 +119,20 @@ func (c *SSOSettings) Validate() error {
 	return nil
 }
 
-// SSO loads the settings.
+// SSO loads the settings to show them or to offer the sign-in. What decides
+// whether somebody may in asks ssoSettings: settings that cannot be read are
+// not "no single sign-on".
 func (s *Server) SSO(ctx context.Context) SSOSettings {
-	var c SSOSettings
-	_ = s.store.GetSetting(ctx, settingSSO, &c)
+	c, err := s.ssoSettings(ctx)
+	if err != nil {
+		s.log.Error("single sign-on settings", "err", err)
+	}
 	return c
+}
+
+func (s *Server) ssoSettings(ctx context.Context) (c SSOSettings, err error) {
+	err = s.store.GetSetting(ctx, settingSSO, &c)
+	return c, err
 }
 
 func (s *Server) openSealed(sealed, purpose string) string {
@@ -841,11 +851,19 @@ func (c *LDAPSettings) Validate() error {
 	return nil
 }
 
-// LDAP loads the settings.
+// LDAP loads the settings to show them (as SSO).
 func (s *Server) LDAP(ctx context.Context) LDAPSettings {
-	c := LDAPSettings{UserFilter: defaultUserFilter, NestedGroups: true}
-	_ = s.store.GetSetting(ctx, settingLDAP, &c)
+	c, err := s.ldapSettings(ctx)
+	if err != nil {
+		s.log.Error("directory settings", "err", err)
+	}
 	return c
+}
+
+func (s *Server) ldapSettings(ctx context.Context) (LDAPSettings, error) {
+	c := LDAPSettings{UserFilter: defaultUserFilter, NestedGroups: true}
+	err := s.store.GetSetting(ctx, settingLDAP, &c)
+	return c, err
 }
 
 type ldapAccount struct {
@@ -857,6 +875,17 @@ type ldapAccount struct {
 }
 
 var errNotInDirectory = errors.New("not found in the directory")
+
+// adExpired reads accountExpires of Active Directory: steps of 100 ns since
+// 1601; 0, the largest number and no value mean never.
+func adExpired(v string, now time.Time) bool {
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 || n == math.MaxInt64 {
+		return false
+	}
+	const unix1601 = 11644473600 // seconds from 1601 to 1970
+	return !now.Before(time.Unix(n/1e7-unix1601, 0))
+}
 
 // ldapLookup finds an account by e-mail address with the service account.
 func ldapLookup(c LDAPSettings, bindPassword, email string) (*ldapAccount, error) {
@@ -883,7 +912,7 @@ func ldapLookup(c LDAPSettings, bindPassword, email string) (*ldapAccount, error
 	}
 	filter := strings.ReplaceAll(c.UserFilter, "{email}", ldap.EscapeFilter(email))
 	res, err := conn.Search(ldap.NewSearchRequest(c.BaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 15, false, filter,
-		[]string{"memberOf", "userAccountControl", "nsAccountLock", "pwdAccountLockedTime"}, nil))
+		[]string{"memberOf", "userAccountControl", "accountExpires", "nsAccountLock", "pwdAccountLockedTime"}, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -894,6 +923,9 @@ func ldapLookup(c LDAPSettings, bindPassword, email string) (*ldapAccount, error
 	a := &ldapAccount{DN: e.DN, Groups: e.GetAttributeValues("memberOf")}
 	if uac, err := strconv.Atoi(e.GetAttributeValue("userAccountControl")); err == nil && uac&2 != 0 {
 		a.Disabled = true // Active Directory: ACCOUNTDISABLE
+	}
+	if adExpired(e.GetAttributeValue("accountExpires"), time.Now()) {
+		a.Disabled = true // Active Directory: the end date is over
 	}
 	if strings.EqualFold(e.GetAttributeValue("nsAccountLock"), "true") || e.GetAttributeValue("pwdAccountLockedTime") != "" {
 		a.Disabled = true // 389 Directory Server, OpenLDAP ppolicy
@@ -922,10 +954,21 @@ func ldapLookup(c LDAPSettings, bindPassword, email string) (*ldapAccount, error
 // returns a message for the user when the sign-in must stop.
 func (s *Server) directoryCheck(r *http.Request, u *store.User, web bool) string {
 	ctx := r.Context()
-	if c := s.SSO(ctx); web && c.Protocol != "" && c.Required && u.Role != store.RoleAdmin && !ssoConfirmed(r, u) {
-		return translate(s.lang(r, nil), "Sign in with %s first.", c.label())
+	sso, err := s.ssoSettings(ctx)
+	c, lerr := s.ldapSettings(ctx)
+	if err = errors.Join(err, lerr); err != nil {
+		// Unknown is not "nothing is required". Administrators may, as when
+		// the directory cannot be reached.
+		s.log.Error("company sign-in settings", "user", u.Email, "err", err)
+		if u.Role == store.RoleAdmin {
+			return ""
+		}
+		return translate(s.lang(r, nil), "The server had a problem. Try again.")
 	}
-	if c := s.SSO(ctx); web && c.Protocol != "" && c.SyncGroups && ssoConfirmed(r, u) {
+	if web && sso.Protocol != "" && sso.Required && u.Role != store.RoleAdmin && !ssoConfirmed(r, u) {
+		return translate(s.lang(r, nil), "Sign in with %s first.", sso.label())
+	}
+	if web && sso.Protocol != "" && sso.SyncGroups && ssoConfirmed(r, u) {
 		if groups, ok := s.ssoGroups.of(r, u.ID); ok {
 			if s.syncGroups(r, u, groups) {
 				s.ssoGroups.used(r, u.ID)
@@ -934,7 +977,6 @@ func (s *Server) directoryCheck(r *http.Request, u *store.User, web bool) string
 			}
 		}
 	}
-	c := s.LDAP(ctx)
 	if !c.Enabled {
 		return ""
 	}
@@ -1026,7 +1068,11 @@ func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
-	old := s.SSO(r.Context())
+	old, err := s.ssoSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	c := SSOSettings{Protocol: r.PostFormValue("protocol"), Label: strings.TrimSpace(r.PostFormValue("label")), Issuer: strings.TrimSpace(r.PostFormValue("issuer")),
 		ClientID: strings.TrimSpace(r.PostFormValue("client_id")), ClientSecret: old.ClientSecret, MetadataURL: strings.TrimSpace(r.PostFormValue("metadata_url")),
 		MetadataXML: strings.TrimSpace(r.PostFormValue("metadata_xml")), CACert: strings.TrimSpace(r.PostFormValue("ca_cert")), SPKey: old.SPKey, SPCert: old.SPCert,
@@ -1073,8 +1119,7 @@ func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, "/settings/directory", "Saved.")
 }
 
-func (s *Server) ldapFromForm(r *http.Request) LDAPSettings {
-	old := s.LDAP(r.Context())
+func (s *Server) ldapFromForm(r *http.Request, old LDAPSettings) LDAPSettings {
 	c := LDAPSettings{Enabled: r.PostFormValue("enabled") == "1", URL: strings.TrimSpace(r.PostFormValue("url")), StartTLS: r.PostFormValue("starttls") == "1",
 		CACert: strings.TrimSpace(r.PostFormValue("ca_cert")), BindDN: strings.TrimSpace(r.PostFormValue("bind_dn")), BindPassword: old.BindPassword,
 		BaseDN: strings.TrimSpace(r.PostFormValue("base_dn")), UserFilter: strings.TrimSpace(r.PostFormValue("user_filter")),
@@ -1089,7 +1134,12 @@ func (s *Server) ldapFromForm(r *http.Request) LDAPSettings {
 }
 
 func (s *Server) handleLDAPSave(w http.ResponseWriter, r *http.Request) {
-	old, c := s.LDAP(r.Context()), s.ldapFromForm(r)
+	old, err := s.ldapSettings(r.Context())
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	c := s.ldapFromForm(r, old)
 	// the saved password goes only where it was given for
 	if r.PostFormValue("bind_password") == "" && old.BindPassword != "" && (c.URL != old.URL || c.StartTLS != old.StartTLS || c.CACert != old.CACert || c.BindDN != old.BindDN) {
 		s.redirectErr(w, r, "/settings/directory", errSecretMoved)

@@ -84,6 +84,9 @@ func (s *Server) apiUsedUnlockKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
+	if !s.ownActionOK(w, r) {
+		return
+	}
 	if err := s.store.UseUnlockKey(r.Context(), u.ID, r.PathValue("id")); err != nil {
 		apiError(w, http.StatusNotFound, "not_found", s.msg(r, "Not found."))
 		return

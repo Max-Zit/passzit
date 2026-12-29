@@ -215,6 +215,17 @@ try {
   type(d.querySelector("[name=vault]"), [...d.querySelectorAll("[name=vault] option")].find((o) => o.textContent === "Team").value);
   await press("Save");
   await gone("saved");
+  // items of the team go into the own vault
+  const mineID = "My vault";
+  for (const [n, how] of [["Planted", "Edit"], ["Goes along", "Edit"], ["Planted copy", "Duplicate"]]) {
+    click(nav("Team"));
+    await until("the team vault", () => row(n));
+    if (how === "Edit") await label("Edit", () => row(n)); else { await details(n); await press("Duplicate"); }
+    d = await until("the editor", () => doc().querySelector("dialog[open] .veditor"));
+    type(d.querySelector("[name=vault]"), [...d.querySelectorAll("[name=vault] option")].find((o) => o.textContent === mineID).value);
+    await press("Save");
+    await gone("saved");
+  }
   step("no script errors", !errors.length, errors.join(" | "));
 
   // the rules by themselves

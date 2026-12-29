@@ -79,10 +79,16 @@ func checkSAMLXML(b []byte) error {
 	}
 }
 
+// maxSAMLResponse is far more than an answer about one person needs.
+const maxSAMLResponse = 1 << 20
+
 // checkSAMLResponse checks a decoded SAMLResponse, and the plaintext of
 // every encrypted assertion in it (decrypted with the console's SAML key,
 // as the library does).
 func checkSAMLResponse(raw []byte, key crypto.Signer) error {
+	if len(raw) > maxSAMLResponse {
+		return samlErr("SAML response larger than 1 MB")
+	}
 	if err := checkSAMLXML(raw); err != nil {
 		return err
 	}
@@ -90,7 +96,13 @@ func checkSAMLResponse(raw []byte, key crypto.Signer) error {
 	if err := doc.ReadFromBytes(raw); err != nil {
 		return fmt.Errorf("SAML response is not valid XML: %w", err)
 	}
-	for _, enc := range doc.FindElements("//EncryptedAssertion") {
+	// Anybody can send this, and each one costs a private key operation before
+	// a signature is looked at. A sign-in has one.
+	list := doc.FindElements("//EncryptedAssertion")
+	if len(list) > 1 {
+		return samlErr("SAML response with more than one encrypted assertion")
+	}
+	for _, enc := range list {
 		data := enc.FindElement("./EncryptedData")
 		if data == nil {
 			return errSAMLShape

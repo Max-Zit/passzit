@@ -175,7 +175,10 @@ rows before the new version is installed. A server with users never makes a new 
   that is being started.
 - **Four-eyes:** an administrator action takes its values from the form alone
   (a query is refused), the held form is kept sealed, and at the approval it
-  must give exactly the change that was shown.
+  must give exactly the change that was shown. Changes of administrators take
+  turns (`adminChange`): session, role and present state are read again when
+  it is a request's turn, so one under way cannot undo another one. Settings
+  that cannot be read count as strict, not as absent.
 - **E-mail notifications** over SMTP (adapted from BackupZit): administrators
   get mail about the server (certificate renewal, console backups, four-eyes
   requests), users about what concerns them (invitations, emergency access,
@@ -197,8 +200,9 @@ logo variant C.
   can set a lock time; the last activity in any PassZit tab of the browser
   counts, on every page. Keys live only in memory (between two pages sealed
   with a key of the server session). The web vault and the
-  extension share one unlock: unlocking or locking one does the same to the
-  other (the keys are checked against the account).
+  extension share one unlock: unlocking one opens the other (the keys are
+  checked against the account); a lock or sign-out in the web vault locks the
+  extension, a lock in the extension leaves an open web vault as it is.
 - Clipboard is cleared after 30 s by default (policy setting; when the browser
   allows it), also after a lock or a sign-out: the time to clear is kept for the tab,
   not the secret.

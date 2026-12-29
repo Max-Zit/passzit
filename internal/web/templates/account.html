@@ -45,11 +45,8 @@
   {{if .User.HasRecovery}}<p><span class="badge ok"><i></i>{{.T "A recovery key is set up."}}</span></p>
   {{else}}<div class="callout warn">{{template "icon" "alert"}}<div>{{.T "You have no recovery key. If you forget the master password, your vault is lost for good."}}</div></div>{{end}}
   <p class="muted">{{.T "The recovery key lets you set a new master password when you forgot the old one. Making a new key replaces the old one."}}</p>
-  <form class="stack" id="f-recovery">
-    <label>{{.T "Current master password"}}<input type="password" name="current" required autocomplete="current-password"></label>
-    <div class="row"><button class="primary" name="op" value="new">{{if .User.HasRecovery}}{{.T "Make a new recovery key"}}{{else}}{{.T "Make a recovery key"}}{{end}}</button>
-    {{if .User.HasRecovery}}<button class="ghost" name="op" value="remove" data-ask="{{.T "Remove the recovery key? Without it, a forgotten master password cannot be replaced."}}">{{.T "Remove the recovery key"}}</button>{{end}}</div>
-  </form>
+  <div class="row"><button type="button" class="primary" id="rkey-new" hidden>{{if .User.HasRecovery}}{{.T "Make a new recovery key"}}{{else}}{{.T "Make a recovery key"}}{{end}}</button>
+  {{if .User.HasRecovery}}<button type="button" class="ghost" id="rkey-remove" hidden>{{.T "Remove the recovery key"}}</button>{{end}}</div>
   <div id="rkey-show" hidden>
     <p class="rkey mono" id="rkey-text"></p>
     <p class="row"><button type="button" class="secondary" data-copy="#rkey-text" data-secret>{{template "icon" "copy"}}{{.T "Copy"}}</button><button type="button" class="secondary" id="rkey-print">{{template "icon" "file"}}{{.T "Print"}}</button></p>
@@ -70,7 +67,7 @@
 <section class="panel" id="2fa" data-totp="{{if .User.TOTPEnabled}}1{{end}}" data-keys="{{len .Data.Keys}}">
   <h2>{{template "icon" "shield"}}{{.T "Two-factor sign-in"}}</h2>
   {{if .User.TOTPEnabled}}<p class="muted">{{.T "At sign-in, a code of any of these apps or one of these security keys is enough. Add your other phone or a tablet too: then a lost phone does not lock you out."}}</p>
-  {{else if .User.SSOLinked}}<p class="muted">{{.T "You sign in through your company and have no authenticator app in PassZit. The command line and extensions that are not connected from the web vault need one. You sign in once more, then PassZit shows the code to scan."}}</p>
+  {{else if .User.UsesSSO}}<p class="muted">{{.T "You sign in through your company and have no authenticator app in PassZit. The command line and extensions that are not connected from the web vault need one. You sign in once more, then PassZit shows the code to scan."}}</p>
   <p><a class="btn secondary" href="/login/sso?authenticator=1">{{.T "Set up an authenticator app"}}</a></p>{{end}}
   {{if or .Data.Apps .Data.Keys}}<ul class="factors">
     {{range .Data.Apps}}{{$name := or .Name ($.T "Authenticator app")}}<li><i data-art="a-phone"></i>

@@ -229,6 +229,29 @@ export function tieSources(data, vaultID) {
   return out;
 }
 
+// entering makes the data of an item fit another vault it moves or is copied
+// to (from: the vault it was in, "" for a file; was: its data there). Inside
+// one vault a link to credentials needs no question, because whoever could
+// write it can read them. That is not so for a link somebody wrote in the
+// other vault: one that leads into the vault it enters now, or to nothing this
+// user can open, gives way to "credentials the user chooses". A link the user
+// chose just now (it is not in was) stays, and so does one to an item that
+// came the same way (came: item id → the vault it was in before).
+export function entering(data, vaultID, from, was, came) {
+  if (!data || from === vaultID) return data;
+  const old = new Set(signIns(was || data).map((s) => sourceOf(s.data)).filter((s) => s && s.kind === "item").map((s) => refOf(s.item, s.sign)));
+  const cut = (s) => {
+    if (!s || s.kind !== "item" || !old.has(refOf(s.item, s.sign))) return s;
+    const it = C.S.items.get(s.item);
+    if (it && (it.vault_id !== vaultID || (from && came && came.get(s.item) === from))) return s;
+    return { kind: "personal" };
+  };
+  const out = Object.assign({}, data);
+  if (data.source) out.source = cut(data.source);
+  if (Array.isArray(data.logins)) out.logins = data.logins.map((e) => (e && e.source ? Object.assign({}, e, { source: cut(e.source) }) : e));
+  return out;
+}
+
 // relink points the items that take their credentials from a merged one to
 // their new place: moved maps a reference to the reference it has now. The
 // merged items themselves (skip) are left out. Without an answer of the

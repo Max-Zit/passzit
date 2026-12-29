@@ -497,7 +497,7 @@ func TestRecoveryEndsWithChange(t *testing.T) {
 	setKey := func(raw []byte) {
 		cur, _ := bob.authKey(bob.email, bob.pw)
 		rw, _ := vaultcrypto.Seal(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryWrap), bob.keys.account, vaultcrypto.AADAccountKey())
-		bob.must("POST", "/api/account/recovery", recoveryReq{CurrentAuth: cur, RecoveryAuth: b64(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryAuth)), RecoveryWrappedKey: rw}, nil)
+		bob.must("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: cur}, RecoveryAuth: b64(vaultcrypto.Derive(raw, vaultcrypto.InfoRecoveryAuth)), RecoveryWrappedKey: rw}, nil)
 	}
 	setKey(raw)
 	keys := func() store.Keys {

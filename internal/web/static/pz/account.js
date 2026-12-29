@@ -1,8 +1,11 @@
 // My account: change the master password, make or remove the recovery
-// key. Both need the current master password; the keys are re-wrapped
+// key. Both need the current master password (the recovery key the second
+// factor too); the keys are re-wrapped
 // here in the browser.
 import * as pz from "./crypto.js";
-import { api, t, loadTexts, showError, nextFrame, confirmBox, unlockWithPassword, authFor, myAccount, kdfKeep, saveKeys, loadKeys, wireStrength, wireReveal, wireLogout, copy, onTabs, clearKeys } from "./common.js";
+import { api, t, loadTexts, showError, nextFrame, confirmBox, unlockWithPassword, myAccount, kdfKeep, saveKeys, loadKeys, wireStrength, wireReveal, wireLogout, copy, onTabs, clearKeys } from "./common.js";
+// Two-factor sign-in: the apps and keys of the account
+import { prove } from "./factors.js";
 
 await loadTexts();
 const errBox = document.getElementById("pz-error");
@@ -58,28 +61,27 @@ wire("f-password", async (f) => {
   ok(t("Master password changed. Your other sessions were signed out."));
 });
 
-wire("f-recovery", async (f, op) => {
-  const acct = await myAccount();
-  if (op === "remove") {
-    const auth = await authFor(acct, f.current.value);
-    await api("POST", "/api/account/recovery", { current_auth: auth, recovery_auth: "", recovery_wrapped_key: "" });
+const makeKey = document.getElementById("rkey-new"), removeKey = document.getElementById("rkey-remove");
+if (makeKey) {
+  makeKey.hidden = false;
+  makeKey.addEventListener("click", () => prove(makeKey.textContent, t("First confirm that it is you."), makeKey.textContent, false, async (proof, d, pw) => {
+    const opened = await unlockWithPassword(await myAccount(), pw).catch(() => { throw new Error(t("The current master password is wrong.")); });
+    const key = pz.newRecoveryKey();
+    await api("POST", "/api/account/recovery", Object.assign(proof, await pz.recoveryBundle(key, opened.keys.accountKey)));
+    d.close();
+    document.getElementById("rkey-text").textContent = key;
+    document.getElementById("rkey-show").hidden = false;
+    ok(t("New recovery key saved. Store it now — it is shown only once."));
+  }));
+}
+if (removeKey) {
+  removeKey.hidden = false;
+  removeKey.addEventListener("click", () => prove(removeKey.textContent, t("Remove the recovery key? Without it, a forgotten master password cannot be replaced."), removeKey.textContent, true, async (proof) => {
+    await api("POST", "/api/account/recovery", Object.assign(proof, { recovery_auth: "", recovery_wrapped_key: "" }));
+    location.hash = "recovery";
     location.reload();
-    return;
-  }
-  let opened;
-  try {
-    opened = await unlockWithPassword(acct, f.current.value);
-  } catch (e) {
-    throw new Error(t("The current master password is wrong."));
-  }
-  const key = pz.newRecoveryKey();
-  const bundle = await pz.recoveryBundle(key, opened.keys.accountKey);
-  await api("POST", "/api/account/recovery", Object.assign({ current_auth: opened.auth }, bundle));
-  f.reset();
-  document.getElementById("rkey-text").textContent = key;
-  document.getElementById("rkey-show").hidden = false;
-  ok(t("New recovery key saved. Store it now — it is shown only once."));
-});
+  }));
+}
 
 const pb = document.getElementById("rkey-print");
 if (pb) pb.addEventListener("click", () => {
@@ -124,9 +126,6 @@ function leave() {
     if (box && keys && keys.publicKey) box.textContent = await pz.fingerprint(keys.publicKey);
   } catch (e) { /* locked */ }
 })();
-
-// Two-factor sign-in: the apps and keys of the account
-import "./factors.js";
 
 // Quick unlock with Windows Hello (a passkey of this device)
 import("./hello.js").then(async ({ helloSupported, setupHello }) => {

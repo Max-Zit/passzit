@@ -43,6 +43,8 @@ type Server struct {
 	codeLocks   [64]sync.Mutex // see tryCode
 	sso         ssoCache
 	mux         *http.ServeMux
+	// adminTurn: one change of an administrator at a time (adminChange).
+	adminTurn chan struct{}
 
 	// Certs serves the console certificate (self-signed or trusted).
 	Certs *Certs
@@ -88,6 +90,9 @@ type Server struct {
 	accessReports rateCounter
 	// what clients report for the audit log; importsMore: that there were more
 	exports, imports, importsMore rateCounter
+	// ownActions limits what else a user can do over and over that writes a
+	// line to the audit log each time.
+	ownActions rateCounter
 	// requestMails and emergencyMails limit the requests of a user that
 	// send e-mails.
 	requestMails, emergencyMails rateCounter
@@ -104,7 +109,7 @@ func New(ctx context.Context, st *store.Store, log *slog.Logger) (*Server, error
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{store: st, log: log, tmpl: t, now: time.Now, Version: "dev"}
+	s := &Server{store: st, log: log, tmpl: t, now: time.Now, Version: "dev", adminTurn: make(chan struct{}, 1)}
 	st.SetItemQuota(func(ctx context.Context) int64 { return int64(s.policy(ctx).ItemsMB) << 20 })
 	s.guard = newLoginGuard(st, func() time.Time { return s.now() })
 	n, err := s.Network(ctx)
@@ -406,6 +411,13 @@ func (p Policy) Validate() error {
 }
 
 func (s *Server) policy(ctx context.Context) Policy {
+	p, _ := s.policyNow(ctx)
+	return p
+}
+
+// policyNow is policy and tells when the rules could not be read (it gives
+// the defaults then).
+func (s *Server) policyNow(ctx context.Context) (Policy, error) {
 	p := DefaultPolicy
 	err := s.store.GetSetting(ctx, settingPolicy, &p)
 	if p.HistoryCount == 0 {
@@ -414,10 +426,13 @@ func (s *Server) policy(ctx context.Context) Policy {
 	if p.ItemsMB == 0 {
 		p.ItemsMB = DefaultPolicy.ItemsMB
 	}
-	if err != nil || p.Validate() != nil {
-		return DefaultPolicy
+	if err == nil {
+		err = p.Validate()
 	}
-	return p
+	if err != nil {
+		return DefaultPolicy, err
+	}
+	return p, nil
 }
 
 // clientPrefs are the effective lock and clipboard times of a user.
@@ -487,7 +502,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/ext/login/2fa", s.apiExtLogin2FA)
 
 	app := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireUser(h)) }
-	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireUser(s.requireAdmin(h))) }
+	// Changes of administrators run one after the other (adminChange).
+	// adminLong is for what may take long (other servers, the root helper, a
+	// download) and saves nothing that such a decision depends on, or takes
+	// its turn itself.
+	adminLong := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireUser(s.requireAdmin(h))) }
+	admin := func(pattern string, h http.HandlerFunc) {
+		if !strings.HasPrefix(pattern, "GET ") {
+			h = s.adminChange(h)
+		}
+		adminLong(pattern, h)
+	}
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireAPIUser(h)) }
 
 	app("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/vault", http.StatusFound) })
@@ -588,7 +613,7 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /users/{id}/reset-sso", s.handleUserResetSSO)
 	admin("POST /users/{id}/delete", s.handleUserDelete)
 	admin("GET /approvals", s.handleApprovals)
-	admin("POST /approvals/{id}/{decision}", s.handleApprovalDecide)
+	adminLong("POST /approvals/{id}/{decision}", s.handleApprovalDecide)
 	admin("GET /groups", s.handleGroups)
 	admin("GET /groups/{id}", s.handleGroup)
 	admin("POST /groups/{id}", s.handleGroupSave)
@@ -602,30 +627,30 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /settings/network", s.handleNetwork)
 	admin("POST /settings/network", s.handleNetworkSave)
 	admin("GET /settings/certificate", s.handleCertificate)
-	admin("POST /settings/certificate", s.handleCertificateSave)
-	admin("POST /settings/certificate/renew", s.handleCertificateRenew)
+	adminLong("POST /settings/certificate", s.handleCertificateSave)
+	adminLong("POST /settings/certificate/renew", s.handleCertificateRenew)
 	admin("GET /settings/email", s.handleEmail)
 	admin("POST /settings/email", s.handleEmailSave)
-	admin("POST /settings/email/test", s.handleEmailTest)
+	adminLong("POST /settings/email/test", s.handleEmailTest)
 	admin("GET /settings/version", s.handleVersion)
-	admin("POST /settings/version/check", s.handleVersionCheck)
-	admin("POST /settings/version/install", s.handleVersionInstall)
+	adminLong("POST /settings/version/check", s.handleVersionCheck)
+	adminLong("POST /settings/version/install", s.handleVersionInstall)
 	admin("POST /settings/version/settings", s.handleVersionSettings)
 	admin("POST /settings/version/hide-notice", s.handleUpdateNoticeHide)
-	admin("POST /settings/timezone", s.handleTimeZone)
-	admin("POST /settings/restart", s.handleRestart)
-	admin("POST /settings/server-network", s.handleServerNetwork)
+	adminLong("POST /settings/timezone", s.handleTimeZone)
+	adminLong("POST /settings/restart", s.handleRestart)
+	adminLong("POST /settings/server-network", s.handleServerNetwork)
 	admin("GET /settings/directory", s.handleDirectory)
 	admin("POST /settings/directory/sso", s.handleSSOSave)
 	admin("POST /settings/directory/ldap", s.handleLDAPSave)
-	admin("POST /settings/directory/ldap/test", s.handleLDAPTest)
+	adminLong("POST /settings/directory/ldap/test", s.handleLDAPTest)
 	admin("GET /settings/backup", s.handleBackupSettings)
 	admin("POST /settings/backup", s.handleBackupSave)
-	admin("POST /settings/backup/run", s.handleBackupRun)
-	admin("POST /settings/backup/test", s.handleBackupTest)
+	adminLong("POST /settings/backup/run", s.handleBackupRun)
+	adminLong("POST /settings/backup/test", s.handleBackupTest)
 	admin("POST /settings/backup/delete", s.handleBackupDelete)
 	admin("GET /settings/backup/file/{name}", s.handleBackupFile)
-	admin("POST /settings/backup/file/{name}", s.handleBackupDownload)
+	adminLong("POST /settings/backup/file/{name}", s.handleBackupDownload)
 	admin("GET /settings/security", s.handleSecurity)
 	admin("POST /settings/security", s.handleSecuritySave)
 	admin("POST /settings/security/unblock", s.handleUnblock)

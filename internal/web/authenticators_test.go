@@ -317,7 +317,9 @@ func TestRecoveryStateSeesApps(t *testing.T) {
 	ctx := context.Background()
 	u, _ := e.st.UserByEmail(ctx, admin.email)
 	rec := b64(vaultcrypto.Random(32))
-	if err := e.st.SetRecovery(ctx, u.ID, rec, b64(append([]byte{vaultcrypto.Version}, vaultcrypto.Random(60)...))); err != nil {
+	cur, _ := admin.authKey(admin.email, admin.pw)
+	checked, _, _ := e.st.VerifyAuth(ctx, u.ID, cur)
+	if err := e.st.SetRecovery(ctx, u.ID, rec, b64(append([]byte{vaultcrypto.Version}, vaultcrypto.Random(60)...)), "", checked); err != nil {
 		t.Fatal(err)
 	}
 	state := func() string {
@@ -529,7 +531,11 @@ func TestKeysNeedAnApp(t *testing.T) {
 	if st, _ := c.do("POST", "/api/account/keys/start", factorReq{CurrentAuth: cur}, nil); st != http.StatusConflict {
 		t.Fatalf("a key without an app: %d", st)
 	}
-	if err := e.st.EnableTOTP(ctx, u.ID, "JBSWY3DPEHPK3PXP", 1, []string{}); err != nil {
+	_, wait, err := e.st.CreateSession(ctx, u.ID, store.StageMFA, time.Minute, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.EnableTOTP(ctx, u.ID, wait.Hash, "JBSWY3DPEHPK3PXP", 1, []string{}); err != nil {
 		t.Fatal(err)
 	}
 	if keys, _ := e.st.SecurityKeys(ctx, u.ID); len(keys) != 0 {

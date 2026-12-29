@@ -31,7 +31,7 @@
   {{end}}
   {{if .Data.Held}}<div class="callout warn mt">{{template "icon" "alert"}}<div>{{.T "%d shared vault(s) have no manager since the company directory took this person out of a group. PassZit holds the key: put the person back into a group with access to those vaults, then make another member a manager too." .Data.Held}}</div></div>{{end}}
   {{if .Data.Invites}}<p class="small muted mt">{{.T "%d open invitation(s) of this administrator end when the account is disabled, deleted or no administrator any more." .Data.Invites}}</p>{{end}}
-  {{if .Data.U.SSOLinked}}
+  {{if .Data.U.UsesSSO}}
   <form method="post" action="/users/{{.Data.U.ID}}/reset-sso" class="mt" data-confirm="{{.T "Reset the single sign-on link of this user?"}}">
     <button class="secondary">{{.T "Reset the single sign-on link"}}</button> <small class="muted">{{.T "When the user's account at the identity provider was replaced. The next single sign-on links the account again."}}</small>
   </form>

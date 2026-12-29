@@ -40,7 +40,10 @@ type User struct {
 	Prefs       Prefs
 	HasRecovery bool
 	// SSOLinked: single sign-on is bound to one account of the identity provider.
-	SSOLinked   bool
+	SSOLinked bool
+	// SSOUsed: the user signed in through the identity provider before (also
+	// without a lasting name to link to).
+	SSOUsed     bool
 	Revision    int64
 	CreatedAt   time.Time
 	PasswordAt  time.Time
@@ -57,6 +60,9 @@ type Prefs struct {
 	// ClipboardSeconds clears copied passwords (0 = the default).
 	ClipboardSeconds int `json:"clipboard_seconds,omitempty"`
 }
+
+// UsesSSO tells whether the user comes through the identity provider.
+func (u *User) UsesSSO() bool { return u.SSOLinked || u.SSOUsed }
 
 // IsAdmin reports the admin role.
 func (u *User) IsAdmin() bool { return u != nil && u.Role == RoleAdmin }
@@ -79,12 +85,12 @@ func NormEmail(s string) (string, error) {
 	return strings.ToLower(s), nil
 }
 
-const userCols = `id, email, display_name, role, totp_enabled, disabled, lang, prefs, recovery_auth_hash<>'', sso_subject<>'', revision, created_at, password_changed_at, last_login_at`
+const userCols = `id, email, display_name, role, totp_enabled, disabled, lang, prefs, recovery_auth_hash<>'', sso_subject<>'', sso_used, revision, created_at, password_changed_at, last_login_at`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	var prefs []byte
-	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.TOTPEnabled, &u.Disabled, &u.Lang, &prefs, &u.HasRecovery, &u.SSOLinked,
+	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.TOTPEnabled, &u.Disabled, &u.Lang, &prefs, &u.HasRecovery, &u.SSOLinked, &u.SSOUsed,
 		&u.Revision, &u.CreatedAt, &u.PasswordAt, &u.LastLoginAt)
 	if err == nil {
 		_ = json.Unmarshal(prefs, &u.Prefs)
@@ -617,8 +623,10 @@ func (s *Store) setMasterKeys(ctx context.Context, userID int64, k Keys, keepSes
 	return tx.Commit(ctx)
 }
 
-// SetRecovery stores (or, with empty values, removes) a recovery key.
-func (s *Store) SetRecovery(ctx context.Context, userID int64, recoveryAuth, wrapped string) error {
+// SetRecovery stores (or, with empty values, removes) a recovery key. session
+// (its hash) and checked, the auth hash the caller verified, must still hold:
+// after a new master password meanwhile it is ErrStale.
+func (s *Store) SetRecovery(ctx context.Context, userID int64, recoveryAuth, wrapped, session, checked string) error {
 	h := ""
 	if recoveryAuth != "" || wrapped != "" {
 		if B64Len(recoveryAuth) != 32 || !SealedOK(wrapped, 200) {
@@ -629,8 +637,25 @@ func (s *Store) SetRecovery(ctx context.Context, userID int64, recoveryAuth, wra
 			return err
 		}
 	}
-	_, err := s.db.Exec(ctx, `UPDATE users SET recovery_auth_hash=$2, recovery_wrapped_key=$3 WHERE id=$1`, userID, h, wrapped)
-	return err
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := lockFactors(ctx, tx, userID, session); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrStale
+		}
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE users SET recovery_auth_hash=$2, recovery_wrapped_key=$3 WHERE id=$1 AND auth_hash=$4`, userID, h, wrapped, checked)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrStale
+	}
+	return tx.Commit(ctx)
 }
 
 // CheckRecovery verifies a recovery key's auth part; ErrNotFound for
@@ -775,12 +800,14 @@ func (s *Store) SSOLinkOK(ctx context.Context, userID int64, subject string) (bo
 }
 
 // LinkSSO binds a user to an account of the identity provider on the first
-// complete sign-in through it; ErrSSOOtherAccount when another is bound.
+// complete sign-in through it ("": the provider names none; it is only noted
+// that the user came through it); ErrSSOOtherAccount when another is bound.
 func (s *Store) LinkSSO(ctx context.Context, userID int64, subject string) error {
-	if subject == "" {
-		return nil
+	if subject == "" { // no lasting name
+		_, err := s.db.Exec(ctx, `UPDATE users SET sso_used=true WHERE id=$1 AND NOT sso_used`, userID)
+		return err
 	}
-	tag, err := s.db.Exec(ctx, `UPDATE users SET sso_subject=$2 WHERE id=$1 AND (sso_subject='' OR sso_subject=$2)`, userID, subject)
+	tag, err := s.db.Exec(ctx, `UPDATE users SET sso_subject=$2, sso_used=true WHERE id=$1 AND (sso_subject='' OR sso_subject=$2)`, userID, subject)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = ErrSSOOtherAccount
 	}
@@ -790,7 +817,7 @@ func (s *Store) LinkSSO(ctx context.Context, userID int64, subject string) error
 // ResetSSOLink removes the link (an administrator, after the user's account
 // at the identity provider changed); the next single sign-on links again.
 func (s *Store) ResetSSOLink(ctx context.Context, userID int64) error {
-	tag, err := s.db.Exec(ctx, `UPDATE users SET sso_subject='' WHERE id=$1`, userID)
+	tag, err := s.db.Exec(ctx, `UPDATE users SET sso_subject='', sso_used=false WHERE id=$1`, userID)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = ErrNotFound
 	}
@@ -947,13 +974,18 @@ func (s *Store) PendingTOTP(ctx context.Context, sessionHash string, newSecret f
 
 // EnableTOTP turns the second factor on with a secret that was confirmed
 // by a valid code, and stores the hashes of new recovery codes. It refuses to
-// replace an enabled factor (use ResetTwoFactor first).
-func (s *Store) EnableTOTP(ctx context.Context, userID int64, secret string, step int64, recoveryHashes []string) error {
+// replace an enabled factor (use ResetTwoFactor first). session (its hash) is
+// the sign-in that waits for it: when that ended meanwhile (another master
+// password, a reset), it is ErrNotFound.
+func (s *Store) EnableTOTP(ctx context.Context, userID int64, session, secret string, step int64, recoveryHashes []string) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockWaiting(ctx, tx, userID, session); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE users SET totp_enabled=true, recovery_codes=$2 WHERE id=$1 AND NOT totp_enabled`, userID, recoveryHashes)
 	if err != nil {
 		return err

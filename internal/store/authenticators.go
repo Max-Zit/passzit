@@ -78,6 +78,22 @@ func lockFactors(ctx context.Context, tx pgx.Tx, userID int64, session string) (
 	return totp, nil
 }
 
+// lockWaiting locks the account and refuses when its sign-in that waits for
+// the second factor is over.
+func lockWaiting(ctx context.Context, tx pgx.Tx, userID int64, session string) error {
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&userID); err != nil {
+		return notFound(err)
+	}
+	var live bool // (a statement of its own, as in lockFactors)
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash=$2 AND user_id=$1 AND stage='mfa')`, userID, session).Scan(&live); err != nil {
+		return err
+	}
+	if !live {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // lockApps is lockFactors and counts the apps. An account without a second
 // factor (reset by an administrator meanwhile) is ErrNotFound: it sets one up
 // at the sign-in.
