@@ -234,6 +234,11 @@ func (s *Server) confirmFactorHash(w http.ResponseWriter, r *http.Request, q fac
 		apiError(w, http.StatusConflict, "enroll", s.msg(r, "Set up two-factor sign-in first."))
 		return "", false
 	}
+	if u.TOTPEnabled && q.Key == nil && strings.TrimSpace(q.Code) == "" {
+		// nobody guesses here (a page from before an update sends none)
+		apiError(w, http.StatusForbidden, "code", s.msg(r, "Enter a code from one of your authenticator apps."))
+		return "", false
+	}
 	if checked, ok = s.checkCurrentHash(w, r, q.CurrentAuth); !ok {
 		return "", false
 	}

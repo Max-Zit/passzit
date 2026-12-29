@@ -79,6 +79,7 @@
   "A change waits for a second administrator": "変更が 2 人目の管理者を待っています",
   "A key pair for SSH sign-in": "SSH サインイン用の鍵ペア",
   "A link may work for at most 30 days.": "リンクの有効期間は最長 30 日です。",
+  "A link to other credentials did not come along: PassZit asks which ones to use.": "ほかの認証情報へのリンクは引き継がれませんでした。使用する認証情報を PassZit が確認します。",
   "A manager of the vault or an administrator. The person gives you the access in the vault.": "保管庫を管理する人、またはシステム管理者。その人が保管庫でアクセスを付与します。",
   "A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.": "リカバリーキーを使って PassZit アカウントに新しいマスターパスワードが設定されました (アドレス %s から)。すべてのセッションがサインアウトされました。",
   "A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.": "PassZit アカウントの新しいリカバリーキーが作成されました (アドレス %s から)。以前のキーは使えなくなりました。",

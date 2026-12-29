@@ -19,6 +19,9 @@ type accountResp struct {
 	Name        string `json:"name"`
 	Role        string `json:"role"`
 	HasRecovery bool   `json:"has_recovery"`
+	// OfferRecovery: a new account without a recovery key (one that had to
+	// sign in through the company first was not offered any yet).
+	OfferRecovery bool `json:"offer_recovery,omitempty"`
 	*store.AccountKeys
 	// Policy: lock and clipboard times in effect for this user, the key
 	// derivation new keys should use, the minimum master-password length.
@@ -43,7 +46,7 @@ func (s *Server) apiAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.policy(r.Context())
 	lock, clip := s.clientPrefs(r.Context(), u)
-	writeJSON(w, http.StatusOK, accountResp{Email: u.Email, Name: u.DisplayName, Role: u.Role, HasRecovery: u.HasRecovery, AccountKeys: k,
+	writeJSON(w, http.StatusOK, accountResp{Email: u.Email, Name: u.DisplayName, Role: u.Role, HasRecovery: u.HasRecovery, OfferRecovery: s.firstRecoveryOK(u), AccountKeys: k,
 		LockMinutes: lock, ClipboardSeconds: clip, PolicyKDF: p.KDF, MinLength: p.MinPasswordLength, TrashDays: p.TrashDays, BreachCheck: p.BreachCheck,
 		NoExport: p.NoExport, SharedAdminsOnly: p.SharedAdminsOnly, NoSends: p.NoSends, HistoryCount: p.HistoryCount})
 }
@@ -187,6 +190,10 @@ type recoveryReq struct {
 // second factor was set up.
 const firstRecovery = time.Hour
 
+func (s *Server) firstRecoveryOK(u *store.User) bool {
+	return !u.HasRecovery && s.now().Sub(u.CreatedAt) < firstRecovery
+}
+
 // apiSetRecovery creates, replaces or (empty values) removes the recovery key.
 // Like the other ways into an account it asks for the second factor, and the
 // user hears of it.
@@ -198,7 +205,7 @@ func (s *Server) apiSetRecovery(w http.ResponseWriter, r *http.Request) {
 	u, x := userFrom(r), sessionFrom(r)
 	var checked string
 	var ok bool
-	if !u.HasRecovery && s.now().Sub(u.CreatedAt) < firstRecovery {
+	if s.firstRecoveryOK(u) {
 		checked, ok = s.checkCurrentHash(w, r, q.CurrentAuth)
 	} else {
 		checked, ok = s.confirmFactorHash(w, r, q.factorReq, "recovery key", true)

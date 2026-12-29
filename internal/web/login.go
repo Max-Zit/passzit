@@ -187,6 +187,22 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 // one that is under way.
 const adminChangeWait = 20 * time.Second
 
+const msgTurnTaken = "Another change is still being saved. Try again in a moment."
+
+// takeTurn waits until no other change of an administrator runs (see
+// adminChange); false: it took too long, or nobody waits for the answer.
+func (s *Server) takeTurn(ctx context.Context) (release func(), ok bool) {
+	wait := time.NewTimer(adminChangeWait)
+	defer wait.Stop()
+	select {
+	case s.adminTurn <- struct{}{}:
+		return func() { <-s.adminTurn }, true
+	case <-ctx.Done():
+	case <-wait.C:
+	}
+	return nil, false
+}
+
 // adminChange lets one change of an administrator run at a time. Every such
 // handler reads the present state, decides from it (does a second
 // administrator have to approve this?) and writes; two of them at once would
@@ -209,18 +225,13 @@ func (s *Server) adminChange(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "the form cannot be read", http.StatusBadRequest)
 			return
 		}
-		wait := time.NewTimer(adminChangeWait)
-		defer wait.Stop()
-		select {
-		case s.adminTurn <- struct{}{}:
-			defer func() { <-s.adminTurn }()
-		case <-r.Context().Done():
-			return
-		case <-wait.C:
+		release, ok := s.takeTurn(r.Context())
+		if !ok {
 			w.Header().Set("Retry-After", "5")
-			http.Error(w, s.msg(r, "Another change is still being saved. Try again in a moment."), http.StatusServiceUnavailable)
+			http.Error(w, s.msg(r, msgTurnTaken), http.StatusServiceUnavailable)
 			return
 		}
+		defer release()
 		ctx := context.WithValue(r.Context(), ctxUser, (*store.User)(nil))
 		ctx = context.WithValue(ctx, ctxSession, (*store.Session)(nil))
 		fresh.ServeHTTP(w, r.WithContext(ctx))

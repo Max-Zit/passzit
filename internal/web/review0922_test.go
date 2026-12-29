@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -213,7 +214,7 @@ func TestOwnActionsAreLimited(t *testing.T) {
 	name, _ := vaultcrypto.Seal(key, []byte("Team"), vaultcrypto.AADVaultName(id))
 	self, _ := vaultcrypto.SealTo(admin.keys.public, key, vaultcrypto.AADVaultKey(id))
 	admin.must("POST", "/api/vaults", createVaultReq{ID: id, Data: name, WrappedKey: self}, nil)
-	for _, x := range [][2]string{{"PUT", "/api/vaults/" + id}, {"DELETE", "/api/vaults/" + id}, {"POST", "/api/vaults"}, {"POST", "/api/sends"}, {"DELETE", "/api/sends/" + id}, {"POST", "/api/unlock-keys/x/used"}} {
+	for _, x := range [][2]string{{"PUT", "/api/vaults/" + id}, {"DELETE", "/api/vaults/" + id}, {"POST", "/api/vaults"}, {"POST", "/api/sends"}, {"DELETE", "/api/sends/" + id}} {
 		if code, _ := admin.do(x[0], x[1], map[string]string{}, nil); code != http.StatusTooManyRequests {
 			t.Errorf("%s %s over the limit: %d", x[0], x[1], code)
 		}
@@ -452,4 +453,82 @@ func TestADExpired(t *testing.T) {
 			t.Errorf("%q: %v", v, !want)
 		}
 	}
+}
+
+// An approved change is finished, and its result noted, also when the one who
+// approves closes the browser while it waits for its turn.
+func TestApprovalFinishesWithoutBrowser(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	admin := e.setupAdmin()
+	second := e.inviteAdmin(admin, "second@example.com", "Second-Master-Password-1")
+	e.fourEyes()
+	admin.form("/settings/policy", policyForm(url.Values{"four_eyes": {"1"}, "trash_days": {"11"}}))
+	ap := lastApproval(t, e)
+	e.srv.adminTurn <- struct{}{}
+	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/approvals/%d/approve", e.ts.URL, ap.ID), nil)
+	req.Header.Set("Origin", e.ts.URL)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	gone, leave := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer leave()
+	if _, err := second.hc.Do(req.WithContext(gone)); err == nil {
+		t.Fatal("it did not wait")
+	}
+	<-e.srv.adminTurn
+	for range 200 {
+		if e.srv.policy(ctx).TrashDays == 11 && lastApproval(t, e).Result != "" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("trash %d days, approval %+v", e.srv.policy(ctx).TrashDays, lastApproval(t, e))
+}
+
+// The members of a group are saved only over those the decision was made for
+// (the company directory may take somebody out at the same time).
+func TestGroupMembersAsSeen(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	admin := e.setupAdmin()
+	e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
+	bob, _ := e.st.UserByEmail(ctx, "bob@example.com")
+	gid, err := e.st.SaveGroup(ctx, 0, "ops", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.st.ChangeGroupMembers(ctx, gid, []int64{bob.ID}, []int64{bob.ID}); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("written back: %v", err)
+	}
+	if _, _, err := e.st.ChangeGroupMembers(ctx, gid, []int64{bob.ID, 1}, []int64{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.st.ChangeGroupMembers(ctx, gid, []int64{}, []int64{bob.ID, 1}); err != nil {
+		t.Fatalf("another order: %v", err)
+	}
+}
+
+// A new account without a recovery key is offered one at its first sign-in,
+// an older one is not; no code is "enter a code", not a wrong one.
+func TestOfferRecovery(t *testing.T) {
+	e := newEnv(t)
+	admin := e.setupAdmin()
+	var a accountResp
+	admin.must("GET", "/api/account", nil, &a)
+	if !a.OfferRecovery {
+		t.Fatal("not offered")
+	}
+	e.clock = e.clock.Add(firstRecovery)
+	admin.login()
+	a = accountResp{}
+	admin.must("GET", "/api/account", nil, &a)
+	if a.OfferRecovery {
+		t.Fatal("offered to an old account")
+	}
+	cur, _ := admin.authKey(admin.email, admin.pw)
+	for range 30 {
+		if code, body := admin.do("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: cur}}, nil); code != http.StatusForbidden || !strings.Contains(body, "Enter a code") {
+			t.Fatalf("without a code: %d %s", code, body)
+		}
+	}
+	admin.must("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: cur, Code: admin.code()}}, nil)
 }

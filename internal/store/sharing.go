@@ -1282,21 +1282,21 @@ func (s *Store) deleteGroup(ctx context.Context, id int64) error {
 // SetGroupMembers replaces the members of a group; users who left lose the
 // access the group gave them.
 func (s *Store) SetGroupMembers(ctx context.Context, id int64, users []int64) error {
-	_, _, err := s.ChangeGroupMembers(ctx, id, users)
+	_, _, err := s.ChangeGroupMembers(ctx, id, users, nil)
 	return err
 }
 
 // ChangeGroupMembers is SetGroupMembers that also returns who was added and
 // who was removed (for the audit log).
-func (s *Store) ChangeGroupMembers(ctx context.Context, id int64, users []int64) (added, removed []int64, err error) {
+func (s *Store) ChangeGroupMembers(ctx context.Context, id int64, users, seen []int64) (added, removed []int64, err error) {
 	err = retryTx(ctx, func() error {
-		added, removed, err = s.changeGroupMembers(ctx, id, users)
+		added, removed, err = s.changeGroupMembers(ctx, id, users, seen)
 		return err
 	})
 	return added, removed, err
 }
 
-func (s *Store) changeGroupMembers(ctx context.Context, id int64, users []int64) (added, removed []int64, err error) {
+func (s *Store) changeGroupMembers(ctx context.Context, id int64, users, seen []int64) (added, removed []int64, err error) {
 	if users == nil {
 		users = []int64{}
 	}
@@ -1314,6 +1314,17 @@ func (s *Store) changeGroupMembers(ctx context.Context, id int64, users []int64)
 			return nil, nil, ErrNotFound
 		}
 		return nil, nil, err
+	}
+	if seen != nil {
+		// the company directory may have changed them since they were read
+		var same bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT array_agg(user_id ORDER BY user_id) FROM group_members WHERE group_id=$1), '{}') =
+			COALESCE((SELECT array_agg(u ORDER BY u) FROM unnest($2::bigint[]) u), '{}')`, id, seen).Scan(&same); err != nil {
+			return nil, nil, err
+		}
+		if !same {
+			return nil, nil, ErrStale
+		}
 	}
 	rows, err := tx.Query(ctx, `DELETE FROM group_members WHERE group_id=$1 AND NOT (user_id = ANY($2)) RETURNING user_id`, id, users)
 	if err != nil {

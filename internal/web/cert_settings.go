@@ -254,6 +254,22 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// That took a while: it is saved only if the administrator still is one, and
+	// over the settings it was decided for.
+	release, ok := s.takeTurn(r.Context())
+	if !ok {
+		s.certBack(r.Context(), old)
+		s.redirectErr(w, r, back, msgTurnTaken)
+		return
+	}
+	defer release()
+	u, uerr := s.store.UserByID(r.Context(), userFrom(r).ID)
+	now, cerr := s.certSettings(r.Context())
+	if uerr != nil || cerr != nil || !u.IsAdmin() || u.Disabled || approvalState(now) != approvalState(old) || s.needsApproval(r) {
+		s.certBack(r.Context(), old)
+		s.redirectErr(w, r, back, "The certificate settings were changed meanwhile. Check them.")
+		return
+	}
 	// files and settings change together (useRenewed looks at them)
 	s.certSave.Lock()
 	defer s.certSave.Unlock()

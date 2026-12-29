@@ -589,7 +589,14 @@ func (s *Server) handleBackupTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.SFTP.HostKey != fp {
-		// The test took a while: save only the key, into the settings as they are now.
+		// The test took a while: save only the key, into the settings as they are
+		// now, and not while somebody else saves them.
+		release, ok := s.takeTurn(r.Context())
+		if !ok {
+			s.redirectErr(w, r, back, msgTurnTaken)
+			return
+		}
+		defer release()
 		host := b.SFTP.Host
 		if b, err = s.backupSettings(r.Context()); err != nil {
 			s.serverError(w, r, err)

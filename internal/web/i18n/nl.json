@@ -79,6 +79,7 @@
   "A change waits for a second administrator": "Een wijziging wacht op een tweede beheerder",
   "A key pair for SSH sign-in": "Een sleutelpaar voor SSH-aanmelding",
   "A link may work for at most 30 days.": "Een link mag hoogstens 30 dagen werken.",
+  "A link to other credentials did not come along: PassZit asks which ones to use.": "Een koppeling naar andere inloggegevens is niet meegekomen: PassZit vraagt welke u wilt gebruiken.",
   "A manager of the vault or an administrator. The person gives you the access in the vault.": "Een beheerder van de kluis of een administrator. Die persoon geeft u de toegang in de kluis.",
   "A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.": "Met de herstelsleutel is een nieuw hoofdwachtwoord voor uw PassZit-account ingesteld (vanaf het adres %s). Alle sessies zijn afgemeld.",
   "A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.": "Er is een nieuwe herstelsleutel voor uw PassZit-account gemaakt (vanaf het adres %s). Een eerdere werkt niet meer.",

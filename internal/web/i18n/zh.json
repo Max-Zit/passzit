@@ -79,6 +79,7 @@
   "A change waits for a second administrator": "一项更改正在等待另一位管理员",
   "A key pair for SSH sign-in": "用于 SSH 登录的密钥对",
   "A link may work for at most 30 days.": "链接最多有效 30 天。",
+  "A link to other credentials did not come along: PassZit asks which ones to use.": "指向其他凭据的链接未随之移动：PassZit 会询问要使用哪些凭据。",
   "A manager of the vault or an administrator. The person gives you the access in the vault.": "保险库的管理者或管理员。对方会在保险库中授予您访问权限。",
   "A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.": "已使用恢复密钥为您的 PassZit 账户设置了新的主密码（来自地址 %s）。所有会话均已注销。",
   "A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.": "已为您的 PassZit 账户创建新的恢复密钥（来自地址 %s）。之前的密钥不再有效。",

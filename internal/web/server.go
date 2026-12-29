@@ -92,7 +92,7 @@ type Server struct {
 	exports, imports, importsMore rateCounter
 	// ownActions limits what else a user can do over and over that writes a
 	// line to the audit log each time.
-	ownActions rateCounter
+	ownActions, unlocks rateCounter
 	// requestMails and emergencyMails limit the requests of a user that
 	// send e-mails.
 	requestMails, emergencyMails rateCounter
@@ -504,8 +504,8 @@ func (s *Server) Handler() http.Handler {
 	app := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireUser(h)) }
 	// Changes of administrators run one after the other (adminChange).
 	// adminLong is for what may take long (other servers, the root helper, a
-	// download) and saves nothing that such a decision depends on, or takes
-	// its turn itself.
+	// download): it saves nothing that such a decision depends on, or takes
+	// its turn itself when it saves.
 	adminLong := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireUser(s.requireAdmin(h))) }
 	admin := func(pattern string, h http.HandlerFunc) {
 		if !strings.HasPrefix(pattern, "GET ") {

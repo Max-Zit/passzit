@@ -79,6 +79,7 @@
   "A change waits for a second administrator": "Bir değişiklik ikinci bir yöneticiyi bekliyor",
   "A key pair for SSH sign-in": "SSH oturum açma için anahtar çifti",
   "A link may work for at most 30 days.": "Bir bağlantı en fazla 30 gün çalışabilir.",
+  "A link to other credentials did not come along: PassZit asks which ones to use.": "Başka kimlik bilgilerine olan bağlantı taşınmadı: PassZit hangilerinin kullanılacağını soracak.",
   "A manager of the vault or an administrator. The person gives you the access in the vault.": "Kasayı yöneten bir kişi veya bir sistem yöneticisi. Kişi size erişimi kasada verir.",
   "A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.": "PassZit hesabınız için kurtarma anahtarıyla yeni bir ana parola belirlendi (%s adresinden). Tüm oturumlar kapatıldı.",
   "A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.": "PassZit hesabınız için yeni bir kurtarma anahtarı oluşturuldu (%s adresinden). Önceki anahtar artık çalışmaz.",

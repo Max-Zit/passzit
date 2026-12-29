@@ -79,6 +79,7 @@
   "A change waits for a second administrator": "Una modifica attende un secondo amministratore",
   "A key pair for SSH sign-in": "Una coppia di chiavi per l'accesso SSH",
   "A link may work for at most 30 days.": "Un link può funzionare al massimo 30 giorni.",
+  "A link to other credentials did not come along: PassZit asks which ones to use.": "Un collegamento ad altre credenziali non è stato mantenuto: PassZit chiederà quali usare.",
   "A manager of the vault or an administrator. The person gives you the access in the vault.": "Un gestore della cassaforte o un amministratore. La persona ti concede l'accesso nella cassaforte.",
   "A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.": "È stata impostata una nuova password principale per il tuo account PassZit con la chiave di recupero (dall'indirizzo %s). Tutte le sessioni sono state disconnesse.",
   "A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.": "È stata creata una nuova chiave di recupero per il tuo account PassZit (dall'indirizzo %s). Una chiave precedente non funziona più.",

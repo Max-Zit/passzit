@@ -595,6 +595,9 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r)
 		return
 	}
+	// From here it is finished also when the browser is closed: the request is
+	// used up, so its result must be known.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	// the store refuses the requester's own approval (whatever the list shows)
 	a, err := s.store.TakeApproval(r.Context(), id, me, "approved")
 	if errors.Is(err, store.ErrOwnApproval) {
@@ -653,6 +656,9 @@ func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, re
 		if c.Name == flashCookie {
 			msg, _ = url.QueryUnescape(c.Value)
 		}
+	}
+	if rec.Code >= 400 && msg == "" && strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		msg = strings.TrimSpace(clip(rec.Body.String(), 200))
 	}
 	if rec.Code >= 400 || strings.HasPrefix(msg, "!") {
 		return false, strings.TrimPrefix(msg, "!"), nil

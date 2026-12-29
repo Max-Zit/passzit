@@ -84,7 +84,8 @@ func (s *Server) apiUsedUnlockKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userFrom(r)
-	if !s.ownActionOK(w, r) {
+	if !s.unlocks.allow(userFrom(r).ID, s.now(), maxOwnActions) {
+		s.tooManyRequests(w, r)
 		return
 	}
 	if err := s.store.UseUnlockKey(r.Context(), u.ID, r.PathValue("id")); err != nil {

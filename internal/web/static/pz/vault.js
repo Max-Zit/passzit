@@ -66,7 +66,7 @@ async function start() {
   initSends({ dialog, fmtDate });
   initRequests({ S, render, sync, dialog, fmtDate });
   initDocs({ S, sync, saveItem, render, canEditItem, fmtDate, dialog, prompt1 });
-  initArrange({ S, showFolder, sync, render, saveItem, moveItem, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
+  initArrange({ S, showFolder, sync, render, saveItem, moveItem, movedText, canEditItem, isFolder, folderOf, folderPath, vaultFolders, itemName, avatar });
   initCreds({ S, itemName, hostOf, chosen: () => render() });
   initBulk({ S, showFolder, sync, render, saveItem, tieSources, itemOp, canEditItem, useOnly, isFolder, folderPath, vaultFolders, itemName, avatar, hostOf, showOnly,
     exportItems: (ids) => openExport(ids), markAll: (ids) => { pick(true); mark(ids); } });
@@ -266,8 +266,10 @@ async function lock(other) {
   locking = true;
   clearSoon();
   wipeScreen();
-  if (!other && extHere) window.postMessage({ type: "pz-lock" }, location.origin);
-  if (other) clearKeys(); else { clearKeys(); tellTabs("lock"); await lockNow(); }
+  // (also when another page of PassZit locked or signed out: only this one
+  // reaches the extension)
+  if (extHere) window.postMessage({ type: "pz-lock" }, location.origin);
+  if (other) { clearKeys(); if (extHere) await new Promise((r) => setTimeout(r, 200)); } else { clearKeys(); tellTabs("lock"); await lockNow(); }
   try { sessionStorage.setItem(LOCKED, "1"); } catch (e) { /* the unlock then offers Windows Hello at once */ }
   location.reload();
 }
@@ -571,11 +573,20 @@ async function saveItem(item, data) {
 
 // moveItem seals an item with the key of another vault and moves it there
 // (its files go with it).
+let unlinked = 0; // items that lost a link to credentials on the way
+// movedText is what to say after a move.
+function movedText(text) {
+  const n = unlinked;
+  unlinked = 0;
+  return n ? text + " " + t("A link to other credentials did not come along: PassZit asks which ones to use.") : text;
+}
 const cameFrom = new Map(); // item id → the vault this page moved it out of
 async function moveItem(item, toVault, data) {
   const v = S.vaults.get(toVault);
   if (!v || !v.key) throw new Error(t("This vault cannot be opened."));
-  data = tieSources(entering(data, toVault, item.vault_id, item.data, cameFrom), toVault);
+  const fit = entering(data, toVault, item.vault_id, item.data, cameFrom);
+  if (JSON.stringify(fit) !== JSON.stringify(data)) unlinked++;
+  data = tieSources(fit, toVault);
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(toVault, item.id));
   const res = await api("POST", "/api/items/" + item.id + "/move", { vault_id: toVault, data: sealed, revision: item.revision, key_version: v.keyVersion });
   cameFrom.set(item.id, item.vault_id);
@@ -1855,7 +1866,7 @@ function renderEditor() {
       S.editing = null;
       S.selected = saved.id;
       if (saved.data && saved.data.folder) showFolder(saved.data.folder);
-      toast(t("Saved."));
+      toast(movedText(t("Saved.")));
       render();
     } catch (x) {
       err.textContent = x.message;
@@ -2182,9 +2193,9 @@ async function runImport(items, skipDupes, into, progress) {
   for (const d of todo) if (d.exportId) newID.set(d.exportId, pz.uuid());
   for (const d of items) if (d.exportId && !newID.has(d.exportId) && here(d)) newID.set(d.exportId, here(d).id);
   const linked = (s) => (s && s.kind === "item" && newID.has(s.item) ? Object.assign({}, s, { item: newID.get(s.item), vault: vaultID }) : s);
-  // (a file may name items of this vault that are not in it)
+  // (a file may name items of this vault, or unknown ones, that are not in it)
   const known = new Set(newID.values());
-  const own = (s) => (s && s.kind === "item" && !known.has(s.item) ? { kind: "personal" } : s);
+  const own = (s) => (s && s.kind === "item" && !known.has(s.item) && (S.items.get(s.item) || { vault_id: vaultID }).vault_id === vaultID ? { kind: "personal" } : s);
   for (let i = 0; i < todo.length; i += 200) {
     const batch = [];
     for (const d of todo.slice(i, i + 200)) {

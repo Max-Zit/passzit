@@ -9,6 +9,7 @@ const errBox = document.getElementById("pz-error");
 const mode = root.dataset.mode;
 const minLen = +root.dataset.min || 12;
 let pending = null; // keys of a new or unlocked account, until signed in fully
+let offerKey = false; // a new account that had to sign in another way first
 let pendingAuth = ""; // auth key of a new account (to store its recovery key)
 let acct = null;    // unlock data after a sign-in
 
@@ -67,7 +68,7 @@ async function finish() {
   // Signed in: unlock (new accounts already have their keys) and go on.
   if (!pending) throw new Error(t("Something went wrong (%s).", "keys"));
   await saveKeys(pending);
-  const isNew = mode === "setup" || mode === "invite";
+  const isNew = mode === "setup" || mode === "invite" || offerKey;
   if (isNew) { showRecoveryKey(); return; }
   go();
 }
@@ -124,7 +125,7 @@ onSubmit("f-login", async (f) => {
   // second factor (the wrapped keys are only given to a full session).
   // Only the wrap key waits for it, not the master password.
   forgetWrap();
-  acct = { wrap, email, kdf: pre.kdf };
+  acct = { wrap, email, kdf: pre.kdf, auth: pz.b64u(auth) };
   wrapTimer = setTimeout(forgetWrap, 15 * 60 * 1000);
   f.password.value = "";
   await afterPassword(res.next);
@@ -156,6 +157,7 @@ async function unlockAfterLogin() {
   if (!acct) throw new Error(t("Sign in again."));
   const a = await api("GET", "/api/account");
   const keys = await pz.unlockAccount(acct.wrap, a);
+  if (a.offer_recovery) { offerKey = true; pendingAuth = acct.auth; }
   kdfKeep(acct.email, acct.kdf); // the one asked about and used
   forgetWrap();
   pending = keys;

@@ -78,6 +78,7 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 	back := "/groups"
 	_ = r.ParseForm()
 	var members []int64
+	seen := []int64{} // the members this was decided for
 	if id > 0 {
 		back = fmt.Sprintf("/groups/%d", id)
 		g, err := s.store.Group(r.Context(), id)
@@ -85,6 +86,7 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 			s.notFound(w, r)
 			return
 		}
+		seen = append(seen, g.Members...)
 		for _, v := range r.PostForm["member"] {
 			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 				members = append(members, n)
@@ -142,8 +144,12 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id > 0 {
-		added, removed, err := s.store.ChangeGroupMembers(r.Context(), id, members)
+		added, removed, err := s.store.ChangeGroupMembers(r.Context(), id, members, seen)
 		if err != nil {
+			if errors.Is(err, store.ErrStale) {
+				s.redirectErr(w, r, back, "This was changed after the request was made, so the request no longer fits. Make the change again.")
+				return
+			}
 			if errors.Is(err, store.ErrNotFound) { // deleted meanwhile
 				s.notFound(w, r)
 				return

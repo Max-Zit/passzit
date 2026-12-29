@@ -480,7 +480,7 @@ export function moveDialog(what, toVault, toFolder) {
       }
       if (folderSel.value) C.showFolder(folderSel.value);
       clearMarks();
-      toast(t("Moved to %s.", placeText(vault, folderSel.value)));
+      toast(C.movedText(t("Moved to %s.", placeText(vault, folderSel.value))));
       running = false;
       d.close();
       C.sync(S.revision).then((news) => { if (news) C.render(); }).catch(() => {});

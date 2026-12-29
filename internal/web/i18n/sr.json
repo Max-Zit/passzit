@@ -79,6 +79,7 @@
   "A change waits for a second administrator": "Izmena čeka drugog administratora",
   "A key pair for SSH sign-in": "Par ključeva za SSH prijavu",
   "A link may work for at most 30 days.": "Link može da važi najviše 30 dana.",
+  "A link to other credentials did not come along: PassZit asks which ones to use.": "Veza sa drugim kredencijalima nije preneta: PassZit pita koje da koristi.",
   "A manager of the vault or an administrator. The person gives you the access in the vault.": "Upravnik trezora ili administrator. Ta osoba vam daje pristup u trezoru.",
   "A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.": "Za vaš PassZit nalog je ključem za oporavak postavljena nova glavna lozinka (sa adrese %s). Sve sesije su odjavljene.",
   "A new recovery key was made for your PassZit account (from the address %s). A former one no longer works.": "Za vaš PassZit nalog je napravljen nov ključ za oporavak (sa adrese %s). Raniji više ne važi.",

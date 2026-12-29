@@ -170,7 +170,7 @@ func TestModel(t *testing.T) {
 					l = append(l, x)
 				}
 			}
-			_, _, err := s.ChangeGroupMembers(ctx, pick(r, groups), l)
+			_, _, err := s.ChangeGroupMembers(ctx, pick(r, groups), l, nil)
 			note("groupMembers", err)
 			return
 		case 7:
