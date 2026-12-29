@@ -415,6 +415,15 @@ type loginReq struct {
 
 type loginResp struct {
 	Next string `json:"next"` // "2fa", "enroll", "done"; "login": sign in on the sign-in page
+	// First: nobody signed in to this account before. One that was made from
+	// an invitation and had to sign in through the company was not offered a
+	// recovery key yet.
+	First bool `json:"first,omitempty"`
+}
+
+// loginDone answers a complete sign-in; u is the account as it was before.
+func loginDone(u *store.User) loginResp {
+	return loginResp{Next: "done", First: u.LastLoginAt == nil && !u.HasRecovery}
 }
 
 func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +467,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if s.DevNo2FA {
 		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Proof: u.Proof}
 		if s.finishLogin(w, r, x, u, "master password only, test mode") {
-			writeJSON(w, http.StatusOK, loginResp{Next: "done"})
+			writeJSON(w, http.StatusOK, loginDone(u))
 		}
 		return
 	}
@@ -468,7 +477,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 		setConfirmedCookie(w, r, "", -1)
 		x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Proof: u.Proof}
 		if s.finishLogin(w, r, x, u, "single sign-on ("+c.label()+") and master password") {
-			writeJSON(w, http.StatusOK, loginResp{Next: "done"})
+			writeJSON(w, http.StatusOK, loginDone(u))
 		}
 		return
 	}
@@ -579,7 +588,7 @@ func (s *Server) apiLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.finishLogin(w, r, x, u, how) {
-		writeJSON(w, http.StatusOK, loginResp{Next: "done"})
+		writeJSON(w, http.StatusOK, loginDone(u))
 	}
 }
 
@@ -669,7 +678,7 @@ func (s *Server) mayEnroll(w http.ResponseWriter, r *http.Request, u *store.User
 }
 
 type enrollDone struct {
-	Next  string   `json:"next"`
+	loginResp
 	Codes []string `json:"codes"`
 }
 
@@ -716,7 +725,7 @@ func (s *Server) apiEnrollFinish(w http.ResponseWriter, r *http.Request) {
 			Lines: [][]any{{"The administrator %s set up an authenticator app with the master password only, without %s. If this was not the administrator, reset the two-factor sign-in of the account now.", u.Email, c.label()}}}, "/users")
 	}
 	if s.finishLogin(w, r, x, u, "new authenticator") {
-		writeJSON(w, http.StatusOK, enrollDone{Next: "done", Codes: plain})
+		writeJSON(w, http.StatusOK, enrollDone{loginResp: loginDone(u), Codes: plain})
 	}
 }
 
@@ -778,7 +787,7 @@ func (s *Server) afterAccount(w http.ResponseWriter, r *http.Request, u *store.U
 	x := &store.Session{UserID: u.ID, IP: clientIP(r), UserAgent: r.UserAgent()}
 	if s.DevNo2FA {
 		if s.finishLogin(w, r, x, u, "new account, test mode") {
-			writeJSON(w, http.StatusOK, loginResp{Next: "done"})
+			writeJSON(w, http.StatusOK, loginDone(u))
 		}
 		return
 	}

@@ -507,23 +507,41 @@ func TestGroupMembersAsSeen(t *testing.T) {
 	}
 }
 
-// A new account without a recovery key is offered one at its first sign-in,
-// an older one is not; no code is "enter a code", not a wrong one.
+// An account without a recovery key is offered one at its very first sign-in
+// and never again; no code is "enter a code", not a wrong one.
 func TestOfferRecovery(t *testing.T) {
 	e := newEnv(t)
 	admin := e.setupAdmin()
-	var a accountResp
-	admin.must("GET", "/api/account", nil, &a)
-	if !a.OfferRecovery {
-		t.Fatal("not offered")
+	if err := e.st.SetSetting(t.Context(), settingSSO, SSOSettings{Protocol: "oidc", Label: "Company", Required: true}); err != nil {
+		t.Fatal(err)
+	}
+	bob := e.client()
+	_, page := admin.form("/users/invite", url.Values{"email": {"bob@example.com"}, "role": {"user"}})
+	tok := page[strings.Index(page, "/invite/")+8:]
+	body := bob.newAccount("bob@example.com", "Bob-Master-Password-22")
+	body["invite"] = tok[:strings.IndexAny(tok, "<\"")]
+	bob.must("POST", "/api/invite", body, nil)
+	if err := e.st.SetSetting(t.Context(), settingSSO, SSOSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := bob.authKey(bob.email, bob.pw)
+	bob.must("POST", "/api/login", loginReq{Email: bob.email, Auth: a}, nil)
+	var en enrollResp
+	bob.must("GET", "/api/login/enroll", nil, &en)
+	bob.totp = en.Secret
+	var done enrollDone
+	bob.must("POST", "/api/login/enroll", codeReq{Code: bob.code()}, &done)
+	if !done.First || done.Next != "done" {
+		t.Fatalf("not offered at the first sign-in: %+v", done.loginResp)
+	}
+	bob.must("POST", "/api/login", loginReq{Email: bob.email, Auth: a}, nil)
+	var lr loginResp
+	bob.must("POST", "/api/login/2fa", codeReq{Code: bob.code()}, &lr)
+	if lr.First {
+		t.Fatal("offered again")
 	}
 	e.clock = e.clock.Add(firstRecovery)
 	admin.login()
-	a = accountResp{}
-	admin.must("GET", "/api/account", nil, &a)
-	if a.OfferRecovery {
-		t.Fatal("offered to an old account")
-	}
 	cur, _ := admin.authKey(admin.email, admin.pw)
 	for range 30 {
 		if code, body := admin.do("POST", "/api/account/recovery", recoveryReq{factorReq: factorReq{CurrentAuth: cur}}, nil); code != http.StatusForbidden || !strings.Contains(body, "Enter a code") {

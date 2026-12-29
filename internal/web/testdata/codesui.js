@@ -250,6 +250,9 @@ try {
   await rec("rkey-new", await now());
   await until("another recovery key", () => rkey() && rkey() !== key1);
   step("a new recovery key", /^[A-Z2-7]{4}(-[A-Z2-7]{4}){7}$/.test(rkey()), rkey().length);
+  w.location.reload(); // (the page knows of the key then)
+  await until("the page again", () => doc().getElementById("rkey-remove") && !doc().getElementById("rkey-remove").hidden);
+  watch();
   await rec("rkey-remove", await now());
   await until("no recovery key", () => w.location.hash === "#recovery" && doc().getElementById("rkey-new") && !doc().getElementById("rkey-remove"));
   step("the recovery key is removed", true);

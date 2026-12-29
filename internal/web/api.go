@@ -19,9 +19,6 @@ type accountResp struct {
 	Name        string `json:"name"`
 	Role        string `json:"role"`
 	HasRecovery bool   `json:"has_recovery"`
-	// OfferRecovery: a new account without a recovery key (one that had to
-	// sign in through the company first was not offered any yet).
-	OfferRecovery bool `json:"offer_recovery,omitempty"`
 	*store.AccountKeys
 	// Policy: lock and clipboard times in effect for this user, the key
 	// derivation new keys should use, the minimum master-password length.
@@ -46,7 +43,7 @@ func (s *Server) apiAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.policy(r.Context())
 	lock, clip := s.clientPrefs(r.Context(), u)
-	writeJSON(w, http.StatusOK, accountResp{Email: u.Email, Name: u.DisplayName, Role: u.Role, HasRecovery: u.HasRecovery, OfferRecovery: s.firstRecoveryOK(u), AccountKeys: k,
+	writeJSON(w, http.StatusOK, accountResp{Email: u.Email, Name: u.DisplayName, Role: u.Role, HasRecovery: u.HasRecovery, AccountKeys: k,
 		LockMinutes: lock, ClipboardSeconds: clip, PolicyKDF: p.KDF, MinLength: p.MinPasswordLength, TrashDays: p.TrashDays, BreachCheck: p.BreachCheck,
 		NoExport: p.NoExport, SharedAdminsOnly: p.SharedAdminsOnly, NoSends: p.NoSends, HistoryCount: p.HistoryCount})
 }

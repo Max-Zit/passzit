@@ -128,6 +128,7 @@ onSubmit("f-login", async (f) => {
   acct = { wrap, email, kdf: pre.kdf, auth: pz.b64u(auth) };
   wrapTimer = setTimeout(forgetWrap, 15 * 60 * 1000);
   f.password.value = "";
+  offerKey = res.first === true;
   await afterPassword(res.next);
 });
 
@@ -139,6 +140,7 @@ onSubmit("f-2fa", async (f) => {
 
 onSubmit("f-enroll", async (f) => {
   const res = await api("POST", "/api/login/enroll", { code: f.code.value.trim() });
+  if (acct) offerKey = res.first === true;
   const list = document.getElementById("codes-list");
   list.replaceChildren(...res.codes.map((c) => el("li", null, el("code", { text: c }))));
   step("codes");
@@ -157,7 +159,7 @@ async function unlockAfterLogin() {
   if (!acct) throw new Error(t("Sign in again."));
   const a = await api("GET", "/api/account");
   const keys = await pz.unlockAccount(acct.wrap, a);
-  if (a.offer_recovery) { offerKey = true; pendingAuth = acct.auth; }
+  if (offerKey) pendingAuth = acct.auth;
   kdfKeep(acct.email, acct.kdf); // the one asked about and used
   forgetWrap();
   pending = keys;
