@@ -40,7 +40,8 @@
     <label class="check"><input type="checkbox" name="required" value="1" {{if $s.Required}}checked{{end}}> {{.T "Users must sign in through the identity provider (administrators may still sign in without it)"}}</label>
     <label class="check"><input type="checkbox" name="require_totp" value="1" {{if $s.RequireTOTP}}checked{{end}}> {{.T "Also ask for PassZit's own second factor after the identity provider"}}</label>
     <label class="check"><input type="checkbox" name="sync_groups" value="1" {{if $s.SyncGroups}}checked{{end}}> {{.T "PassZit groups follow the identity provider's groups of the same name"}}</label>
-    <p class="small muted">{{.T "Accounts still come only by invitation: the identity provider confirms an address, the account with that address must exist. Browser extensions sign in with the authenticator app."}}</p>
+    <label class="check"><input type="checkbox" name="auto_provision" value="1" {{if $s.AutoProvision}}checked{{end}}> {{.T "Create accounts automatically on first sign-in (users set their master password; administrators must always be created manually)"}}</label>
+    <p class="small muted">{{.T "Browser extensions sign in with the authenticator app."}}</p>
     <div><button class="primary">{{.T "Save"}}</button></div>
   </form>
 </section>

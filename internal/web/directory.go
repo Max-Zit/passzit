@@ -79,6 +79,10 @@ type SSOSettings struct {
 	// SyncGroups: PassZit groups follow the identity provider's groups of
 	// the same name at every sign-in.
 	SyncGroups bool `json:"sync_groups,omitempty"`
+	// AutoProvision: on first sign-in, create an account automatically if it
+	// does not exist yet (the user sets the master password through an
+	// invitation). Administrators must always be created manually.
+	AutoProvision bool `json:"auto_provision,omitempty"`
 }
 
 func (c SSOSettings) label() string {
@@ -677,6 +681,23 @@ func (s *Server) ssoDone(w http.ResponseWriter, r *http.Request, c SSOSettings, 
 	}
 	u, err := s.store.UserByEmail(ctx, email)
 	if err != nil || u.Disabled {
+		if err != nil && c.AutoProvision {
+			// First sign-in: create an account (regular user, never administrator).
+			// The user is redirected to create their master password via an
+			// invitation; the identity provider confirmation is already in the
+			// cookie, so the link happens automatically when they sign in.
+			invEmail, ierr := store.NormEmail(email)
+			if ierr == nil {
+				tok, inv, cerr := s.store.CreateInvite(ctx, invEmail, store.RoleUser, "SSO auto-provision", 3*24*time.Hour)
+				if cerr == nil {
+					s.auditAs(r, inv.Email, "sso.provision", "user:"+inv.Email, "automatic invitation for first single sign-in")
+					s.flash(w, r, "!An account for you was created. Please set your master password.")
+					http.Redirect(w, r, "/invite/"+url.PathEscape(tok), http.StatusSeeOther)
+					return
+				}
+				s.log.Warn("single sign-on provisioning failed", "user", email, "err", cerr)
+			}
+		}
 		s.auditAs(r, clip(email, 100), "login.failed", "user:"+clip(email, 100), "single sign-on for an address without an active PassZit account")
 		s.ssoFailed(w, r, fmt.Errorf("there is no active PassZit account for %q; ask your administrator for an invitation", clip(email, 100)))
 		return
@@ -1077,7 +1098,8 @@ func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 		ClientID: strings.TrimSpace(r.PostFormValue("client_id")), ClientSecret: old.ClientSecret, MetadataURL: strings.TrimSpace(r.PostFormValue("metadata_url")),
 		MetadataXML: strings.TrimSpace(r.PostFormValue("metadata_xml")), CACert: strings.TrimSpace(r.PostFormValue("ca_cert")), SPKey: old.SPKey, SPCert: old.SPCert,
 		EmailClaim: strings.TrimSpace(r.PostFormValue("email_claim")), GroupsClaim: strings.TrimSpace(r.PostFormValue("groups_claim")),
-		RequireTOTP: r.PostFormValue("require_totp") == "1", Required: r.PostFormValue("required") == "1", SyncGroups: r.PostFormValue("sync_groups") == "1"}
+		RequireTOTP: r.PostFormValue("require_totp") == "1", Required: r.PostFormValue("required") == "1", SyncGroups: r.PostFormValue("sync_groups") == "1",
+		AutoProvision: r.PostFormValue("auto_provision") == "1"}
 	if v := r.PostFormValue("client_secret"); v != "" {
 		c.ClientSecret = s.store.SealSecret("settings.sso.client", v)
 	} else if old.ClientSecret != "" && (c.Issuer != old.Issuer || c.CACert != old.CACert) {
@@ -1114,8 +1136,8 @@ func (s *Server) handleSSOSave(w http.ResponseWriter, r *http.Request) {
 	s.sso.mu.Lock()
 	s.sso.key = ""
 	s.sso.mu.Unlock()
-	s.audit(r, "settings.sso", "settings", "single sign-on: %q %s%s, required %v, own second factor %v, group sync %v",
-		c.Protocol, c.Issuer, c.MetadataURL, c.Required, c.RequireTOTP, c.SyncGroups)
+	s.audit(r, "settings.sso", "settings", "single sign-on: %q %s%s, required %v, own second factor %v, group sync %v, auto-provision %v",
+		c.Protocol, c.Issuer, c.MetadataURL, c.Required, c.RequireTOTP, c.SyncGroups, c.AutoProvision)
 	s.redirect(w, r, "/settings/directory", "Saved.")
 }
 
