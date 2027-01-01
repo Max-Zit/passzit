@@ -386,6 +386,21 @@ export function wireReveal(root) {
 // a sign-out or the end of the session.
 
 const KEYS = "pz.keys";
+// when they were unlocked: the PassZit extension tells when the user last
+// locked there, and keys from before that are forgotten (a tab that slept or
+// showed another site at that moment did not hear of it)
+const SINCE = "pz.since";
+export function keysSince() { try { return Number(sessionStorage.getItem(SINCE)) || 0; } catch (e) { return 0; } }
+
+// extKnown remembers that an extension that tells this (0.9.14) was seen on
+// these pages: only then is it worth waiting for its word.
+const EXT = "pz.ext";
+export function extKnown(yes) {
+  try {
+    if (yes === true) localStorage.setItem(EXT, "1"); else if (yes === false) localStorage.removeItem(EXT);
+    return localStorage.getItem(EXT) === "1";
+  } catch (e) { return false; }
+}
 
 export function hasKeys() { try { return !!sessionStorage.getItem(KEYS); } catch (e) { return false; } }
 
@@ -422,6 +437,7 @@ export async function saveKeys(keys) {
   const { key } = await api("GET", "/api/session/key");
   const blob = await pz.sealJSON(pz.unb64u(key), { a: pz.b64u(keys.accountKey), p: pz.b64u(keys.privateKey), u: pz.b64u(keys.publicKey) }, pz.AAD.session());
   sessionStorage.setItem(KEYS, blob);
+  sessionStorage.setItem(SINCE, String(Date.now()));
   window.dispatchEvent(new Event("pz-unlocked"));
 }
 
@@ -441,7 +457,7 @@ export async function loadKeys() {
 }
 
 export function clearKeys() {
-  try { sessionStorage.removeItem(KEYS); } catch (e) { /* ignore */ }
+  try { sessionStorage.removeItem(KEYS); sessionStorage.removeItem(SINCE); } catch (e) { /* ignore */ }
 }
 
 // lockNow forgets the keys here and on the server. It does not wait long

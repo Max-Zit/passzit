@@ -237,9 +237,11 @@ async function serviceRows(vaultID, manage, services, all, guard, refresh) {
     const until = dateInput(s.expires_at);
     until.disabled = !manage;
     until.addEventListener("change", guard(async () => {
-      await api("PUT", "/api/vaults/" + vaultID + "/services", { service_id: s.id, expires_at: endOfDay(until) });
-      toast(t("Saved."));
-      await refresh();
+      if (!(await noEnd(until, s.expires_at, s.name))) return;
+      try {
+        await api("PUT", "/api/vaults/" + vaultID + "/services", { service_id: s.id, expires_at: endOfDay(until, s.expires_at), seen: { expires_at: s.expires_at || null } });
+        toast(t("Saved."));
+      } finally { await refresh(); } // (also after a refusal: what is there now)
     }));
     rows.push(el("tr", null,
       el("td", null, el("b", { text: s.name }), el("br"), el("small", { class: "muted mono", title: t("Fingerprint of the public key"), text: await pz.fingerprint(pz.unb64u(s.public_key)) })),
@@ -488,18 +490,39 @@ export async function openVault(vaultID) {
   await refresh();
 }
 
+// localDay is the day of a time here, as a date field takes it.
+function localDay(d) {
+  const two = (n) => String(n).padStart(2, "0");
+  return String(d.getFullYear()).padStart(4, "0") + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate());
+}
+
 function dateInput(value) {
   const inp = el("input", { type: "date", class: "narrow", "aria-label": t("Access until") });
-  if (value) inp.value = new Date(value).toISOString().slice(0, 10);
-  inp.min = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+  if (value) {
+    inp.value = localDay(new Date(value));
+    inp.title = new Date(value).toLocaleString(document.documentElement.lang || undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+  const next = new Date();
+  next.setDate(next.getDate() + 1);
+  inp.min = localDay(next);
   return inp;
 }
 
-// endOfDay turns a date field into the end of that day (local time).
-function endOfDay(inp) {
+// endOfDay turns a date field into the end of that day (local time). was: the
+// end it was made from, which stays to the minute while the day is the same.
+function endOfDay(inp, was) {
   if (!inp.value) return null;
+  if (was && inp.value === localDay(new Date(was))) return was;
   const [y, m, dd] = inp.value.split("-").map(Number);
   return new Date(y, m - 1, dd, 23, 59, 59).toISOString();
+}
+
+// noEnd asks before an end is taken away (an empty date field).
+async function noEnd(inp, was, name) {
+  if (!was || inp.value) return true;
+  if (await confirmBox(t("Remove the end of the access? %s then keeps it until somebody takes it away.", name), t("Remove the end"), true)) return true;
+  inp.value = localDay(new Date(was));
+  return false;
 }
 
 // rightsSelect shows rights as check boxes: connect and fill (every
@@ -571,18 +594,27 @@ async function vaultBody(vaultID, v, manage, data, dir, groups, services, refres
     const r = rightsSelect(temp ? m.base_rights : m.rights, !manage || viaGroup);
     const until = dateInput(m.expires_at);
     until.disabled = !manage || viaGroup;
-    const save = async () => {
-      await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: m.user_id, rights: r.value, expires_at: endOfDay(until) });
-      toast(t("Saved."));
-      await C.sync(0); C.render(); await refresh();
+    // seen: another manager may have changed it since this dialog was opened
+    let seen = { rights: temp ? m.base_rights : m.rights, expires_at: m.expires_at || null };
+    let turn = Promise.resolve(); // two quick clicks: one after the other
+    const change = (more) => {
+      const run = turn.then(async () => {
+        const now = { rights: r.value, expires_at: endOfDay(until, m.expires_at) };
+        await api("PUT", "/api/vaults/" + vaultID + "/members", Object.assign({ user_id: m.user_id, seen }, now, more));
+        seen = now;
+      });
+      turn = run.catch(() => {});
+      return run.then(async () => {
+        toast(t("Saved."));
+        await C.sync(0); C.render();
+      }).finally(refresh); // (also after a refusal: what is there now)
     };
+    const save = async () => { if (await noEnd(until, m.expires_at, m.email)) await change(); };
     r.addEventListener("change", guard(save));
     until.addEventListener("change", guard(save));
     const endTemp = temp && manage && !viaGroup && !self ? button(t("End now"), { class: "ghost sm", title: t("End the temporary rights now"), onclick: guard(async () => {
       if (!(await confirmBox(t("End the temporary rights of %s now? The person keeps: %s.", m.email, rightsLabel(r.value)), t("End now"), true))) return;
-      await api("PUT", "/api/vaults/" + vaultID + "/members", { user_id: m.user_id, rights: r.value, expires_at: endOfDay(until), end_temporary: true });
-      toast(t("Saved."));
-      await C.sync(0); C.render(); await refresh();
+      await change({ end_temporary: true });
     }) }) : null;
     rows.push(el("tr", null,
       el("td", null, el("b", { text: m.email }), self ? el("small", { class: "muted", text: " (" + t("you") + ")" }) : null, m.disabled ? el("small", { class: "badge", text: t("disabled") }) : null,

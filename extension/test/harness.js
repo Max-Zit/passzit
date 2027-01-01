@@ -751,7 +751,12 @@ if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") =
   await sleep(700);
   step("a key pair other than the known one is refused", !!ownKey && !(await bg("status")).unlocked, ownKey);
   await mem((a) => { a.own = ownKey; });
-  await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys }]);
+  // keys from before the user locked here (a tab that slept) unlock nothing
+  await api.storage.local.set({ lockedAt: Date.now() });
+  await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys, at: Date.now() - 60000 }]);
+  await sleep(700);
+  step("keys from before the last lock unlock nothing", !(await bg("status")).unlocked);
+  await inPage(post, [{ type: "pz-keys-share", email: "alice@example.com", keys, at: Date.now() + 1000 }]);
   let open = false;
   for (let i = 0; i < 30 && !open; i++) { await sleep(100); open = (await bg("status")).unlocked; }
   step("unlocking the page unlocks the extension", open);
@@ -761,6 +766,12 @@ if (q.get("mode") === "optional") await optionalMode(); else if (q.get("mode") =
   await bg("lock");
   await sleep(300);
   const told = await inPage(() => window.pzHeard, []);
+  const when = await inPage(() => new Promise((res) => {
+    addEventListener("message", (e) => { if (e.source === window && e.data && e.data.type === "pz-locked-at") res(e.data.at); });
+    postMessage({ type: "pz-ext-ping" }, location.origin);
+    setTimeout(() => res(0), 3000);
+  }), []);
+  step("a page that comes back hears when it was locked", when > Date.now() - 10000 && when <= Date.now(), String(when));
   step("locking the extension tells the pages of the server", told.some((m) => m.type === "lock" && m.ext === true), JSON.stringify(told));
   await unlock(pw);
   // the Reload button of the popup: the change comes, and what goes wrong is said

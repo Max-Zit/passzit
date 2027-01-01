@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/max-zit/passzit/internal/store"
 )
 
@@ -134,17 +136,9 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	gid, err := s.store.SaveGroup(r.Context(), id, r.PostFormValue("name"), strings.TrimSpace(r.PostFormValue("description")))
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.notFound(w, r)
-			return
-		}
-		s.redirectErr(w, r, back, groupErr(err))
-		return
-	}
+	text := store.GroupText{Name: r.PostFormValue("name"), Description: strings.TrimSpace(r.PostFormValue("description"))}
 	if id > 0 {
-		added, removed, err := s.store.ChangeGroupMembers(r.Context(), id, members, seen)
+		added, removed, err := s.store.ChangeGroup(r.Context(), id, text, members, seen)
 		if err != nil {
 			if errors.Is(err, store.ErrStale) {
 				s.redirectErr(w, r, back, "This was changed after the request was made, so the request no longer fits. Make the change again.")
@@ -158,16 +152,26 @@ func (s *Server) handleGroupSave(w http.ResponseWriter, r *http.Request) {
 				s.redirectErr(w, r, back, msg)
 				return
 			}
-			s.serverError(w, r, err)
+			var db *pgconn.PgError
+			if errors.As(err, &db) {
+				s.serverError(w, r, err)
+				return
+			}
+			s.redirectErr(w, r, back, groupErr(err))
 			return
 		}
 		emails := s.userEmails(r)
 		s.audit(r, "group.update", fmt.Sprintf("group:%d", id), "group %q saved with %d member(s); added: %s; removed: %s",
-			r.PostFormValue("name"), len(members), userList(emails, added), userList(emails, removed))
+			text.Name, len(members), userList(emails, added), userList(emails, removed))
 		s.redirect(w, r, back, "Saved. Vault managers give new members access when they open their vault.")
 		return
 	}
-	s.audit(r, "group.create", fmt.Sprintf("group:%d", gid), "group %q created", r.PostFormValue("name"))
+	gid, err := s.store.SaveGroup(r.Context(), 0, text.Name, text.Description)
+	if err != nil {
+		s.redirectErr(w, r, back, groupErr(err))
+		return
+	}
+	s.audit(r, "group.create", fmt.Sprintf("group:%d", gid), "group %q created", text.Name)
 	s.redirect(w, r, fmt.Sprintf("/groups/%d", gid), "The group is created. Choose its members.")
 }
 

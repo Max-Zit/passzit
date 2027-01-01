@@ -206,6 +206,29 @@ export function fromCSV(text) {
 
 // ---- Bitwarden JSON (unencrypted export)
 
+// bwPasskey turns a passkey of the file into ours (null: not one we can use:
+// another kind of key, or one whose use the website counts).
+function bwPasskey(f) {
+  const s = (v) => (v == null || typeof v === "object" ? "" : String(v));
+  const b64u = (v) => v.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const id = s(f.credentialId), guid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+  if (f.keyType !== "public-key" || f.keyAlgorithm !== "ECDSA" || f.keyCurve !== "P-256" || (Number(f.counter) || 0) > 0 || !s(f.rpId)) return null;
+  try {
+    const key = pz.unb64u(b64u(s(f.keyValue)));
+    const cred = guid ? Uint8Array.from(id.replace(/-/g, "").match(/../g), (x) => parseInt(x, 16)) : id.startsWith("b64.") ? pz.unb64u(b64u(id.slice(4))) : null;
+    if (!cred || !cred.length || key.length < 60 || key.length > 300 || key[0] !== 0x30) return null;
+    const handle = b64u(s(f.userHandle));
+    pz.unb64u(handle);
+    return { credentialId: pz.b64u(cred), rpId: s(f.rpId).toLowerCase(), userHandle: handle, userName: s(f.userName), userDisplayName: s(f.userDisplayName),
+      privateKey: pz.b64u(key), algorithm: -7, created: bwDate(f.creationDate) };
+  } catch (e) { return null; }
+}
+
+function bwDate(v) {
+  const d = new Date(typeof v === "string" ? v : "");
+  return isNaN(d) ? "" : d.toISOString();
+}
+
 export function fromBitwarden(data) {
   if (data.encrypted) throw new Error("bitwarden-encrypted");
   // the file comes from outside: lists that are not lists and values that
@@ -218,10 +241,11 @@ export function fromBitwarden(data) {
   const collections = new Map();
   for (const c of list(data.collections)) collections.set(c.id, s(c.name));
   const items = [];
+  let passkeys = 0, unknown = 0; // what has no place here
   for (const b of list(data.items)) {
     // 1 login, 2 secure note, 3 card, 4 identity, 5 SSH key
     const type = { 1: "login", 2: "note", 3: "card", 4: "identity", 5: "sshkey" }[b.type];
-    if (!type) continue;
+    if (!type) { unknown++; continue; }
     const it = blankItem(type);
     it.name = s(b.name);
     it.notes = s(b.notes);
@@ -233,6 +257,16 @@ export function fromBitwarden(data) {
       it.login.password = s(b.login.password);
       it.login.totp = s(b.login.totp);
       it.login.urls = list(b.login.uris).map((u) => s(u.uri)).filter(Boolean);
+      if (type === "login") {
+        // an item here holds one passkey
+        for (const f of list(b.login.fido2Credentials)) {
+          const k = it.passkey ? null : bwPasskey(f);
+          if (k) it.passkey = k; else passkeys++;
+        }
+        it.passwordChanged = bwDate(b.login.passwordRevisionDate);
+        it.history = list(b.passwordHistory).map((h) => ({ password: s(h.password), changed: bwDate(h.lastUsedDate) })).filter((h) => h.password)
+          .sort((x, y) => (x.changed < y.changed ? -1 : x.changed > y.changed ? 1 : 0)).slice(-20);
+      }
     }
     if (type === "card" && b.card) {
       const c = b.card;
@@ -255,7 +289,7 @@ export function fromBitwarden(data) {
     if (coll.length > 1) it.fields.push({ name: "Collections", value: coll.join(", "), hidden: false });
     items.push(finish(it));
   }
-  return { format: "Bitwarden", items };
+  return { format: "Bitwarden", items, passkeys, unknown };
 }
 
 // ---- KeePass 2 XML (KeePass and KeePassXC "XML" export, unencrypted)

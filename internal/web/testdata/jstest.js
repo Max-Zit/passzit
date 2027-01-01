@@ -163,6 +163,26 @@ try {
     { type: 4, name: "id", collectionIds: null, identity: { title: "Dr", firstName: "A", middleName: "M", lastName: "B", ssn: "1", passportNumber: "2", licenseNumber: "3" } }] }));
   expect("bitwarden organization", r.items[0].folder === "Servers/Lab" && r.items[0].fields.length === 0 && r.items[1].folder === "Shared" && r.items[1].fields[0].value === "Shared, Servers/Lab", r.items);
   expect("bitwarden identity", r.items[2].identity.first === "A" && r.items[2].identity.title === "Dr" && r.items[2].identity.middle === "M" && r.items[2].fields.map((f) => f.name + (f.hidden ? "*" : "")).join() === "Social security number*,Passport number*,License number*", r.items[2]);
+  // the history and the passkeys of Bitwarden come along, what cannot is counted
+  {
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const raw = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    const f = (x) => Object.assign({ credentialId: "01020304-0506-0708-090a-0b0c0d0e0f10", keyType: "public-key", keyAlgorithm: "ECDSA", keyCurve: "P-256", keyValue: pz.b64u(raw), rpId: "Shop.example", userHandle: "dXNlcg",
+      userName: "ana", counter: "0", discoverable: "true", creationDate: "2026-05-01T10:00:00.000Z" }, x);
+    const login = (...l) => ({ type: 1, name: "s", login: { username: "u", password: "p", passwordRevisionDate: "2026-06-01T00:00:00Z", fido2Credentials: l },
+      passwordHistory: [{ password: "second", lastUsedDate: "2026-06-01T00:00:00Z" }, { password: "first", lastUsedDate: "2026-01-01T00:00:00Z" }, { password: null }] });
+    r = tr.detect(JSON.stringify({ encrypted: false, items: [login(f(), f({ credentialId: "b64.AQID" })), login(f({ credentialId: "b64.AQID" })), login(f({ counter: "7" })), login(f({ keyValue: "PRIVATE" })), login(f({ credentialId: "c" })), { type: 99, name: "?" }] }));
+    const k = r.items[0].passkey, h = r.items[0].history;
+    let signs = false;
+    try {
+      const key = await crypto.subtle.importKey("pkcs8", pz.unb64u(k.privateKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+      const s = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new Uint8Array(3));
+      signs = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, kp.publicKey, s, new Uint8Array(3));
+    } catch (e) { signs = String(e); }
+    expect("bitwarden passkey", signs === true && k.credentialId === "AQIDBAUGBwgJCgsMDQ4PEA" && k.rpId === "shop.example" && k.userHandle === "dXNlcg" && k.userName === "ana" && r.items[1].passkey.credentialId === "AQID", [k, signs]);
+    expect("bitwarden: what is left out", r.passkeys === 4 && r.unknown === 1 && r.items.length === 5 && !r.items[2].passkey && !r.items[3].passkey && !r.items[4].passkey, [r.passkeys, r.unknown]);
+    expect("bitwarden history", h.map((x) => x.password).join() === "first,second" && h[1].changed === "2026-06-01T00:00:00.000Z" && r.items[0].passwordChanged === "2026-06-01T00:00:00.000Z", h);
+  }
   // Bitwarden files with lists that are not lists
   r = tr.detect(JSON.stringify({ encrypted: false, folders: { a: 1 }, items: [{ type: 1, name: 5, folderId: "__proto__", login: { username: "u", uris: "https://x.com" }, fields: { name: "x" } }, null] }));
   expect("bitwarden shapes", r.items.length === 1 && r.items[0].name === "5" && r.items[0].login.urls.length === 0 && r.items[0].fields.length === 0 && r.items[0].folder === "", r.items);

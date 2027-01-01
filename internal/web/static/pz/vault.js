@@ -4,7 +4,7 @@
 import * as pz from "./crypto.js";
 import {
   api, ApiError, t, el, icon, button, loadTexts, toast, confirmBox, copy, nextFrame,
-  loadKeys, saveKeys, lockNow, clearKeys, unlockWithPassword, myAccount, touch, idleLeft, kdfWeaker, wireLogout, clearSoon, tellTabs, onTabs, safeFileType,
+  loadKeys, saveKeys, hasKeys, keysSince, extKnown, lockNow, clearKeys, unlockWithPassword, myAccount, touch, idleLeft, kdfWeaker, wireLogout, clearSoon, tellTabs, onTabs, safeFileType,
 } from "./common.js";
 import { generatorPanel } from "./genui.js";
 import { detect, importEncrypted, exportEncrypted, exportCSV, inVault } from "./transfer.js";
@@ -79,6 +79,7 @@ async function start() {
     await new Promise((r) => setTimeout(r, 200));
   });
   let keys = null;
+  if (hasKeys() && await lockedSince()) clearKeys();
   try { keys = await loadKeys(); } catch (e) { showFatal(e.message); return; }
   // one unlock: the PassZit extension of this browser may already be open
   if (!keys && (keys = await keysFromExtension())) await saveKeys(keys);
@@ -97,6 +98,26 @@ async function start() {
 // hands its keys only to a vault tab it opened itself, or after the user
 // allowed it in a PassZit window (askUser); a script on this page alone
 // gets nothing.
+
+// The extension tells when the user last locked it. Keys this tab kept from
+// before that (it slept, or showed another site) are not used any more.
+let extLocked = -1; // not told yet
+window.addEventListener("message", (e) => {
+  if (e.source !== window || e.origin !== location.origin || !e.data || e.data.type !== "pz-locked-at") return;
+  extLocked = Number(e.data.at) || 0;
+  if (S.keys && hasKeys() && lockedAfter()) lock(true, true); // (not while they are being saved)
+});
+
+const lockedAfter = () => extLocked > 0 && extLocked >= keysSince();
+
+async function lockedSince() {
+  if (!extKnown()) return false;
+  for (let i = 0; i < 20 && extLocked < 0; i++) await new Promise((r) => setTimeout(r, 50));
+  if (extLocked < 0) extKnown(false); // gone: nobody waits the next time
+  return lockedAfter();
+}
+// a page the browser kept in memory starts anew
+window.addEventListener("pageshow", (e) => { if (e.persisted && S.keys) location.reload(); });
 
 let keysWait = null;
 let extUnlocked = false; // the extension is unlocked, but gave no keys yet
@@ -131,7 +152,7 @@ async function keysFromExtension(askUser) {
 
 function shareKeys() {
   if (!extHere || !S.keys) return;
-  window.postMessage({ type: "pz-keys-share", email: root.dataset.email,
+  window.postMessage({ type: "pz-keys-share", email: root.dataset.email, at: keysSince(),
     keys: { a: pz.b64u(S.keys.accountKey), p: pz.b64u(S.keys.privateKey), u: pz.b64u(S.keys.publicKey) } }, location.origin);
 }
 
@@ -258,17 +279,18 @@ async function upgradeKDF(acct, password, currentAuth) {
 // lock forgets everything decrypted: the dialogs (details, editor,
 // documentation, …) close, and the page loads again, so nothing of the
 // vault stays on the screen or in the memory of this tab. other: another
-// tab locked already (the server knows).
+// tab locked already (the server knows). old: only the keys of this tab were
+// from before a lock; the extension and other tabs may be unlocked anew.
 const LOCKED = "pz.locked";
 let locking = false;
-async function lock(other) {
+async function lock(other, old) {
   if (locking) return;
   locking = true;
   clearSoon();
   wipeScreen();
   // (also when another page of PassZit locked or signed out: only this one
   // reaches the extension)
-  if (extHere) window.postMessage({ type: "pz-lock" }, location.origin);
+  if (extHere && !old) window.postMessage({ type: "pz-lock" }, location.origin);
   if (other) { clearKeys(); if (extHere) await new Promise((r) => setTimeout(r, 200)); } else { clearKeys(); tellTabs("lock"); await lockNow(); }
   try { sessionStorage.setItem(LOCKED, "1"); } catch (e) { /* the unlock then offers Windows Hello at once */ }
   location.reload();
@@ -561,7 +583,7 @@ async function saveItem(item, data) {
   // opened with another key than the vault has now: it goes to nobody
   // who did not have it
   if (item.id && item.key !== v.key) throw new Error(t("This was changed on another device in the meantime. Reload and try again."));
-  const id = item.id || pz.uuid();
+  const id = item.id || item.newID || pz.uuid();
   const sealed = await pz.sealJSON(v.key, data, pz.AAD.item(vaultID, id));
   const res = await api("PUT", "/api/items/" + id, { vault_id: vaultID, data: sealed, revision: item.revision || 0, key_version: v.keyVersion });
   const now = new Date().toISOString();
@@ -802,7 +824,7 @@ function visibleItems() {
     if (S.only && S.view === "vault" && !S.only.ids.has(it.id)) continue;
     if (d) {
       if (S.kind === "fav" ? !d.favorite : S.kind && !kindsOf(d).includes(S.kind)) continue;
-      if (q && !searchText(d).includes(q)) continue;
+      if (q && !searchText(d, useOnly(it)).includes(q)) continue;
     } else if (q || S.kind) continue; // what cannot be opened fits no search
     out.push(it);
   }
@@ -855,7 +877,7 @@ let extCreds = false; // … with credentials from elsewhere, and keys among the
 const extWaits = new Map();
 window.addEventListener("message", (e) => {
   if (e.source !== window || e.origin !== location.origin || !e.data) return;
-  if (e.data.type === "pz-ext-here") { extHere = true; extSignIns = e.data.signIns === true; extCreds = e.data.creds === true; }
+  if (e.data.type === "pz-ext-here") { extHere = true; if (e.data.locks === true) extKnown(true); extSignIns = e.data.signIns === true; extCreds = e.data.creds === true; }
   const wait = e.data.sign ? e.data.id + "#" + e.data.sign : e.data.id;
   if (e.data.type === "pz-connect-result" && extWaits.has(wait)) {
     const done = extWaits.get(wait);
@@ -1465,12 +1487,13 @@ function itemActions(it) {
   // of several sign-ins one goes out, or all when the user says so
   const send = !it.deleted_at && it.data && !useOnly(it) && !S.acct.no_sends
     ? button(t("Send a copy"), { class: "ghost", icon: "link", onclick: (ev) => {
-      if (signs.length < 2) { openSends(itemText(it.data)); return; }
-      popMenu(ev.currentTarget, t("Send a copy"), [...choices(signs, (s) => openSends(itemText(Object.assign({}, s.data, { logins: undefined })))), { text: t("All sign-ins"), onclick: () => openSends(itemText(it.data)) }]);
+      const out = (d) => { reportUse(it, "copy"); openSends(itemText(d)); };
+      if (signs.length < 2) { out(it.data); return; }
+      popMenu(ev.currentTarget, t("Send a copy"), [...choices(signs, (s) => out(Object.assign({}, s.data, { logins: undefined }))), { text: t("All sign-ins"), onclick: () => out(it.data) }]);
     } }) : null;
   // a copy shows everything in the editor: not of items that are only used
   const dup = !it.deleted_at && it.data && !useOnly(it) && (canEditItem(it) || personalVault())
-    ? button(t("Duplicate"), { class: "ghost", icon: "copy", onclick: () => startCopy(it) }) : null;
+    ? button(t("Duplicate"), { class: "ghost", icon: "copy", onclick: () => { reportUse(it, "copy"); startCopy(it); } }) : null;
   if (!canEditItem(it)) return send || dup ? el("div", { class: "row vactions" }, dup, send) : null;
   if (it.deleted_at) {
     return el("div", { class: "row vactions" },
@@ -1795,6 +1818,18 @@ function renderEditor() {
     el("div", null, el("label", { text: t("More fields") }), fields, button(t("Add a field"), { class: "ghost sm", icon: "plus", onclick: () => addField({ name: "", value: "", hidden: false }) })),
     el("label", { class: "check" }, fav, " " + t("Favorite")),
     el("div", { class: "row vactions" }, save, button(t("Cancel"), { class: "ghost", onclick: () => { S.editing = null; render(); } })));
+  // what is made visible here counts like "Show" in the details
+  if (e.item) {
+    const hidden = (i) => (i.tagName === "TEXTAREA" ? i.classList.contains("masked") : i.type === "password");
+    const secrets = [...form.querySelectorAll("input, textarea")].filter((i) => hidden(i) && i.value);
+    const look = () => setTimeout(() => {
+      if (!secrets.length || secrets.every(hidden)) return;
+      secrets.length = 0;
+      reportUse(e.item, "show");
+    }, 0);
+    form.addEventListener("click", look);
+    form.addEventListener("change", look);
+  }
   let saving = false;
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -1848,6 +1883,9 @@ function renderEditor() {
       const r = out.connect && !out.source ? con.rotation() : null;
       if (r) out.rotation = r;
     }
+    // (now: with further sign-ins a key item becomes one with a list, where
+    // its parts are still there)
+    const gone = lostWith(old, type.value, !!out.connect, more.count());
     if (out.type === "login" || out.type === "sshkey") {
       const host = out.connect && out.connect.host;
       try { if (await more.into(out, old)) pwChanged = true; } catch (x) { refuse(x); return; }
@@ -1855,11 +1893,17 @@ function renderEditor() {
     }
     if (!out.name && out.connect) out.name = out.connect.host;
     if (!out.name) { err.textContent = t("Enter a name."); err.hidden = false; return; }
+    if (gone.length && !(await confirmBox(t("With the new type this is deleted from the item: %s. Save anyway?", gone.join(", ")), t("Save and delete"), true))) return;
     save.disabled = true;
     try {
       const target = vaultSel.value || curVault;
       if (e.copyOf) out = entering(out, target, e.copyOf.it.vault_id, e.copyOf.it.data);
-      let saved = e.item && target !== e.item.vault_id ? await moveItem(e.item, target, out) : await saveItem(e.item || { vault_id: target }, out);
+      // a new item keeps its id: when the answer to the first try was lost,
+      // the second one finds it instead of making another
+      let item = e.item;
+      if (!item && e.sent) { await sync(S.revision); item = S.items.get(e.sent) || null; }
+      e.sent = e.sent || pz.uuid();
+      let saved = item && target !== item.vault_id ? await moveItem(item, target, out) : await saveItem(item || { vault_id: target, newID: e.sent }, out);
       if (pwChanged) reportUse(saved, "changed");
 
       if (e.copyOf && e.copyOf.files.length) saved = await copyFiles(e.copyOf, saved);
@@ -1881,6 +1925,27 @@ function renderEditor() {
   return form;
 }
 
+
+// lostWith names what an item loses when the user chose another type for it.
+function lostWith(old, type, connect, signs) {
+  if (!old || old.type === type) return [];
+  const gone = [];
+  if (old.type === "login") {
+    const l = old.login || {};
+    if (l.username) gone.push(t("User name"));
+    if (l.password) gone.push(t("Password"));
+    if ((old.history || []).length) gone.push(t("the password history"));
+    if (l.totp) gone.push(t("Authenticator key (TOTP)"));
+    if ((l.urls || []).some(Boolean)) gone.push(t("Websites"));
+    if (old.passkey) gone.push(t("Passkey"));
+    if ((old.logins || []).length && !(type === "sshkey" && signs)) gone.push(t("the other sign-ins"));
+  }
+  if (old.card && Object.values(old.card).some(Boolean)) gone.push(t("Card"));
+  if (old.identity && Object.values(old.identity).some(Boolean)) gone.push(t("Identity"));
+  if (old.type === "sshkey" && hasKey(old)) gone.push(t("SSH key"));
+  if (old.connect && old.connect.tool && !connect) gone.push(t("Remote connection"));
+  return gone;
+}
 
 // copyFiles gives a duplicate its own copies of the files. The item is saved
 // already: a file that cannot be copied is named, the rest stays.
@@ -2104,11 +2169,16 @@ function openImport() {
     err.hidden = false;
   };
   const show = () => {
-    const have = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)));
+    const have = inVault(ownItems());
     const dup = parsed.items.filter((d) => have(d)).length;
+    // (an own export holds the items of shared vaults too)
+    const there = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i) && i.vault_id !== personalVault()));
+    const team = parsed.items.filter((d) => !have(d) && there(d)).length;
     const folders = new Set(parsed.items.map((d) => d.folder).filter(Boolean)).size;
     summary.replaceChildren(el("p", null, el("b", { text: parsed.format }), " · ", t("%d items", parsed.items.length), " · ", t("%d folders", folders),
       dup ? " · " + t("%d already in the vault", dup) : ""),
+      ...(team ? [el("p", null, t("Already in a shared vault: %d. The import makes copies of them in your own vault, which stay when that access ends.", team))] : []),
+      ...leftOut(parsed).map((x) => el("p", { class: "muted", text: x })),
       ...(parsed.dropped ? [el("p", { class: "muted", text: t("Files and documentation are not imported (%d items have some): they stay with the original items.", parsed.dropped) })] : []));
     go.disabled = !parsed.items.length;
   };
@@ -2151,7 +2221,7 @@ function openImport() {
       await sync(S.revision); // a repeated import sees what the first try saved
       const n = await runImport(parsed.items, skip.checked, into.value, (msg) => { summary.replaceChildren(el("p", { text: msg })); });
       d.close();
-      toast(t("%d items imported.", n.done) + (parsed.dropped ? " " + t("Files and documentation were not imported.") : "") +
+      toast(t("%d items imported.", n.done) + leftOut(parsed).map((x) => " " + x).join("") + (parsed.dropped ? " " + t("Files and documentation were not imported.") : "") +
         (n.tooLarge ? " " + t("%d items were too large and were not imported.", n.tooLarge) : ""), n.tooLarge > 0);
       render();
     } catch (e) {
@@ -2167,8 +2237,18 @@ function openImport() {
     el("div", { class: "row end" }, go));
 }
 
+// ownItems are the items of the own vault, where an import goes: one that is
+// only in a shared vault is not there, and that access may end.
+function ownItems() { return [...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i) && i.vault_id === personalVault()); }
+
+// leftOut says what of a file of another program has no place here.
+function leftOut(p) {
+  return [p.passkeys ? t("Passkeys that cannot be taken over: %d. They stay in the other program; make new ones on those websites.", p.passkeys) : "",
+    p.unknown ? t("Items of a kind PassZit does not know, not imported: %d.", p.unknown) : ""].filter(Boolean);
+}
+
 async function runImport(items, skipDupes, into, progress) {
-  const have = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)));
+  const have = inVault(ownItems());
   const todo = skipDupes ? items.filter((d) => !have(d)) : items.slice();
   // folders of the personal vault by path ("A/B" makes B inside A;
   // existing ones are reused)
@@ -2188,7 +2268,7 @@ async function runImport(items, skipDupes, into, progress) {
   const { key, keyVersion } = S.vaults.get(vaultID);
   let done = 0, tooLarge = 0;
   // credentials of other items in the file: linked to where they are now
-  const here = inVault([...S.items.values()].filter((i) => i.data && !i.deleted_at && !isFolder(i)));
+  const here = inVault(ownItems());
   const newID = new Map(), used = new Set();
   for (const d of todo) if (d.exportId) newID.set(d.exportId, pz.uuid());
   for (const d of items) if (d.exportId && !newID.has(d.exportId) && here(d)) newID.set(d.exportId, here(d).id);
@@ -2234,7 +2314,7 @@ function openExport(ids) {
     el("p", { class: "small muted", text: t("Keep this password: without it the file cannot be opened. It does not have to be your master password.") }));
   const understood = el("input", { type: "checkbox" });
   const csvPart = el("div", { hidden: true }, el("div", { class: "callout warn" }, icon("alert"), el("div", { text: t("A CSV file is not encrypted: anyone who gets it can read all your passwords. Use it only to move to another program, and delete it right after.") })),
-    el("p", { class: "small muted", text: t("CSV keeps logins and secure notes. Of cards, identities and SSH keys it keeps only the name, notes and fields; password history, files and documentation are left out.") }),
+    el("p", { class: "small muted", text: t("CSV keeps logins and secure notes. Of cards, identities and SSH keys it keeps only the name, notes and fields; password history, passkeys, the connections of devices, files and documentation are left out.") }),
     el("label", { class: "check" }, understood, " " + t("I understand that this file is not protected.")));
   const sync2 = () => { encPart.hidden = !fmtEnc.checked; csvPart.hidden = fmtEnc.checked; };
   fmtEnc.addEventListener("change", sync2);

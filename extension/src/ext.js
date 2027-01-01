@@ -113,22 +113,47 @@ export async function hostAllowed(origin) {
   return false;
 }
 
-export async function call(server, token, method, path, body) {
-  const opt = { method, headers: {}, cache: "no-store", credentials: "omit" };
+// readAll reads an answer to its end; more is called for every piece.
+async function readAll(r, more) {
+  if (!r.body) return "";
+  const from = r.body.getReader(), utf8 = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await from.read();
+    if (done) return text + utf8.decode();
+    more();
+    text += utf8.decode(value, { stream: true });
+  }
+}
+
+// call asks the server. It gives up when nothing came for wait milliseconds
+// (longer for what is sent along): others wait for their turn (sync).
+export async function call(server, token, method, path, body, wait = 30000) {
+  const stop = new AbortController();
+  const opt = { method, headers: {}, cache: "no-store", credentials: "omit", signal: stop.signal };
   if (token) opt.headers.Authorization = "Bearer " + token;
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
   }
-  let r;
+  let timer = setTimeout(() => stop.abort(), wait + (opt.body || "").length / 20);
+  const more = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), wait); };
+  const away = () => new ApiError(0, "network", t("The server cannot be reached. Check the connection and try again."));
+  let r, text;
   try {
     r = await fetch(server + path, opt);
+    more();
+    text = await readAll(r, more);
   } catch (e) {
-    throw new ApiError(0, "network", t("The server cannot be reached. Check the connection and try again."));
+    throw away();
+  } finally {
+    clearTimeout(timer);
   }
-  let data = null;
-  try { data = await r.json(); } catch (e) { /* not JSON */ }
+  let data = null, json = r.status === 204;
+  try { data = JSON.parse(text); json = true; } catch (e) { /* not JSON */ }
   if (!r.ok) throw new ApiError(r.status, data && data.error || "error", data && data.message || t("Something went wrong (%s).", r.status));
+  // another page in its place: the sign-in of a guest network, a proxy
+  if (!json) throw away();
   return data;
 }
 

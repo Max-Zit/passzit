@@ -16,6 +16,7 @@ import (
 // compressing each file once. The WebAssembly module is ~2 MB raw and
 // ~0.6 MB compressed.
 func gzipStatic(files fs.FS, next http.Handler) http.Handler {
+	// (only files that exist are kept)
 	var cache sync.Map // name → []byte (nil: not worth it)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
@@ -26,7 +27,12 @@ func gzipStatic(files fs.FS, next http.Handler) http.Handler {
 		}
 		v, ok := cache.Load(name)
 		if !ok {
-			v = gzipFile(files, name)
+			z, exists := gzipFile(files, name)
+			if !exists {
+				next.ServeHTTP(w, r)
+				return
+			}
+			v = z
 			cache.Store(name, v)
 		}
 		b, _ := v.([]byte)
@@ -44,18 +50,22 @@ func gzipStatic(files fs.FS, next http.Handler) http.Handler {
 
 var compressible = map[string]bool{".js": true, ".css": true, ".svg": true, ".json": true, ".html": true, ".txt": true, ".wasm": true}
 
-func gzipFile(files fs.FS, name string) []byte {
+// gzipFile compresses a file; nil: it is served as it is.
+func gzipFile(files fs.FS, name string) (z []byte, exists bool) {
 	raw, err := fs.ReadFile(files, name)
-	if err != nil || len(raw) < 1024 {
-		return nil
+	if err != nil {
+		return nil, false
+	}
+	if len(raw) < 1024 {
+		return nil, true
 	}
 	var buf bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if _, err := zw.Write(raw); err != nil {
-		return nil
+		return nil, true
 	}
 	if err := zw.Close(); err != nil {
-		return nil
+		return nil, true
 	}
-	return buf.Bytes()
+	return buf.Bytes(), true
 }

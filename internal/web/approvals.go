@@ -21,6 +21,9 @@ type approved struct {
 	state           string
 	action, summary string
 	changes         []store.ApprovalChange
+	// noTurn is set when another change was still being saved (takeTurn):
+	// nothing ran.
+	noTurn *bool
 }
 
 // same tells whether the replay would do what the request said it does.

@@ -18,7 +18,7 @@ Its programs contain the following components under their own licenses, all comp
 | github.com/google/uuid | v1.6.0 | BSD-3-Clause |
 | github.com/jackc/pgpassfile | v1.0.0 | MIT |
 | github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT |
-| github.com/jackc/pgx/v5 | v5.14.0 | MIT |
+| github.com/jackc/pgx/v5 | v5.14.1 | MIT |
 | github.com/jackc/puddle/v2 | v2.2.4 | MIT |
 | github.com/jonboulle/clockwork | v0.5.0 | Apache-2.0 |
 | github.com/lib/pq | v1.10.9 | MIT |
@@ -808,7 +808,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## github.com/jackc/pgx/v5 v5.14.0 (MIT)
+## github.com/jackc/pgx/v5 v5.14.1 (MIT)
 
 ```
 Copyright (c) 2013-2021 Jack Christensen

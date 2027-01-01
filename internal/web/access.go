@@ -229,6 +229,7 @@ func (s *Server) apiEmergency(w http.ResponseWriter, r *http.Request) {
 }
 
 type addEmergencyReq struct {
+	factorReq
 	GranteeID int64  `json:"grantee_id"`
 	SealedKey string `json:"sealed_key"`
 	WaitDays  int    `json:"wait_days"`
@@ -237,15 +238,26 @@ type addEmergencyReq struct {
 	KeyKind string `json:"key_kind,omitempty"`
 }
 
+// apiAddEmergency: the contact can get at the personal vault, also after a new
+// master password. So it asks for the master password and the second factor
+// like the recovery key, and the user hears of it.
 func (s *Server) apiAddEmergency(w http.ResponseWriter, r *http.Request) {
 	var q addEmergencyReq
-	if !readJSON(w, r, 4<<10, &q) {
+	if !readJSON(w, r, 64<<10, &q) {
 		return
 	}
+	if q.CurrentAuth == "" { // a page from before 0.9.23: nobody guesses here
+		apiError(w, http.StatusConflict, "old_page", s.msg(r, "PassZit was updated. Reload this page (F5), then make the change again."))
+		return
+	}
+	if !s.confirmFactor(w, r, q.factorReq, "adding an emergency contact", true) {
+		return
+	}
+	u := userFrom(r)
 	if q.KeyKind == "" {
 		q.KeyKind = store.EmergencyKeyAccount
 	}
-	if err := s.store.AddEmergency(r.Context(), userFrom(r).ID, q.GranteeID, q.SealedKey, q.KeyKind, q.WaitDays); err != nil {
+	if err := s.store.AddEmergency(r.Context(), u.ID, q.GranteeID, q.SealedKey, q.KeyKind, q.WaitDays); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			apiError(w, http.StatusConflict, "exists", s.msg(r, "This person is your emergency contact already."))
 			return
@@ -254,6 +266,13 @@ func (s *Server) apiAddEmergency(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "emergency.add", fmt.Sprintf("user:%d", q.GranteeID), "emergency contact added (waiting time %d days)", q.WaitDays)
+	who := fmt.Sprintf("user %d", q.GranteeID)
+	if g, err := s.store.UserByID(r.Context(), q.GranteeID); err == nil {
+		who = g.Email
+	}
+	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "An emergency contact was added to your PassZit account",
+		Lines: [][]any{{"%s can now ask for emergency access to your personal vault, with a waiting time of %d days (added from the address %s).", who, q.WaitDays, clientIP(r)},
+			{"If this was not you, remove the person under My account → Emergency access, change your master password and tell your administrator."}}}, "/account#emergency")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -610,7 +629,13 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, result, page := false, errRequesterGone, []byte(nil)
 	if s.requesterActive(r.Context(), a.RequestedBy) {
-		ok, result, page = s.replayApproved(r, a)
+		var noTurn bool
+		ok, result, page = s.replayApproved(r, a, &noTurn)
+		if noTurn && s.store.ReopenApproval(r.Context(), id) == nil {
+			// nothing was done: it waits again, for anybody to approve
+			s.redirectErr(w, r, back, msgTurnTaken)
+			return
+		}
 	}
 	_ = s.store.FinishApproval(r.Context(), id, ok, result)
 	s.audit(r, "approval.approve", fmt.Sprintf("approval:%d", id), "approved: %s (requested by %s) — %s", a.Summary, a.RequestedBy, result)
@@ -630,8 +655,9 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 }
 
 // replayApproved runs the stored request as the approving administrator.
-// page is what it answered when that was a page and not a redirect.
-func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, result string, page []byte) {
+// page is what it answered when that was a page and not a redirect; noTurn is
+// set when it did not run because another change was still being saved.
+func (s *Server) replayApproved(r *http.Request, a *store.Approval, noTurn *bool) (ok bool, result string, page []byte) {
 	if s.mux == nil {
 		return false, "not available", nil
 	}
@@ -641,7 +667,7 @@ func (s *Server) replayApproved(r *http.Request, a *store.Approval) (ok bool, re
 		return false, "the stored request cannot be read", nil
 	}
 	body := form.Encode()
-	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, by: a.RequestedBy, state: a.State, action: a.Action, summary: a.Summary, changes: a.Changes})
+	ctx := context.WithValue(r.Context(), approvedKey{}, approved{id: a.ID, by: a.RequestedBy, state: a.State, action: a.Action, summary: a.Summary, changes: a.Changes, noTurn: noTurn})
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, a.Path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	// links in the answer and in mails name the address of this console

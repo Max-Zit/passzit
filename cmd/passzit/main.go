@@ -44,6 +44,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -197,7 +198,10 @@ func loadConfig() (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c, json.Unmarshal(b, c)
+	if err := json.Unmarshal(b, c); err != nil {
+		return nil, fmt.Errorf("the settings file %s is damaged (%w): remove it and sign in again", p, err)
+	}
+	return c, nil
 }
 
 func (c *config) save() error {
@@ -209,7 +213,7 @@ func (c *config) save() error {
 		return err
 	}
 	b, _ := json.MarshalIndent(c, "", "  ") // #nosec G117 -- the session key is sealed, the file readable only by the user
-	return os.WriteFile(p, b, 0o600)
+	return replaceFile(p, b)                // (a full disk must not leave half a file: no command would run)
 }
 
 // ---- server API
@@ -865,6 +869,7 @@ func cmdGet(args []string) error {
 			if r.ID == it.ID {
 				b, _ := json.MarshalIndent(r.Data, "", "  ")
 				fmt.Println(safe(string(b), true))
+				report(c, it.ID, "show")
 			}
 		}
 	default:
@@ -897,32 +902,55 @@ func chooseSignIn(it item, what, login string) (item, error) {
 
 // totpNow computes the current code of a base32 secret or an otpauth:// URI.
 func totpNow(s string, now time.Time) (string, error) {
+	// the same rules as in the web vault (totp.js): what it refuses is
+	// refused here, instead of giving a wrong code
+	s = strings.TrimSpace(s)
 	secret, digits, period, algo := s, 6, 30, "SHA1"
-	if u, err := url.Parse(s); err == nil && u.Scheme == "otpauth" {
+	if len(s) >= 10 && strings.EqualFold(s[:10], "otpauth://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return "", errors.New("the address of the one-time code cannot be read")
+		}
+		if !strings.EqualFold(u.Host, "totp") {
+			return "", errors.New("only one-time codes by the time (TOTP) are supported")
+		}
 		q := u.Query()
 		secret = q.Get("secret")
-		if d, err := strconv.Atoi(q.Get("digits")); err == nil && d >= 6 && d <= 8 {
-			digits = d
+		if v := q.Get("digits"); v != "" {
+			digits, _ = strconv.Atoi(v)
 		}
-		if p, err := strconv.Atoi(q.Get("period")); err == nil && p > 0 && p <= 300 {
-			period = p
+		if v := q.Get("period"); v != "" {
+			period, _ = strconv.Atoi(v)
 		}
-		if a := strings.ToUpper(q.Get("algorithm")); a != "" {
-			algo = a
+		if digits < 6 || digits > 8 || period < 10 || period > 300 {
+			return "", errors.New("the one-time code has settings that are not supported (digits or period)")
+		}
+		if a := q.Get("algorithm"); a != "" {
+			algo = strings.Replace(strings.ToUpper(a), "-", "", 1)
 		}
 	}
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.ReplaceAll(strings.TrimRight(secret, "="), " ", "")))
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.Map(func(r rune) rune {
+		if r == '=' || r == '-' || unicode.IsSpace(r) {
+			return -1
+		}
+		return unicode.ToUpper(r)
+	}, secret))
 	if err != nil || len(key) == 0 {
 		return "", errors.New("the one-time code secret is not valid base32")
 	}
+	if len(key) < 10 {
+		return "", errors.New("the one-time code secret is too short")
+	}
 	var h func() hash.Hash
 	switch algo {
+	case "SHA1":
+		h = sha1.New
 	case "SHA256":
 		h = sha256.New
 	case "SHA512":
 		h = sha512.New
 	default:
-		h = sha1.New
+		return "", fmt.Errorf("the one-time code uses an algorithm that is not supported (%s)", safe(algo, false))
 	}
 	var msg [8]byte
 	binary.BigEndian.PutUint64(msg[:], uint64(now.Unix()/int64(period))) // #nosec G115 -- time after 1970

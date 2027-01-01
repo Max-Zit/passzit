@@ -379,8 +379,10 @@ async function lock() {
 // one lock for both, when the user locks or signs out here. (Not when the
 // time without use is over: the web vault counts its own, somebody may be
 // working there.) The pages listen on this channel for each other, those of
-// servers before 0.9.23 too.
+// servers before 0.9.23 too. A page that is away now (a sleeping tab, one
+// that shows another site) hears of it from bridge.js when it comes back.
 async function lockPages() {
+  await api.storage.local.set({ lockedAt: Date.now() });
   const s = await settings();
   if (!s.server) return;
   const origins = sameServer(s.server);
@@ -395,6 +397,20 @@ async function lockPages() {
       c.close();
     },
   }).catch(() => {})))]);
+}
+
+// lastLock is when the user last locked here or signed out (lockPages). A time
+// that is still to come says nothing: the clock was set back.
+async function lastLock() {
+  const at = Number((await api.storage.local.get({ lockedAt: 0 })).lockedAt) || 0;
+  return at <= Date.now() ? at : 0;
+}
+
+// tellLogout ends the device token of a former sign-in on the server. The
+// user is not kept waiting long for it.
+async function tellLogout(s) {
+  if (!s.server || !s.token) return;
+  await call(s.server, s.token, "POST", "/api/ext/logout", undefined, 5000).catch(() => {});
 }
 
 async function signedOut() {
@@ -1154,7 +1170,7 @@ function launcherPairURL() {
   return "maxzit-launcher://pair?app=passzit&browser=" + (firefox ? "firefox" : "chromium") + "&id=" + encodeURIComponent(firefox ? "passzit@maxzit.com" : api.runtime.id);
 }
 
-// syncPairScript puts bridge.js on the vault and Launcher pages of the
+// syncPairScript puts bridge.js on the vault, account and Launcher pages of the
 // server this extension is signed in to (match patterns have no port: the
 // sender's origin and path are checked when a request comes).
 async function syncPairScript() {
@@ -1163,7 +1179,7 @@ async function syncPairScript() {
   // also before sign-in: "Connect with the web vault" needs it on the vault page
   const origins = s.server ? sameServer(s.server) : [];
   const want = [];
-  for (const o of origins) { const u = new URL(o); want.push(u.protocol + "//" + u.hostname + "/launcher*", u.protocol + "//" + u.hostname + "/vault*"); }
+  for (const o of origins) { const u = new URL(o); want.push(...["/account*", "/launcher*", "/vault*"].map((p) => u.protocol + "//" + u.hostname + p)); }
   const has = origins.length && await hostAllowed(origins[0]);
   const same = regs.length && JSON.stringify(regs[0].matches) === JSON.stringify(want);
   if (regs.length && (!has || !same)) await api.scripting.unregisterContentScripts({ ids: [PAIR] });
@@ -1718,10 +1734,13 @@ const handlers = {
     const s = await settings();
     return { server: s.server, email: s.email, signedIn: !!s.token, unlocked: !!S.keys, pending: livePending().length, offerSave: s.offerSave };
   },
-  async unlocked(msg) {
+  // (begun: S.locks when the caller began; a lock since then stays)
+  async unlocked(msg, sender, begun = S.locks) {
     syncPairScript().catch(() => {});
     // (both at once: ready() locks when they do not belong together)
-    const account = accountOf(await settings());
+    const now = await settings();
+    if (S.locks !== begun || !now.token) throw new Error(t("The vault is locked"));
+    const account = accountOf(now);
     S.keys = { accountKey: pz.unb64u(msg.keys.a), privateKey: pz.unb64u(msg.keys.p), publicKey: pz.unb64u(msg.keys.u) };
     S.account = account;
     const open = still();
@@ -1733,26 +1752,33 @@ const handlers = {
     S.clipSeconds = Number.isInteger(msg.clip) && msg.clip >= 5 && msg.clip <= 600 ? msg.clip : 30;
     S.vaultKeys.clear();
     S.revision = 0;
-    await sync(true);
     open();
-    armLock();
+    armLock(); // before the server is asked: that may take long, or fail
     api.alarms.create("pz-sync", { periodInMinutes: 5 });
+    try { await sync(true); } catch (e) {
+      // without the vault it is not unlocked (the popup asks again)
+      if (S.locks === begun) {
+        const offers = S.pending; // they still wait for the next unlock
+        await lock();
+        if (!S.keys) S.pending = offers;
+      }
+      throw e;
+    }
+    open();
     await badge();
     // a waiting "Open with" runs only from its own unlock window (openPending)
     return { ok: true };
   },
   async lock() { await lock(); await lockPages(); return { ok: true }; },
   async logout() {
+    // first here: the server may take long to answer, or never
     const cur = await settings();
-    try {
-      const s = await server();
-      await call(s.server, s.token, "POST", "/api/ext/logout");
-    } catch (e) { /* signed out anyway */ }
     await signedOut();
     await lockPages();
     // the user signed out here: the next sign-in takes the account's key
     // derivation as it is then
     await kdfForget(cur.server, cur.email).catch(() => {});
+    await tellLogout(cur);
     return { ok: true };
   },
   // the popup opens the web vault: that tab gets the unlocked keys (one
@@ -1962,16 +1988,20 @@ const handlers = {
       const r = await askUser("link", { origin: senderPage(sender).origin, email: acct.email, current: s.token ? s.email : "" }, sender.tab.id);
       if (!r.ok) throw new Error(t("Not connected: this was not confirmed in the PassZit window."));
     }
-    if (s.token && s.token !== token) await call(s.server, s.token, "POST", "/api/ext/logout").catch(() => {});
     await lock();
     await kdfForget(s.server, acct.email).catch(() => {});
     await saveSettings({ token, email: acct.email, device: deviceName() });
     await syncPairScript().catch(() => {});
+    if (s.token !== token) await tellLogout(s);
     return { email: acct.email };
   },
   async pageUnlocked(msg, sender) {
+    const begun = S.locks;
     await ownPage(sender, "/vault");
     const s = await settings();
+    // keys from before the user locked the extension unlock nothing (a page
+    // of a server before 0.9.23 does not tell)
+    if (msg.at > 0 && msg.at <= await lastLock()) return { ok: true };
     if (S.keys || !s.token || !s.email || s.email.toLowerCase() !== String(msg.email || "").toLowerCase()) return { ok: true };
     const k = msg.keys || {};
     const acct = await call(s.server, s.token, "GET", "/api/account");
@@ -1984,7 +2014,13 @@ const handlers = {
     // never changes, so the one seen first here must be the one now.
     const mem = await accountMemory();
     if (mem.own && mem.own !== k.u) throw new Error(t("The web vault offers other keys than the ones this extension knows for the account, so it stays locked. If your account was made anew, sign out here and connect again."));
-    return await handlers.unlocked({ keys: { a: k.a, p: k.p, u: k.u }, lock: acct.lock_minutes, clip: acct.clipboard_seconds });
+    // the keys were checked for this sign-in, not for one made meanwhile
+    if ((await settings()).token !== s.token) return { ok: true };
+    return await handlers.unlocked({ keys: { a: k.a, p: k.p, u: k.u }, lock: acct.lock_minutes, clip: acct.clipboard_seconds }, null, begun);
+  },
+  async pageLockedAt(msg, sender) {
+    await ownPage(sender, "/");
+    return { at: await lastLock() };
   },
   async pageLock(msg, sender) {
     await ownPage(sender, "/vault");
@@ -2195,7 +2231,7 @@ api.runtime.onMessage.addListener((msg, sender, reply) => {
   const ext = api.runtime.getURL("");
   const extPage = sender.origin !== undefined ? sender.origin + "/" === ext && (sender.url || "").startsWith(ext) : (sender.url || "").startsWith(ext);
   const fromPage = !!sender.tab && !extPage;
-  if (sender.id !== api.runtime.id || (fromPage && !["capture", "codeField", "launcherPair", "pageConnect", "pageKeys", "pageUnlocked", "pageLock", "consoleOpen", "consoleState", "pageLinkInfo", "pageLink", "passkeyRequest"].includes(msg.type))) return false;
+  if (sender.id !== api.runtime.id || (fromPage && !["capture", "codeField", "launcherPair", "pageConnect", "pageKeys", "pageUnlocked", "pageLock", "pageLockedAt", "consoleOpen", "consoleState", "pageLinkInfo", "pageLink", "passkeyRequest"].includes(msg.type))) return false;
   const h = handlers[msg.type];
   if (!h) return false;
   ready().then(() => h(msg, sender)).then((r) => reply({ ok: true, data: r }), (e) => reply({ ok: false, error: e.message || String(e), status: e.status || 0 }));

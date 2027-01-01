@@ -28,6 +28,9 @@ import (
 
 const (
 	settingBackup = "backup"
+	// settingBackupResult is how the last backup went: apart from the
+	// settings, which an administrator may be saving at that moment.
+	settingBackupResult = "backup_result"
 	// settingBackupWatch is the state of warnOldBackup.
 	settingBackupWatch = "backup_watch"
 	sealBackupKey      = "settings.backup.passphrase"
@@ -52,6 +55,12 @@ type BackupSettings struct {
 		Dir      string `json:"dir"`
 		HostKey  string `json:"host_key"`
 	} `json:"sftp"`
+	// (kept with the settings before 0.9.23)
+	BackupResult
+}
+
+// BackupResult is how the last backups went.
+type BackupResult struct {
 	LastRun   time.Time `json:"last_run"`
 	LastOK    bool      `json:"last_ok"`
 	LastError string    `json:"last_error,omitempty"`
@@ -84,6 +93,13 @@ func (s *Server) backupSettings(ctx context.Context) (BackupSettings, error) {
 	b := BackupSettings{Hour: 2, Keep: 7}
 	if err := s.store.GetSetting(ctx, settingBackup, &b); err != nil {
 		return BackupSettings{}, fmt.Errorf("the backup settings cannot be read: %w", err)
+	}
+	var last *BackupResult
+	if err := s.store.GetSetting(ctx, settingBackupResult, &last); err != nil {
+		return BackupSettings{}, fmt.Errorf("the result of the last backup cannot be read: %w", err)
+	}
+	if last != nil {
+		b.BackupResult = *last
 	}
 	if b.Keep < 1 {
 		b.Keep = 7
@@ -242,8 +258,9 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 	// The outcome is recorded also when the backup ran out of time.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	fresh, serr := s.backupSettings(ctx) // keep settings saved meanwhile
+	now, serr := s.backupSettings(ctx)
 	if serr == nil {
+		fresh := now.BackupResult
 		fresh.LastRun, fresh.LastOK, fresh.LastError, fresh.LastCopy = b.LastRun, b.LastOK, b.LastError, b.LastCopy
 		if err == nil {
 			fresh.LastFile, fresh.LastSize, fresh.LastLocalAt = name, size, start
@@ -251,7 +268,7 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 		if b.LastOK {
 			fresh.LastOKAt = start
 		}
-		serr = s.store.SetSetting(ctx, settingBackup, fresh)
+		serr = s.store.SetSetting(ctx, settingBackupResult, fresh)
 	}
 	if serr != nil {
 		s.log.Error("the result of the console backup is not saved", "err", serr)

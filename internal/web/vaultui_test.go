@@ -95,7 +95,7 @@ func TestVaultInBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	sealedVK, _ := vaultcrypto.SealTo(adminPub, bvk, "passzit/emergency/v2|bob@example.com|"+admin.email+"|"+bpv)
-	bob.must("POST", "/api/emergency", addEmergencyReq{GranteeID: adminID, SealedKey: sealedVK, WaitDays: 2, KeyKind: store.EmergencyKeyVault}, nil)
+	bob.must("POST", "/api/emergency", addEmergencyReq{factorReq: bob.proof(bob.code()), GranteeID: adminID, SealedKey: sealedVK, WaitDays: 2, KeyKind: store.EmergencyKeyVault}, nil)
 	bob.must("GET", "/api/emergency", nil, &bl)
 	admin.must("POST", fmt.Sprintf("/api/emergency/%d/request", bl.Contacts[0].ID), nil, nil)
 	bob.must("POST", fmt.Sprintf("/api/emergency/%d/approve", bl.Contacts[0].ID), nil, nil)

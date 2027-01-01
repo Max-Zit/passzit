@@ -143,7 +143,7 @@ func TestRequestMailLimit(t *testing.T) {
 	bob := e.inviteUser(admin, "bob@example.com", "Bob-Master-Password-22")
 	bobID, pub := admin.directoryKey(bob.email)
 	sealed, _ := vaultcrypto.SealTo(pub, admin.keys.account, "x")
-	admin.must("POST", "/api/emergency", addEmergencyReq{GranteeID: bobID, SealedKey: sealed, WaitDays: 2}, nil)
+	admin.must("POST", "/api/emergency", addEmergencyReq{factorReq: admin.proof(admin.code()), GranteeID: bobID, SealedKey: sealed, WaitDays: 2}, nil)
 	var l struct {
 		Contacts []store.Emergency `json:"contacts"`
 	}
@@ -263,7 +263,7 @@ func TestEmergencyFiles(t *testing.T) {
 	_, team, _ := put(vid, vkey)
 	bobID, pub := admin.directoryKey(bob.email)
 	sealed, _ := vaultcrypto.SealTo(pub, vkey, "x")
-	admin.must("POST", "/api/emergency", addEmergencyReq{GranteeID: bobID, SealedKey: sealed, WaitDays: 2, KeyKind: store.EmergencyKeyVault}, nil)
+	admin.must("POST", "/api/emergency", addEmergencyReq{factorReq: admin.proof(admin.code()), GranteeID: bobID, SealedKey: sealed, WaitDays: 2, KeyKind: store.EmergencyKeyVault}, nil)
 	var l struct {
 		Contacts []store.Emergency `json:"contacts"`
 	}

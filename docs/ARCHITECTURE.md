@@ -177,7 +177,9 @@ rows before the new version is installed. A server with users never makes a new 
   (a query is refused), the held form is kept sealed, and at the approval it
   must give exactly the change that was shown. Changes of administrators take
   turns (`adminChange`): session, role and present state are read again when
-  it is a request's turn, so one under way cannot undo another one. Settings
+  it is a request's turn, so one under way cannot undo another one. The answer
+  is sent after the turn is over (`sendLater`), so a slow reader keeps nobody
+  waiting; an approval whose turn does not come waits again. Settings
   that cannot be read count as strict, not as absent.
 - **E-mail notifications** over SMTP (adapted from BackupZit): administrators
   get mail about the server (certificate renewal, console backups, four-eyes

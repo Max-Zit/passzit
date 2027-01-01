@@ -18,7 +18,8 @@ func (s *Store) itemAccess(ctx context.Context, userID int64, itemID string) (bo
 	}
 	var rights string
 	err := s.db.QueryRow(ctx, `SELECT (CASE WHEN m.rights_until <= $3 THEN COALESCE(m.base_rights, m.rights) ELSE m.rights END)
-		FROM items i JOIN vault_members m ON m.vault_id=i.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $3) WHERE i.id=$1`, itemID, userID, s.now()).Scan(&rights)
+		FROM items i JOIN vault_members m ON m.vault_id=i.vault_id AND m.user_id=$2 AND (m.expires_at IS NULL OR m.expires_at > $3)
+		JOIN users u ON u.id=m.user_id AND NOT u.disabled WHERE i.id=$1`, itemID, userID, s.now()).Scan(&rights)
 	if err != nil {
 		return false, notFound(err)
 	}
@@ -33,10 +34,11 @@ func (s *Store) itemAccess(ctx context.Context, userID int64, itemID string) (bo
 const storageUsedSQL = `SELECT COALESCE((SELECT sum(size) FROM attachments WHERE owner_id=$1), 0) + COALESCE((SELECT sum(length(data)) FROM sends WHERE owner_id=$1), 0)`
 
 // lockStorage serialises the changes of one user's storage (the check of
-// the limit and the insert), so parallel uploads cannot pass it together.
+// the limit and the insert), so parallel uploads cannot pass it together. An
+// account disabled meanwhile stores nothing more (ErrNotFound).
 func lockStorage(ctx context.Context, tx pgx.Tx, userID int64) (int64, error) {
 	var id int64
-	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, userID).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, userID).Scan(&id); err != nil {
 		return 0, notFound(err)
 	}
 	var used int64

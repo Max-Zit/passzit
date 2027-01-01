@@ -276,12 +276,14 @@ func (s *Store) GetSettingTx(ctx context.Context, tx pgx.Tx, key string, v any) 
 
 // memberRights returns the rights of a user in a vault at the time now
 // (ErrForbidden if none). Time-limited access and temporary rights end at
-// their time exactly, not only when the housekeeping removes them.
+// their time exactly, not only when the housekeeping removes them. A disabled
+// account has none: a request of it may still be on its way.
 func memberRights(ctx context.Context, tx pgx.Tx, vaultID string, userID int64, now time.Time) (string, error) {
 	var r string
 	var base *string
 	var until, expires *time.Time
-	err := tx.QueryRow(ctx, `SELECT rights, base_rights, rights_until, expires_at FROM vault_members WHERE vault_id=$1 AND user_id=$2`, vaultID, userID).Scan(&r, &base, &until, &expires)
+	err := tx.QueryRow(ctx, `SELECT m.rights, m.base_rights, m.rights_until, m.expires_at FROM vault_members m JOIN users u ON u.id=m.user_id AND NOT u.disabled
+		WHERE m.vault_id=$1 AND m.user_id=$2`, vaultID, userID).Scan(&r, &base, &until, &expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrForbidden
 	}
@@ -395,6 +397,11 @@ func (s *Store) PutItem(ctx context.Context, userID int64, id, vaultID, data str
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	// the vault first: a change of its members or its key may be under way,
+	// and the rights are those after it
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM vaults WHERE id=$1 FOR SHARE`, vaultID); err != nil {
+		return 0, err
+	}
 	r, err := memberRights(ctx, tx, vaultID, userID, s.now())
 	if err != nil {
 		return 0, err
@@ -667,6 +674,10 @@ func (s *Store) PutItems(ctx context.Context, userID int64, items []NewItem) (in
 			}
 		}
 		if !checked[it.VaultID] {
+			// (the vault before the rights, as in PutItem)
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM vaults WHERE id=$1 FOR SHARE`, it.VaultID); err != nil {
+				return 0, err
+			}
 			r, err := memberRights(ctx, tx, it.VaultID, userID, now)
 			if err != nil {
 				return 0, err

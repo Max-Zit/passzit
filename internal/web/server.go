@@ -45,6 +45,7 @@ type Server struct {
 	mux         *http.ServeMux
 	// adminTurn: one change of an administrator at a time (adminChange).
 	adminTurn chan struct{}
+	turnWait  time.Duration // adminChangeWait (shorter in tests)
 
 	// Certs serves the console certificate (self-signed or trusted).
 	Certs *Certs
@@ -109,7 +110,7 @@ func New(ctx context.Context, st *store.Store, log *slog.Logger) (*Server, error
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{store: st, log: log, tmpl: t, now: time.Now, Version: "dev", adminTurn: make(chan struct{}, 1)}
+	s := &Server{store: st, log: log, tmpl: t, now: time.Now, Version: "dev", adminTurn: make(chan struct{}, 1), turnWait: adminChangeWait}
 	st.SetItemQuota(func(ctx context.Context) int64 { return int64(s.policy(ctx).ItemsMB) << 20 })
 	s.guard = newLoginGuard(st, func() time.Time { return s.now() })
 	n, err := s.Network(ctx)
@@ -505,7 +506,7 @@ func (s *Server) Handler() http.Handler {
 	// Changes of administrators run one after the other (adminChange).
 	// adminLong is for what may take long (other servers, the root helper, a
 	// download): it saves nothing that such a decision depends on, or takes
-	// its turn itself when it saves.
+	// its turn itself when it saves (and answers after that: sendLater).
 	adminLong := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireUser(s.requireAdmin(h))) }
 	admin := func(pattern string, h http.HandlerFunc) {
 		if !strings.HasPrefix(pattern, "GET ") {
@@ -627,7 +628,7 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /settings/network", s.handleNetwork)
 	admin("POST /settings/network", s.handleNetworkSave)
 	admin("GET /settings/certificate", s.handleCertificate)
-	adminLong("POST /settings/certificate", s.handleCertificateSave)
+	adminLong("POST /settings/certificate", sendLater(s.handleCertificateSave))
 	adminLong("POST /settings/certificate/renew", s.handleCertificateRenew)
 	admin("GET /settings/email", s.handleEmail)
 	admin("POST /settings/email", s.handleEmailSave)
@@ -647,7 +648,7 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /settings/backup", s.handleBackupSettings)
 	admin("POST /settings/backup", s.handleBackupSave)
 	adminLong("POST /settings/backup/run", s.handleBackupRun)
-	adminLong("POST /settings/backup/test", s.handleBackupTest)
+	adminLong("POST /settings/backup/test", sendLater(s.handleBackupTest))
 	admin("POST /settings/backup/delete", s.handleBackupDelete)
 	admin("GET /settings/backup/file/{name}", s.handleBackupFile)
 	adminLong("POST /settings/backup/file/{name}", s.handleBackupDownload)

@@ -164,6 +164,9 @@ func TestOldBackupNotice(t *testing.T) {
 	if err := e.st.SetSetting(ctx, settingBackup, b); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.st.SetSetting(ctx, settingBackupResult, b.BackupResult); err != nil {
+		t.Fatal(err)
+	}
 	e.clock = e.clock.Add(2 * time.Hour)
 	notices(3, "copy failing")
 	b.SFTP.Enabled = false

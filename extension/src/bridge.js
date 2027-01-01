@@ -1,4 +1,4 @@
-// Runs only on the vault and Launcher pages of the PassZit server this
+// Runs only on the vault, account and Launcher pages of the PassZit server this
 // extension is signed in to: it tells the page that the extension is here
 // and passes its requests on — pair this browser with the MaxZit Launcher,
 // open the connection of an item (by its id, after a yes in PassZit's
@@ -12,12 +12,13 @@
   const api = globalThis.browser || globalThis.chrome;
   const say = (msg) => window.postMessage(msg, location.origin);
   // signIns: it knows items with several sign-ins (pz-connect-signin); creds:
-  // also keys among them, and credentials from elsewhere (use)
-  const here = { type: "pz-ext-here", signIns: true, creds: true };
+  // also keys among them, and credentials from elsewhere (use); locks: it
+  // tells when it was locked (pz-locked-at)
+  const here = { type: "pz-ext-here", signIns: true, creds: true, locks: true };
   window.addEventListener("message", (e) => {
     if (e.source !== window || e.origin !== location.origin || !e.data) return;
     const m = e.data;
-    if (m.type === "pz-ext-ping") say(here);
+    if (m.type === "pz-ext-ping") { say(here); lockedAt(); }
     if (m.type === "pz-launcher-pair") {
       api.runtime.sendMessage({ type: "launcherPair" }).then((r) => { if (r && r.ok) say({ type: "pz-launcher-paired" }); }, () => {});
     }
@@ -30,7 +31,7 @@
         () => say({ type: "pz-keys", keys: null }));
     }
     if (m.type === "pz-keys-share" && m.keys) {
-      api.runtime.sendMessage({ type: "pageUnlocked", email: String(m.email || ""), keys: m.keys }).catch(() => {});
+      api.runtime.sendMessage({ type: "pageUnlocked", email: String(m.email || ""), keys: m.keys, at: Number(m.at) || 0 }).catch(() => {});
     }
     if (m.type === "pz-lock") api.runtime.sendMessage({ type: "pageLock" }).catch(() => {});
     // "Connect with the web vault": the page asks the browser's name, then
@@ -58,4 +59,9 @@
     }
   });
   say(here);
+  // when the user last locked the extension: a page that was away at that
+  // moment (a sleeping tab, one that showed another site) still has its keys
+  // and forgets them now
+  const lockedAt = () => api.runtime.sendMessage({ type: "pageLockedAt" }).then((r) => say({ type: "pz-locked-at", at: r && r.ok && r.data ? r.data.at : 0 }), () => {});
+  lockedAt();
 })();

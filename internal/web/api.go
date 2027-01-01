@@ -140,7 +140,7 @@ func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "password.change", "user:"+u.Email, "master password changed; other sessions ended")
 	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "Your PassZit master password was changed",
 		Lines: [][]any{{"The master password of your PassZit account was changed (from the address %s). All other sessions were signed out.", clientIP(r)},
-			{"If this was not you, tell your administrator at once."}}}, "/login")
+			{mailEmergencyStays}, {"If this was not you, tell your administrator at once."}}}, "/login")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

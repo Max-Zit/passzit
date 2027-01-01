@@ -430,9 +430,24 @@ type MemberChange struct {
 	GroupID      *int64     `json:"group_id,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 	EndTemporary bool       `json:"end_temporary,omitempty"`
+	// Seen is the membership the change was made from, for one that exists:
+	// when it is another one by now, nothing is changed (ErrStale). Clients
+	// before 0.9.23 send none.
+	Seen *MemberSeen `json:"seen,omitempty"`
 	// KeyVersion is the version of the key in WrappedKey: a new member
 	// must not get a key that was replaced meanwhile (ErrStaleKey).
 	KeyVersion *int `json:"key_version,omitempty"`
+}
+
+// MemberSeen is a membership as a manager saw it: the rights without
+// temporary ones, and the end of the access.
+type MemberSeen struct {
+	Rights    string     `json:"rights"`
+	ExpiresAt *time.Time `json:"expires_at"`
+}
+
+func sameTime(a, b *time.Time) bool {
+	return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
 }
 
 // MemberResult is a membership as PutMember left it (for the audit log).
@@ -565,6 +580,9 @@ func (s *Store) changeMember(ctx context.Context, tx pgx.Tx, vaultID string, c M
 	perm := cur // the rights without temporary ones
 	if until != nil && base != nil {
 		perm = *base
+	}
+	if c.Seen != nil && (c.Seen.Rights != perm || !sameTime(c.Seen.ExpiresAt, expires)) {
+		return MemberResult{}, ErrStale
 	}
 	if end != nil && (cur == "manage" || perm == "manage") {
 		// a limited manager does not change other managers
@@ -1290,13 +1308,33 @@ func (s *Store) SetGroupMembers(ctx context.Context, id int64, users []int64) er
 // who was removed (for the audit log).
 func (s *Store) ChangeGroupMembers(ctx context.Context, id int64, users, seen []int64) (added, removed []int64, err error) {
 	err = retryTx(ctx, func() error {
-		added, removed, err = s.changeGroupMembers(ctx, id, users, seen)
+		added, removed, err = s.changeGroup(ctx, id, nil, users, seen)
 		return err
 	})
 	return added, removed, err
 }
 
-func (s *Store) changeGroupMembers(ctx context.Context, id int64, users, seen []int64) (added, removed []int64, err error) {
+// GroupText is the name and the description of a group.
+type GroupText struct{ Name, Description string }
+
+// ChangeGroup saves a group with its members (see ChangeGroupMembers): all of
+// it or nothing.
+func (s *Store) ChangeGroup(ctx context.Context, id int64, text GroupText, users, seen []int64) (added, removed []int64, err error) {
+	if text.Name, err = cleanGroupName(text.Name); err != nil {
+		return nil, nil, err
+	}
+	text.Description = cut(text.Description, 300)
+	err = retryTx(ctx, func() error {
+		added, removed, err = s.changeGroup(ctx, id, &text, users, seen)
+		return err
+	})
+	if isUnique(err) {
+		err = ErrConflict
+	}
+	return added, removed, err
+}
+
+func (s *Store) changeGroup(ctx context.Context, id int64, text *GroupText, users, seen []int64) (added, removed []int64, err error) {
 	if users == nil {
 		users = []int64{}
 	}
@@ -1324,6 +1362,11 @@ func (s *Store) changeGroupMembers(ctx context.Context, id int64, users, seen []
 		}
 		if !same {
 			return nil, nil, ErrStale
+		}
+	}
+	if text != nil {
+		if _, err := tx.Exec(ctx, `UPDATE groups SET name=$2, description=$3 WHERE id=$1`, id, text.Name, text.Description); err != nil {
+			return nil, nil, err
 		}
 	}
 	rows, err := tx.Query(ctx, `DELETE FROM group_members WHERE group_id=$1 AND NOT (user_id = ANY($2)) RETURNING user_id`, id, users)

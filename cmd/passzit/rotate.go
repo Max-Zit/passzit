@@ -467,6 +467,11 @@ func saveChange(c *config, k *keys, it rawItem, ch change, waits []time.Duration
 				if now.str("login", "password") != ch.old {
 					return it, errors.New("somebody saved another password in the item meanwhile")
 				}
+				// another key than the one agreed to: whoever made it could
+				// read what is saved with it
+				if !c.vaultAccepted(now) {
+					return it, errors.New("its shared vault got another key meanwhile, which was not accepted on this computer")
+				}
 				it, stale = now, false
 			} else {
 				err = fmt.Errorf("the item changed meanwhile; reading it again: %w", err)

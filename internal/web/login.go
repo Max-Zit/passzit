@@ -190,9 +190,12 @@ const adminChangeWait = 20 * time.Second
 const msgTurnTaken = "Another change is still being saved. Try again in a moment."
 
 // takeTurn waits until no other change of an administrator runs (see
-// adminChange); false: it took too long, or nobody waits for the answer.
+// adminChange); false: it took too long, or nobody waits for the answer. An
+// approved request then goes back to those that wait (handleApprovalDecide).
+// Whoever holds the turn must not write to the browser before it is released:
+// one that does not read would keep everybody else out (sendLater).
 func (s *Server) takeTurn(ctx context.Context) (release func(), ok bool) {
-	wait := time.NewTimer(adminChangeWait)
+	wait := time.NewTimer(s.turnWait)
 	defer wait.Stop()
 	select {
 	case s.adminTurn <- struct{}{}:
@@ -200,7 +203,49 @@ func (s *Server) takeTurn(ctx context.Context) (release func(), ok bool) {
 	case <-ctx.Done():
 	case <-wait.C:
 	}
+	if a, ok := ctx.Value(approvedKey{}).(approved); ok && a.noTurn != nil {
+		*a.noTurn = true
+	}
 	return nil, false
+}
+
+// heldAnswer keeps an answer until send.
+type heldAnswer struct {
+	w    http.ResponseWriter
+	code int
+	body bytes.Buffer
+}
+
+func (h *heldAnswer) Header() http.Header { return h.w.Header() }
+
+func (h *heldAnswer) WriteHeader(code int) {
+	if h.code == 0 {
+		h.code = code
+	}
+}
+
+func (h *heldAnswer) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
+}
+
+func (h *heldAnswer) send() {
+	if h.code != 0 {
+		h.w.WriteHeader(h.code)
+	}
+	if h.body.Len() > 0 {
+		_, _ = h.w.Write(h.body.Bytes())
+	}
+}
+
+// sendLater sends the answer of a handler only after it returned (and gave
+// back the turn it took).
+func sendLater(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h := &heldAnswer{w: w}
+		next(h, r)
+		h.send()
+	}
 }
 
 // adminChange lets one change of an administrator run at a time. Every such
@@ -219,7 +264,7 @@ func (s *Server) adminChange(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	})))
-	return func(w http.ResponseWriter, r *http.Request) {
+	return sendLater(func(w http.ResponseWriter, r *http.Request) {
 		// the whole form first: a slow sender must not keep the others waiting
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "the form cannot be read", http.StatusBadRequest)
@@ -235,7 +280,7 @@ func (s *Server) adminChange(next http.HandlerFunc) http.HandlerFunc {
 		ctx := context.WithValue(r.Context(), ctxUser, (*store.User)(nil))
 		ctx = context.WithValue(ctx, ctxSession, (*store.Session)(nil))
 		fresh.ServeHTTP(w, r.WithContext(ctx))
-	}
+	})
 }
 
 // safeNext keeps only local paths (no open redirects).
@@ -985,7 +1030,7 @@ func (s *Server) apiRecoverFinish(w http.ResponseWriter, r *http.Request) {
 	s.revokeTokensAfter(r, u.ID, u.Email)
 	s.notifyUser(r.Context(), u.Email, u.Lang, mailText{Subject: "Your PassZit master password was changed",
 		Lines: [][]any{{"A new master password was set for your PassZit account with the recovery key (from the address %s). All sessions were signed out.", clientIP(r)},
-			{"If this was not you, tell your administrator at once."}}}, "/login")
+			{mailEmergencyStays}, {"If this was not you, tell your administrator at once."}}}, "/login")
 	s.auditAs(r, u.Email, "recover", "user:"+u.Email, "new master password set with the recovery key; all sessions ended")
 	writeJSON(w, http.StatusOK, loginResp{Next: "login"})
 }

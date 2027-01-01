@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
@@ -32,8 +33,14 @@ func cleanValues(vals url.Values) bool {
 	return true
 }
 
+// maxForm is the largest form post (not an upload). The answer of an identity
+// provider may be larger (the limit of net/http, 10 MB).
+const maxForm = 1 << 20
+
 // cleanInput refuses requests whose query or form post holds a NUL character
-// or invalid UTF-8. Multipart uploads and JSON are left to their handlers.
+// or invalid UTF-8, and forms that are too large or cannot be read (ParseForm
+// would give the next caller an empty one without an error). Multipart uploads
+// and JSON are left to their handlers.
 func (s *Server) cleanInput(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isAdminAPIPath(r.URL.Path) { // reads no query or form; answers in its own format
@@ -47,7 +54,19 @@ func (s *Server) cleanInput(next http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodPost {
 			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" {
-				if err := r.ParseForm(); err == nil && !cleanValues(r.PostForm) {
+				if r.URL.Path != "/login/sso/saml" {
+					r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+				}
+				if err := r.ParseForm(); err != nil {
+					var big *http.MaxBytesError
+					if errors.As(err, &big) {
+						http.Error(w, "the form is too large", http.StatusRequestEntityTooLarge)
+						return
+					}
+					http.Error(w, "the form cannot be read", http.StatusBadRequest)
+					return
+				}
+				if !cleanValues(r.PostForm) {
 					http.Error(w, badInputMessage, http.StatusBadRequest)
 					return
 				}

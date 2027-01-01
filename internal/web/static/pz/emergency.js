@@ -109,6 +109,7 @@ export async function initEmergency(box, myEmail) {
       const wait = el("input", { type: "number", min: 0, max: 90, value: 7, class: "narrow", "aria-label": t("Waiting time (days)") });
       out.push(el("div", { class: "row wrap" }, pick, el("label", { class: "row" }, t("Waiting time (days)"), wait),
         button(t("Add"), { class: "primary sm", icon: "plus", onclick: guard(async () => {
+          const days = Math.trunc(+wait.value);
           const u = dir.find((x) => String(x.id) === pick.value);
           if (!u) return;
           // the personal vault key goes to this key: checked like the keys of vault members
@@ -117,14 +118,18 @@ export async function initEmergency(box, myEmail) {
           const k = await keyCheck(u.id, u.public_key, u.email);
           const q = k.status === "changed"
             ? t("Warning: the key of %s is not the one you confirmed before. Fingerprint now: %s. Add the person anyway?", u.email, k.fp)
-            : t("%s can ask for access to your personal vault; after %d days without your answer it opens. Fingerprint of the person's key: %s. Add?", u.email, +wait.value, k.fp);
-          if (!(await confirmBox(q, t("Add"), k.status === "changed"))) return;
-          const vk = await personalKey(keys, data.vault);
-          let sealed;
-          try { sealed = await pz.sealTo(pz.unb64u(u.public_key), vk, aadVault(myEmail, u.email, data.vault.id)); } finally { pz.wipe(vk); }
-          await api("POST", "/api/emergency", { grantee_id: u.id, sealed_key: sealed, wait_days: +wait.value, key_kind: "vault" });
-          await remember(u.id, u.email, k.fp, keys);
-          toast(t("Added.")); await refresh();
+            : t("%s can ask for access to your personal vault; after %d days without your answer it opens. Fingerprint of the person's key: %s. Add?", u.email, days, k.fp);
+          // (only on My account: the vault page has no such dialog)
+          const { prove } = await import("./factors.js");
+          prove(t("Add an emergency contact"), q, t("Add"), k.status === "changed", async (proof, d) => {
+            const vk = await personalKey(keys, data.vault);
+            let sealed;
+            try { sealed = await pz.sealTo(pz.unb64u(u.public_key), vk, aadVault(myEmail, u.email, data.vault.id)); } finally { pz.wipe(vk); }
+            await api("POST", "/api/emergency", Object.assign({ grantee_id: u.id, sealed_key: sealed, wait_days: days, key_kind: "vault" }, proof));
+            d.close();
+            await remember(u.id, u.email, k.fp, keys);
+            toast(t("Added.")); await refresh();
+          });
         }) })));
     } else {
       out.push(el("p", { class: "small muted", text: t("Unlock the vault to add a person.") }));

@@ -104,7 +104,7 @@ func TestEmergencyAccess(t *testing.T) {
 	bobID, bobPub := admin.directoryKey("bob@example.com")
 	aad := "passzit/emergency/v1|admin@example.com|bob@example.com"
 	sealed, _ := vaultcrypto.SealTo(bobPub, admin.keys.account, aad)
-	admin.must("POST", "/api/emergency", addEmergencyReq{GranteeID: bobID, SealedKey: sealed, WaitDays: 2}, nil)
+	admin.must("POST", "/api/emergency", addEmergencyReq{factorReq: admin.proof(admin.code()), GranteeID: bobID, SealedKey: sealed, WaitDays: 2}, nil)
 	var lists struct {
 		Contacts []store.Emergency `json:"contacts"`
 		Grants   []store.Emergency `json:"grants"`
@@ -185,10 +185,10 @@ func TestEmergencyAccess(t *testing.T) {
 	e.inviteUser(admin, "dave@example.com", "Dave-Master-Password-4")
 	daveID, davePub := admin.directoryKey("dave@example.com")
 	ds, _ := vaultcrypto.SealTo(davePub, pvk, "passzit/emergency/v2|admin@example.com|dave@example.com|"+pv)
-	if code, _ := admin.do("POST", "/api/emergency", addEmergencyReq{GranteeID: daveID, SealedKey: ds, WaitDays: 1, KeyKind: "other"}, nil); code == http.StatusOK {
+	if code, _ := admin.do("POST", "/api/emergency", addEmergencyReq{factorReq: admin.proof(admin.code()), GranteeID: daveID, SealedKey: ds, WaitDays: 1, KeyKind: "other"}, nil); code == http.StatusOK {
 		t.Fatal("an unknown key kind was taken")
 	}
-	admin.must("POST", "/api/emergency", addEmergencyReq{GranteeID: daveID, SealedKey: ds, WaitDays: 1, KeyKind: store.EmergencyKeyVault}, nil)
+	admin.must("POST", "/api/emergency", addEmergencyReq{factorReq: admin.proof(admin.code()), GranteeID: daveID, SealedKey: ds, WaitDays: 1, KeyKind: store.EmergencyKeyVault}, nil)
 	admin.must("GET", "/api/emergency", nil, &mine)
 	if len(mine.Contacts) != 2 || mine.Contacts[1].KeyKind != store.EmergencyKeyVault {
 		t.Fatalf("new contact %+v", mine.Contacts)

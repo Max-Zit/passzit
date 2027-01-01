@@ -255,6 +255,9 @@ func (s *Server) linkTo(ctx context.Context, path string) string {
 	return ""
 }
 
+// mailEmergencyStays goes with the news of a new master password.
+const mailEmergencyStays = "Emergency contacts stay after a new master password: check the people you trust under My account → Emergency access."
+
 // notifyEmergency tells the other side of an emergency contact what
 // happened.
 func (s *Server) notifyEmergency(r *http.Request, u *store.User, id int64, action string) {

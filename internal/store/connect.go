@@ -649,11 +649,19 @@ func (s *Store) Services(ctx context.Context) ([]VaultService, error) {
 	return pgx.CollectRows(rows, scanVaultService)
 }
 
+// ServiceSeen is the access of a service user as a manager saw it.
+type ServiceSeen struct {
+	ExpiresAt *time.Time `json:"expires_at"`
+}
+
 // ServiceChange gives a service user a vault, or changes when that ends.
 type ServiceChange struct {
 	ServiceID  int64      `json:"service_id"`
 	WrappedKey string     `json:"wrapped_key,omitempty"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	// Seen is the end it had when the change was made (ErrStale when it is
+	// another one by now); clients before 0.9.23 send none.
+	Seen *ServiceSeen `json:"seen,omitempty"`
 	// PublicKey is the key the vault key was sealed to, KeyVersion the
 	// version of the vault key: both must still be the current ones.
 	PublicKey  string `json:"public_key,omitempty"`
@@ -697,6 +705,9 @@ func (s *Store) PutVaultService(ctx context.Context, actor int64, actorName, vau
 		}
 		if old != nil && !old.After(now) {
 			return "", false, ErrNotFound // ended: it needs the key again
+		}
+		if c.Seen != nil && !sameTime(c.Seen.ExpiresAt, old) {
+			return "", false, ErrStale
 		}
 		if _, err := tx.Exec(ctx, `UPDATE service_members SET expires_at=$3 WHERE vault_id=$1 AND service_id=$2`, vaultID, c.ServiceID, exp); err != nil {
 			return "", false, err

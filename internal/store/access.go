@@ -274,7 +274,7 @@ func (s *Store) AddEmergency(ctx context.Context, grantor, grantee int64, sealed
 	defer tx.Rollback(ctx)
 	// the grantor's row is locked: two adds at once cannot both pass the limit
 	var id int64
-	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, grantor).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 AND NOT disabled FOR UPDATE`, grantor).Scan(&id); err != nil {
 		return notFound(err)
 	}
 	var n int
@@ -584,6 +584,15 @@ func (s *Store) TakeApproval(ctx context.Context, id int64, by, status string) (
 		}
 	}
 	return &a, json.Unmarshal(raw, &a.Form)
+}
+
+// ReopenApproval lets an approved request that could not run wait again.
+func (s *Store) ReopenApproval(ctx context.Context, id int64) error {
+	tag, err := s.db.Exec(ctx, `UPDATE approvals SET status='pending', decided_by='', decided_at=NULL WHERE id=$1 AND status='approved' AND result=''`, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
 }
 
 // FinishApproval records how the approved action went.

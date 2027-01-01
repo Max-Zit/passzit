@@ -77,9 +77,10 @@ export function sitesOf(d) {
 // credentials of its own, where they come from.
 export function usersOf(d) { return d && d.type === "login" ? [...new Set(signIns(d).map((s) => sourceText(s.data) || (s.data.login || {}).username).filter(Boolean))] : []; }
 
-// searchText is what the search looks through, in lower case.
-export function searchText(d) {
-  const parts = [d.name, d.notes];
+// searchText is what the search looks through, in lower case. hidden: the
+// notes are not shown to this user, so the search does not tell them either.
+export function searchText(d, hidden) {
+  const parts = [d.name, hidden ? "" : d.notes];
   for (const s of signIns(d)) {
     const l = s.data.login || {}, c = s.data.connect || {};
     parts.push(l.username, ...(l.urls || []), c.host, c.user, s.data.label, (sourceOf(s.data) || {}).name);

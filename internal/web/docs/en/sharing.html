@@ -26,7 +26,7 @@
 <p>Access that a group gives and a new key after someone left are sealed the same way: before your browser seals a vault key to a key you have not confirmed yet (for example a person another manager added, or a new member of a group), it lists those people with their fingerprints and asks you. Nothing is sealed to a key you do not confirm; you are asked again after reloading the page. The server names the people, so this check is what stops an administrator or someone with access to the database from slipping in a key of their own.</p>
 
 <h2 id="timed">Time-limited access</h2>
-<p>With an end date the access ends by itself at the end of that day, for example for an external technician. The audit log records the end.</p>
+<p>With an end date the access ends by itself at the end of that day, for example for an external technician. Changing the rights keeps the end as it is, and removing it asks first. When another manager changed the same person meanwhile, nothing is saved and the dialog shows what is there now. The audit log records the end.</p>
 
 <h2 id="requests">Access requests</h2>
 <p>Under <i>Tools → Access requests</i> anyone can ask for access, with a reason and for how long (1 hour to 30 days):</p>
